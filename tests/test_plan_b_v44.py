@@ -576,5 +576,15 @@ class TestEndToEndCPU(unittest.TestCase):
             shutil.rmtree(td, ignore_errors=True)
 
 
+# Also include v4.5 regression tests so CI running test_plan_b_v44.py executes the full v4.5 suite automatically.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_plan_b_v45 import (  # noqa: E402, F401
+    TestDependencyHygieneAndMonitor,
+    TestDiskMatteSource,
+    TestNotebookAndDocsV45,
+    TestStageCacheKeys,
+    TestSubprocessStageIsolationAndCacheResume,
+)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
