@@ -30,10 +30,8 @@ naked-eye-3d-pipeline/
 ├── requirements.txt                          # Core Python dependencies
 ├── notebooks/
 │   └── PlanB_Colab_Runner.ipynb              # One-click official Colab Web batch runner
-├── scripts/
-│   └── plan_b_render_v4.py                   # Staged-VRAM Plan B v4 renderer + auto-QC
-└── experimental/
-    └── gcp_uswest_watcher_nodrivemount.py    # Optional headless watcher (archived)
+└── scripts/
+    └── plan_b_render_v4.py                   # Staged-VRAM Plan B v4 renderer + auto-QC
 ```
 
 ## Quick Start (Recommended: Official Colab Web Notebook)
