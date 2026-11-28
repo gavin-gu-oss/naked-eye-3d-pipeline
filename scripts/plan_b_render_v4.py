@@ -1,36 +1,33 @@
 #!/usr/bin/env python3
 """
-Plan B v4.4.0 Maximum-Quality Naked-Eye 3D Renderer (NVIDIA L4 minimum; A100 fallback; T4 banned)
+Plan B v4.5.0 Maximum-Quality Naked-Eye 3D Renderer (NVIDIA L4 minimum; A100 fallback; T4 banned)
 
-v4.4.0 = consolidated third-party audit fixes on top of v4.3.0 (f3fd259):
-  1. Source preflight from the REAL clip (ffprobe + decode test) before any GPU work: duration / fps / size /
-     audio / frame count / readability. Production notes are for humans only; target specs and the approved
-     source revision live in planb_config.json, and config-vs-source conflicts abort at preflight.
-  2. QC checks the actual video-stream frame count, and for virtual-frame techniques that the subject really
-     crosses the frame, with enough area, for long enough. Tech E uses the natural-occlusion rule.
-  3. Audio graph chosen by what exists (source audio / BGM / neither); short BGM is looped then faded; audio is
-     padded / trimmed to the exact video length (no -shortest); limiter auto-level disabled (it renormalised to
-     0 dBFS); stereo 48 kHz; True Peak re-measured after AAC encode.
-  4. MatAnyone: import test right after install, full traceback logged, model / weights revision recorded;
-     MatAnyone v1 lossless PNG path is the validated fallback.
-  5. The matte source actually used for compositing is validated frame by frame (contiguous numbering,
-     decodability, size) and cached in memory once; MP4 fallback is loud and recorded.
-  6. Frame overlays are one RGBA layer (colour + opacity) shared by drawing and compositing: A/B keep sharp
-     edges, D/F2 keep their inner stroke / brackets, C's soft edge is applied once, F1 keeps AA corners.
-  7. Pop-out stays in front by default for single-approach shots (pop_allow_retreat for story retreats);
-     triggers: median depth, 90th-percentile depth (head/paws first), border-touch, or manual pop_t, with all
-     candidate times written to the manifest for real-footage comparison; short default fade (0.12 s).
-  8. Colour-aware motion test for matte stabilisation, decaying history keep for small components, small
-     interior hole fill, continuous contact shadow cast on the frame only, optional linear-light compositing.
-  9. sr_strength=0 skips Real-ESRGAN; exact 1080x1920 sources are reused without re-encoding; anti-aliased
-     downscale after SR.
- 10. Streaming MatAnyone inference (same warm-up / temporal memory as upstream process_video, alpha only, no
-     full-clip float32 tensor), manual pop_t skips depth, depth via the VDA API without visualisation videos.
- 11. Static overlays and kernels precomputed; Polaroid background blur at quarter resolution.
- 12. 3:4 cover crop chosen per candidate and scored on what remains visible after the crop.
- 13. Whole-episode deliverables promoted only when complete; batch continues after a failure with a summary,
-     --only-failed reruns, render-key reuse of unchanged episodes, mutable model refs recorded in the manifest.
+v4.5.0 = Stage-isolated subprocess architecture + streaming disk-cached matte + Colab Python 3.13 root-cause fixes:
+  1. Colab Python 3.13 dependency fixes (real root cause of v4.4.0 Stage 3 failures):
+     - ensure_dependencies checks packages via importlib.util.find_spec (no premature __import__ into sys.modules)
+       and installs missing packages together, eliminating the omegaconf 2.4.0 (in-memory) vs 2.3.0 (on-disk)
+       ModuleNotFoundError (`omegaconf.vendor.antlr4.LL1Analyzer`) when hydra-core downgrades omegaconf.
+     - Clones pinned MatAnyone2 (0079197) and MatAnyone (e5ddc53) pure-Python repos directly and adds them to
+       sys.path / PYTHONPATH (bypassing fragile pip --no-deps / hatchling builds); preserves both install and
+       import tracebacks separately.
+     - Verifies OmegaConf `${...}` interpolation in a fresh subprocess and auto-repairs if broken.
+  2. Stage-level subprocess isolation + streaming disk-cached lossless PNG matte (zero quality loss, O(1) RAM/VRAM):
+     - Stage 1 (prepare / batched RealESRGAN_x2plus FP16), Stage 2 (BiRefNet 1024 FP16), Stage 3 (full-clip
+       continuous streaming MatAnyone2/1 writing lossless pha/00000.png.. directly to disk with zero full-clip RAM
+       buffer), Stage 4 (Video-Depth-Anything at max_res=960 computing only compact stage4_depth.json curves), and
+       Stage 5 (lightweight 1-frame-at-a-time 1080P compositing, audio mix, cover scoring, hard QC, atomic delivery)
+       each run in an isolated child subprocess so the OS reclaims 100% of RAM, VRAM and allocator fragmentation
+       between stages while preserving full-clip temporal continuity (no 50-frame chunk seams).
+     - Silent fallback to memory-heavy upstream MatAnyone.process_video is disabled by default (opt-in via
+       --allow-upstream-matting-fallback).
+     - Stage-level disk cache ({cache_dir}/{ep}/) keyed by source SHA-256 and stage inputs enables fast resume on
+       failure without re-running completed GPU stages; cleaned on success unless --keep-cache is passed.
+  3. Observability:
+     - Live unbuffered subprocess output streaming (no swallowed Colab logs) + built-in 5-second ResourceMonitor
+       logging RAM, GPU VRAM/util and disk headroom to resource_monitor.txt and recording peaks in the manifest.
 
+v4.4.0: real-clip preflight, real frame-count & pop-out QC, complete audio graph, one-layer RGBA overlays,
+        streaming MatAnyone, dynamic 3:4 cover scoring, batch resilience & render-key reuse.
 v4.3.0: lossless matte, foreground decontamination, gentle matte refinement, pop hysteresis, SR shimmer control.
 v4.1.x / v4.2.0: aligned mattes, hard QC + atomic delivery, source revision resolve, cover scoring, pinned deps.
 """
@@ -39,12 +36,16 @@ import datetime
 import gc
 import glob
 import hashlib
+import importlib
+import importlib.metadata
+import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import urllib.request
@@ -53,15 +54,20 @@ from fractions import Fraction
 import cv2
 import numpy as np
 
-PIPELINE_VERSION = "4.4.0"
+PIPELINE_VERSION = "4.5.0"
 
 DEFAULT_BASE_DIR = "/content/drive/MyDrive/小红书视频工作流/裸眼3D大系列-第一批25条"
 DEFAULT_BGM_DIR = "/content/drive/MyDrive/小红书视频工作流/_BGM库"
 WORK_DIR = "/content/planb_work"
+CACHE_ROOT_DIR = None             # defaults to os.path.join(WORK_DIR, "cache")
 VDA_DIR = "/content/Video-Depth-Anything"
+MATANYONE2_DIR = os.environ.get("PLANB_MATANYONE2_DIR", "/content/MatAnyone2")
+MATANYONE1_DIR = os.environ.get("PLANB_MATANYONE1_DIR", "/content/MatAnyone")
 WEIGHTS_DIR = "/content/weights"
 TARGET_W, TARGET_H = 1080, 1920
 BATCH_STATE_FILE = "_planb_batch_state.json"
+VDA_MAX_RES = 960                 # exact half-res 540x960 for 9:16 portrait (short side >= 518 ViT input, ~44% less RAM than 1280)
+SR_BATCH_SIZE = 4                 # batched Real-ESRGAN FP16 inference on L4/A100 (falls back to 1 on OOM)
 
 # ---- render tunables (planb_config.json keys in brackets) -------------------------------------------------
 DEFAULT_SR_STRENGTH = 0.70        # [sr_strength] 0 = no Real-ESRGAN at all, 1 = raw Real-ESRGAN
@@ -234,9 +240,163 @@ def get_ffmpeg_version():
         return None
 
 
-def run_cmd(cmd, cwd=None):
+def run_cmd(cmd, cwd=None, env=None):
     print(f"[CMD] {' '.join(cmd)}", flush=True)
-    subprocess.run(cmd, cwd=cwd, check=True)
+    subprocess.run(cmd, cwd=cwd, env=env, check=True)
+
+
+def run_cmd_stream(cmd, cwd=None, env=None):
+    """Run subprocess streaming merged stdout/stderr line by line to sys.stdout (never swallowed in Colab)."""
+    print(f"[CMD] {' '.join(cmd)}", flush=True)
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    assert proc.stdout is not None
+    try:
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+    finally:
+        proc.stdout.close()
+    rc = proc.wait()
+    if rc != 0:
+        if rc < 0 or rc == 137:
+            sig = -rc if rc < 0 else 9
+            print(f"[ERROR][SUBPROCESS-KILLED] Process killed by signal {sig} (rc={rc}; possible OS OOM killer — check resource_monitor.txt).", flush=True)
+        raise subprocess.CalledProcessError(rc, cmd)
+    return rc
+
+
+def _sample_resources(work_dir=WORK_DIR):
+    """Sample host RAM (MB), GPU VRAM/util (MB/%), and disk headroom (GB). Best-effort, never raises."""
+    ram_used = ram_avail = ram_total = None
+    try:
+        if os.path.exists("/proc/meminfo"):
+            mi = {}
+            with open("/proc/meminfo", "r", encoding="utf-8") as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        mi[parts[0].rstrip(":")] = int(parts[1])
+            if "MemTotal" in mi:
+                ram_total = round(mi["MemTotal"] / 1024.0, 1)
+                avail_kb = mi.get("MemAvailable", mi.get("MemFree", 0))
+                ram_avail = round(avail_kb / 1024.0, 1)
+                ram_used = round((mi["MemTotal"] - avail_kb) / 1024.0, 1)
+    except Exception:
+        pass
+    vram_used = vram_total = gpu_util = None
+    try:
+        if shutil.which("nvidia-smi"):
+            out = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=memory.used,memory.total,utilization.gpu",
+                 "--format=csv,noheader,nounits"],
+                stderr=subprocess.DEVNULL, text=True, timeout=3,
+            ).strip().splitlines()[0]
+            parts = [p.strip() for p in out.split(",")]
+            if len(parts) >= 3:
+                vram_used, vram_total, gpu_util = float(parts[0]), float(parts[1]), float(parts[2])
+    except Exception:
+        pass
+    disk_avail_gb = None
+    try:
+        check_path = work_dir if os.path.exists(work_dir) else os.path.dirname(work_dir) or "/"
+        if os.path.exists(check_path):
+            du = shutil.disk_usage(check_path)
+            disk_avail_gb = round(du.free / (1024 ** 3), 2)
+    except Exception:
+        pass
+    return {
+        "ram_used_mb": ram_used,
+        "ram_avail_mb": ram_avail,
+        "ram_total_mb": ram_total,
+        "vram_used_mb": vram_used,
+        "vram_total_mb": vram_total,
+        "gpu_util_pct": gpu_util,
+        "disk_avail_gb": disk_avail_gb,
+    }
+
+
+class ResourceMonitor:
+    """Background probe writing RAM / VRAM / Disk watermarks every interval_sec to resource_monitor.txt."""
+
+    def __init__(self, log_path=None, interval_sec=5.0, work_dir=WORK_DIR):
+        self.log_path = log_path
+        self.interval_sec = float(interval_sec)
+        self.work_dir = work_dir
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._stage = "init"
+        self._thread = None
+        self.peak_ram_used_mb = None
+        self.peak_vram_used_mb = None
+        self.samples = 0
+
+    def set_stage(self, label):
+        with self._lock:
+            self._stage = str(label)
+
+    def _record_once(self):
+        s = _sample_resources(self.work_dir)
+        with self._lock:
+            stage = self._stage
+            if s["ram_used_mb"] is not None:
+                self.peak_ram_used_mb = max(self.peak_ram_used_mb or 0.0, s["ram_used_mb"])
+            if s["vram_used_mb"] is not None:
+                self.peak_vram_used_mb = max(self.peak_vram_used_mb or 0.0, s["vram_used_mb"])
+            self.samples += 1
+        if self.log_path:
+            ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            ram_s = (f"RAM used={s['ram_used_mb']:.0f}MB avail={s['ram_avail_mb']:.0f}MB/{s['ram_total_mb']:.0f}MB"
+                     if s["ram_used_mb"] is not None else "RAM=n/a")
+            gpu_s = (f"GPU util={s['gpu_util_pct']:.0f}% vram={s['vram_used_mb']:.0f}/{s['vram_total_mb']:.0f}MB"
+                     if s["vram_used_mb"] is not None else "GPU=n/a")
+            disk_s = f"DISK avail={s['disk_avail_gb']:.2f}GB" if s["disk_avail_gb"] is not None else "DISK=n/a"
+            line = f"{ts} | stage={stage} | {ram_s} | {gpu_s} | {disk_s}\n"
+            try:
+                os.makedirs(os.path.dirname(os.path.abspath(self.log_path)), exist_ok=True)
+                with open(self.log_path, "a", encoding="utf-8") as f:
+                    f.write(line)
+                    f.flush()
+                    os.fsync(f.fileno())
+            except Exception:
+                pass
+        return s
+
+    def start(self):
+        if self._thread is not None:
+            return self
+        self._stop.clear()
+        self._record_once()
+
+        def _loop():
+            while not self._stop.wait(self.interval_sec):
+                self._record_once()
+
+        self._thread = threading.Thread(target=_loop, name="planb-resource-monitor", daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self):
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=max(1.0, self.interval_sec))
+            self._thread = None
+        self._record_once()
+
+    def summary(self):
+        return {
+            "peak_ram_used_mb": round(self.peak_ram_used_mb, 1) if self.peak_ram_used_mb is not None else None,
+            "peak_vram_used_mb": round(self.peak_vram_used_mb, 1) if self.peak_vram_used_mb is not None else None,
+            "samples": self.samples,
+            "monitor_log": self.log_path,
+        }
 
 
 def hf_resolved_sha(repo_id, revision="main"):
@@ -327,36 +487,163 @@ def _import_check(module_name):
         return False, traceback.format_exc()
 
 
+def _spec_exists(module_name):
+    """Check if module exists on disk WITHOUT importing it into sys.modules."""
+    try:
+        return importlib.util.find_spec(module_name) is not None
+    except Exception:
+        return False
+
+
+def _installed_dist_version(dist_name):
+    try:
+        return importlib.metadata.version(dist_name)
+    except Exception:
+        return None
+
+
+def _purge_modules(prefixes):
+    for name in list(sys.modules.keys()):
+        if any(name == p or name.startswith(p + ".") for p in prefixes):
+            sys.modules.pop(name, None)
+    importlib.invalidate_caches()
+
+
+def _extra_python_paths():
+    paths = []
+    for d, pkg in ((MATANYONE2_DIR, "matanyone2"), (MATANYONE1_DIR, "matanyone")):
+        if d and os.path.isdir(os.path.join(d, pkg)):
+            paths.append(d)
+    return paths
+
+
+def configure_matanyone_paths():
+    """Ensure cloned MatAnyone2 / MatAnyone pure-Python repos are importable without hatchling wheel builds."""
+    added = []
+    for d in reversed(_extra_python_paths()):
+        if d not in sys.path:
+            sys.path.insert(0, d)
+            added.append(d)
+    return added
+
+
+def _subprocess_env_with_repos():
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    extra = _extra_python_paths()
+    if extra:
+        prev = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = os.pathsep.join(extra + ([prev] if prev else []))
+    return env
+
+
+def _ensure_git_repo(repo_url, ref, target_dir):
+    """Clone (if missing) and checkout an exact pinned commit SHA or tag."""
+    if not os.path.isdir(os.path.join(target_dir, ".git")):
+        if os.path.exists(target_dir):
+            shutil.rmtree(target_dir)
+        run_cmd(["git", "clone", repo_url, target_dir])
+    else:
+        subprocess.run(["git", "-C", target_dir, "fetch", "--all", "--tags"], check=False)
+    run_cmd(["git", "-C", target_dir, "checkout", ref])
+
+
+def _subprocess_import_check(module_name, extra_code=""):
+    """Verify import (and optional smoke snippet) in a fresh Python subprocess so sys.modules never lies."""
+    code = f"import {module_name}\n{extra_code}"
+    res = subprocess.run(
+        [sys.executable, "-c", code],
+        env=_subprocess_env_with_repos(),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if res.returncode == 0:
+        return True, None
+    err = (res.stderr or res.stdout or f"exit_code={res.returncode}").strip()
+    return False, err
+
+
+def verify_omegaconf_interpolation():
+    """Check OmegaConf `${...}` interpolation works in a fresh process (catches Colab Python 3.13 antlr4 mismatch)."""
+    return _subprocess_import_check(
+        "omegaconf",
+        "from omegaconf import OmegaConf; c = OmegaConf.create({'a': 256, 'b': '${a}'}); assert c.b == 256",
+    )
+
+
 INSTALL_LOG = {}
 
 
 def ensure_dependencies(matting_engine="matanyone2"):
+    # v4.5: Check installed packages via find_spec (WITHOUT importing them into sys.modules!) and install all
+    # missing specs in ONE pip invocation. This fixes the Colab Python 3.13 crash where importing preinstalled
+    # omegaconf 2.4.0 before `pip install hydra-core` downgraded omegaconf to 2.3.0 on disk while leaving 2.4.0
+    # in memory (ModuleNotFoundError: No module named 'omegaconf.vendor.antlr4.LL1Analyzer').
+    missing_specs = []
     for mod, spec in PINNED_PIP_PKGS:
-        ok, _ = _import_check(mod)
-        if not ok:
-            run_cmd([sys.executable, "-m", "pip", "install", "-q", spec])
+        if not _spec_exists(mod):
+            missing_specs.append(spec)
+    oc_ver = _installed_dist_version("omegaconf")
+    if oc_ver and oc_ver.startswith("2.4") and any("hydra-core" in s for s in missing_specs):
+        # Keep omegaconf & hydra-core aligned in a single pip resolution pass
+        oc_spec = next(spec for mod, spec in PINNED_PIP_PKGS if mod == "omegaconf")
+        if oc_spec not in missing_specs:
+            missing_specs.append(oc_spec)
+    if missing_specs:
+        run_cmd([sys.executable, "-m", "pip", "install", "-q", *missing_specs])
+        _purge_modules(["omegaconf", "hydra", "antlr4"])
 
-    # MatAnyone2 / v1 are installed with --no-deps (their pyproject drags GUI deps such as cchardet / PySide6 that
-    # fail on Colab Python 3.12+). Their runtime deps are in PINNED_PIP_PKGS. Import is tested right after install
-    # and the full traceback is kept for the manifest.
+    # Verify OmegaConf interpolation in a clean subprocess; auto-repair if Colab's wheel is broken.
+    oc_ok, oc_err = verify_omegaconf_interpolation()
+    if not oc_ok:
+        print(f"[WARN][DEPS] OmegaConf interpolation check failed ({oc_err}); reinstalling omegaconf + antlr4...", flush=True)
+        run_cmd([sys.executable, "-m", "pip", "install", "-q", "--force-reinstall",
+                 "omegaconf>=2.3.0,<2.4.0", "antlr4-python3-runtime==4.9.3"])
+        _purge_modules(["omegaconf", "hydra", "antlr4"])
+        oc_ok, oc_err = verify_omegaconf_interpolation()
+    INSTALL_LOG["omegaconf_interpolation"] = {"import_ok": oc_ok, "traceback": oc_err}
+    print(f"[PROOF][DEPS] omegaconf interpolation: {'OK' if oc_ok else 'FAILED'}", flush=True)
+    if not oc_ok:
+        raise RuntimeError(f"OmegaConf interpolation broken even after reinstall:\n{oc_err}")
+
+    # MatAnyone2 / MatAnyone are 100% pure Python. Clone pinned commits directly into MATANYONE2_DIR /
+    # MATANYONE1_DIR and add to sys.path / PYTHONPATH, avoiding hatchling/pip --no-deps failures on Python 3.13.
     ensure_torchvision_read_video_compat()
-    pkgs = [("matanyone", "matanyone1")]
+    repos = [("matanyone", "matanyone1", MATANYONE1_DIR)]
     if matting_engine == "matanyone2":
-        pkgs.insert(0, ("matanyone2", "matanyone2"))
-    for mod, key in pkgs:
-        ok, tb = _import_check(mod)
-        if not ok:
+        repos.insert(0, ("matanyone2", "matanyone2", MATANYONE2_DIR))
+    for mod, key, target_dir in repos:
+        clone_err = None
+        pinned_ref = PINNED_DEPS[key + "_ref"]
+        cur_sha = get_git_head_sha(target_dir) if os.path.isdir(os.path.join(target_dir, ".git")) else None
+        if not os.path.isdir(os.path.join(target_dir, mod)) or not (cur_sha and cur_sha.startswith(pinned_ref)):
+            try:
+                _ensure_git_repo(PINNED_DEPS[key + "_repo"], pinned_ref, target_dir)
+            except Exception:
+                clone_err = traceback.format_exc()
+        configure_matanyone_paths()
+        ok, import_err = _subprocess_import_check(mod)
+        if not ok and clone_err is None:
+            # Last-resort fallback to pip --no-deps if git tree layout ever differed
             try:
                 run_cmd([sys.executable, "-m", "pip", "install", "-q", "--no-deps",
                          f"git+{PINNED_DEPS[key + '_repo']}@{PINNED_DEPS[key + '_ref']}"])
+                ok, import_err = _subprocess_import_check(mod)
             except Exception:
-                tb = traceback.format_exc()
-            ok, tb2 = _import_check(mod)
-            tb = tb2 or tb
-        INSTALL_LOG[mod] = {"import_ok": ok, "traceback": tb}
-        print(f"[PROOF][DEPS] import {mod}: {'OK' if ok else 'FAILED'}", flush=True)
+                clone_err = traceback.format_exc()
+        combined_err = "\n\n".join(x for x in (clone_err, import_err) if x) or None
+        INSTALL_LOG[mod] = {
+            "import_ok": ok,
+            "repo_dir": target_dir if os.path.isdir(os.path.join(target_dir, mod)) else None,
+            "git_sha": get_git_head_sha(target_dir) if os.path.isdir(target_dir) else None,
+            "clone_error": clone_err,
+            "import_error": import_err,
+            "traceback": combined_err,
+        }
+        print(f"[PROOF][DEPS] import {mod}: {'OK' if ok else 'FAILED'} (dir={INSTALL_LOG[mod]['repo_dir']})", flush=True)
         if not ok:
-            print(tb, flush=True)
+            print(combined_err, flush=True)
 
     if not os.path.exists(VDA_DIR):
         run_cmd(["git", "clone", "--depth", "1", "--branch", PINNED_DEPS["vda_ref"], PINNED_DEPS["vda_repo"], VDA_DIR])
@@ -640,6 +927,9 @@ class MatteCache:
     def __len__(self):
         return len(self.frames)
 
+    def frame_u8(self, i):
+        return self.frames[i]
+
     def alpha(self, i):
         return self.frames[i].astype(np.float32) / 255.0
 
@@ -648,8 +938,42 @@ class MatteCache:
             yield self.alpha(i)
 
 
-def load_png_matte(pha_dir, n_frames):
-    """Strict PNG matte loader: exactly frames 0..N-1, each decodable, aspect-compatible. Raises on any defect."""
+class DiskMatteSource:
+    """
+    v4.5 O(1)-RAM lossless matte source backed by per-frame PNGs on disk (00000.png .. N-1.png).
+    Never holds the full (N, 1920, 1080) clip in host RAM; decodes 1 frame on demand.
+    """
+
+    def __init__(self, png_paths, kind="disk_png_sequence", info=None):
+        self.paths = list(png_paths)
+        self.kind = kind
+        self.info = dict(info or {})
+        self.info.update({"alpha_source": kind, "matte_frame_count": len(self.paths),
+                          "target_resolution": f"{TARGET_W}x{TARGET_H}"})
+
+    def __len__(self):
+        return len(self.paths)
+
+    def frame_u8(self, i):
+        g = cv2.imread(self.paths[i], cv2.IMREAD_GRAYSCALE)
+        if g is None:
+            raise ValueError(f"PNG matte frame {i} is not decodable: {self.paths[i]}")
+        aligned, _ = align_alpha_frame(g)
+        return aligned
+
+    def alpha(self, i):
+        return self.frame_u8(i).astype(np.float32) / 255.0
+
+    def __iter__(self):
+        for i in range(len(self.paths)):
+            yield self.alpha(i)
+
+
+def validate_png_matte_dir(pha_dir, n_frames, verify_decode=True):
+    """
+    v4.5 strict O(1)-RAM PNG matte validator: checks exact 0..N-1 numbering and (when verify_decode=True)
+    decodes each PNG one at a time without accumulating frames in RAM. Returns DiskMatteSource.
+    """
     items = {}
     for p in glob.glob(os.path.join(pha_dir, "*.png")):
         stem = os.path.splitext(os.path.basename(p))[0]
@@ -660,13 +984,35 @@ def load_png_matte(pha_dir, n_frames):
         missing = sorted(set(range(n_frames)) - set(items))[:10]
         extra = sorted(set(items) - set(range(n_frames)))[:10]
         raise ValueError(f"PNG matte numbering broken in {pha_dir}: missing={missing} extra={extra} (need 0..{n_frames - 1})")
+    ordered = [items[i] for i in range(n_frames)]
+    raw_res = None
+    resized = False
+    if verify_decode:
+        for i, p in enumerate(ordered):
+            g = cv2.imread(p, cv2.IMREAD_GRAYSCALE)
+            if g is None:
+                raise ValueError(f"PNG matte frame {i} is not decodable: {p}")
+            raw_res = raw_res or f"{g.shape[1]}x{g.shape[0]}"
+            _, r = align_alpha_frame(g)
+            resized |= r
+    return DiskMatteSource(
+        ordered,
+        kind="disk_png_sequence",
+        info={"raw_resolution": raw_res or f"{TARGET_W}x{TARGET_H}",
+              "aligned_via_resize": resized, "pha_dir": pha_dir},
+    )
+
+
+def load_png_matte(pha_dir, n_frames):
+    """Strict PNG matte loader (in-memory MatteCache, kept for API compatibility): frames 0..N-1."""
+    src = validate_png_matte_dir(pha_dir, n_frames, verify_decode=False)
     frames = np.empty((n_frames, TARGET_H, TARGET_W), dtype=np.uint8)
     resized = False
     raw_res = None
-    for i in range(n_frames):
-        g = cv2.imread(items[i], cv2.IMREAD_GRAYSCALE)
+    for i, p in enumerate(src.paths):
+        g = cv2.imread(p, cv2.IMREAD_GRAYSCALE)
         if g is None:
-            raise ValueError(f"PNG matte frame {i} is not decodable: {items[i]}")
+            raise ValueError(f"PNG matte frame {i} is not decodable: {p}")
         raw_res = raw_res or f"{g.shape[1]}x{g.shape[0]}"
         frames[i], r = align_alpha_frame(g)
         resized |= r
@@ -1023,8 +1369,9 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
     region = Fa > 1e-3
     scene = frame_bgr.astype(np.float32)
     # Continuous, depth-responsive contact shadow cast on the frame colour only.
+    # (Skip shadow blur on pure-black Tech A bars where O == 0 -> O * factor == 0 identically.)
     pop_drive = min(1.0, border_overlap_ratio * 5.0)
-    if np.any(eff_a > 0.002):
+    if tech != "A" and np.any(eff_a > 0.002):
         M = np.float32([[1, 0, 6 + 10 * pop_drive], [0, 1, 8 + 14 * pop_drive]])
         sigma = 9.0 + 5.0 * pop_drive
         sh = cv2.GaussianBlur(cv2.warpAffine(eff_a, M, (TARGET_W, TARGET_H)), (0, 0), sigma)
@@ -1389,13 +1736,15 @@ def plan_stage1(probe, sr_strength):
     return "realesrgan"
 
 
-def stage1_prepare_video(in_mp4, out_1080_mp4, probe, sr_strength=DEFAULT_SR_STRENGTH):
+def stage1_prepare_video(in_mp4, out_1080_mp4, probe, sr_strength=DEFAULT_SR_STRENGTH, sr_batch_size=SR_BATCH_SIZE):
     """Returns (working_video_path, fps, frames, first_bgr, sr_info)."""
     mode = plan_stage1(probe, sr_strength)
     fps = probe["fps"] or 24.0
+    os.makedirs(os.path.dirname(os.path.abspath(out_1080_mp4)), exist_ok=True)
     if mode == "reuse":
         local = os.path.join(os.path.dirname(out_1080_mp4), "source_reuse" + os.path.splitext(in_mp4)[1])
-        shutil.copy2(in_mp4, local)          # read 3x later (matting, depth, composite): keep it off Drive FUSE
+        if os.path.abspath(in_mp4) != os.path.abspath(local):
+            shutil.copy2(in_mp4, local)      # read 3x later (matting, depth, composite): keep it off Drive FUSE
         in_mp4 = local
         cap = cv2.VideoCapture(in_mp4)
         ok, first = cap.read()
@@ -1416,7 +1765,7 @@ def stage1_prepare_video(in_mp4, out_1080_mp4, probe, sr_strength=DEFAULT_SR_STR
         sr_model.eval()
         sr_model.model.half()
         print(f"[PROOF][STAGE1] {probe['width']}x{probe['height']} -> RealESRGAN_x2plus FP16 + bicubic blend "
-              f"(strength={sr_strength:.2f}), anti-aliased downscale.", flush=True)
+              f"(strength={sr_strength:.2f}, batch={sr_batch_size}), anti-aliased downscale.", flush=True)
     else:
         print(f"[PROOF][STAGE1] {probe['width']}x{probe['height']} -> resize/crop only (sr_strength={sr_strength}).", flush=True)
 
@@ -1428,37 +1777,74 @@ def stage1_prepare_video(in_mp4, out_1080_mp4, probe, sr_strength=DEFAULT_SR_STR
     cap = cv2.VideoCapture(in_mp4)
     first_bgr, idx = None, 0
     t_sr = 0.0
-    with torch.no_grad():
-        while True:
-            ret, frame = cap.read()
-            if not ret:
-                break
-            if sr_model is not None:
+    batch_sz = max(1, int(sr_batch_size))
+
+    def _run_sr_batch(bgr_batch):
+        nonlocal batch_sz
+        rgbs = [cv2.cvtColor(fr, cv2.COLOR_BGR2RGB) for fr in bgr_batch]
+        t = torch.from_numpy(np.stack(rgbs, axis=0)).permute(0, 3, 1, 2).half().to(DEVICE) / 255.0
+        sr = sr_model(t).float().clamp(0, 1)
+        _, _, oh, ow = sr.shape
+        scale = max(TARGET_W / ow, TARGET_H / oh)
+        nw, nh = int(round(ow * scale)), int(round(oh * scale))
+        sr = F.interpolate(sr, size=(nh, nw), mode="bicubic", align_corners=False, antialias=scale < 1.0)
+        bic = F.interpolate(t.float(), size=(nh, nw), mode="bicubic", align_corners=False)
+        out = blend_sr_with_bicubic(sr, bic, sr_strength).clamp(0, 1)
+        y0, x0 = (nh - TARGET_H) // 2, (nw - TARGET_W) // 2
+        out = out[:, :, y0:y0 + TARGET_H, x0:x0 + TARGET_W]
+        out_np = (out.permute(0, 2, 3, 1).cpu().numpy() * 255.0 + 0.5).astype(np.uint8)
+        del t, sr, bic, out
+        return [cv2.cvtColor(out_np[k], cv2.COLOR_RGB2BGR) for k in range(out_np.shape[0])]
+
+    try:
+        with torch.no_grad():
+            pending = []
+            while True:
+                ret, frame = cap.read()
+                if ret:
+                    if sr_model is not None:
+                        pending.append(frame)
+                        if len(pending) < batch_sz:
+                            continue
+                    else:
+                        bgr = cover_crop_resize(frame)
+                        if first_bgr is None:
+                            first_bgr = bgr.copy()
+                        ff.stdin.write(np.ascontiguousarray(bgr).tobytes())
+                        idx += 1
+                        if idx % 48 == 0:
+                            print(f"  [HEARTBEAT][STAGE1] {idx}/{probe.get('frames')} frames...", flush=True)
+                        continue
+                if not pending:
+                    break
                 t0 = time.time()
-                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                t = torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).half().to(DEVICE) / 255.0
-                sr = sr_model(t).float().clamp(0, 1)
-                _, _, oh, ow = sr.shape
-                scale = max(TARGET_W / ow, TARGET_H / oh)
-                nw, nh = int(round(ow * scale)), int(round(oh * scale))
-                sr = F.interpolate(sr, size=(nh, nw), mode="bicubic", align_corners=False, antialias=scale < 1.0)
-                bic = F.interpolate(t.float(), size=(nh, nw), mode="bicubic", align_corners=False)
-                out = blend_sr_with_bicubic(sr, bic, sr_strength).clamp(0, 1)
-                y0, x0 = (nh - TARGET_H) // 2, (nw - TARGET_W) // 2
-                out = out[:, :, y0:y0 + TARGET_H, x0:x0 + TARGET_W]
-                bgr = cv2.cvtColor((out.squeeze(0).permute(1, 2, 0).cpu().numpy() * 255.0 + 0.5).astype(np.uint8), cv2.COLOR_RGB2BGR)
+                try:
+                    outs = _run_sr_batch(pending)
+                except RuntimeError as e:
+                    if "out of memory" in str(e).lower() and len(pending) > 1:
+                        print(f"[WARN][STAGE1] CUDA OOM at batch={len(pending)}; falling back to batch=1.", flush=True)
+                        batch_sz = 1
+                        free_vram()
+                        outs = []
+                        for one in pending:
+                            outs.extend(_run_sr_batch([one]))
+                    else:
+                        raise
                 t_sr += time.time() - t0
-            else:
-                bgr = cover_crop_resize(frame)
-            if first_bgr is None:
-                first_bgr = bgr.copy()
-            ff.stdin.write(np.ascontiguousarray(bgr).tobytes())
-            idx += 1
-            if idx % 48 == 0:
-                print(f"  [HEARTBEAT][STAGE1] {idx}/{probe.get('frames')} frames...", flush=True)
-    cap.release()
-    ff.stdin.close()
-    ff.wait()
+                for bgr in outs:
+                    if first_bgr is None:
+                        first_bgr = bgr.copy()
+                    ff.stdin.write(np.ascontiguousarray(bgr).tobytes())
+                    idx += 1
+                    if idx % 48 == 0:
+                        print(f"  [HEARTBEAT][STAGE1] {idx}/{probe.get('frames')} frames...", flush=True)
+                pending.clear()
+                if not ret:
+                    break
+    finally:
+        cap.release()
+        ff.stdin.close()
+        ff.wait()
     assert ff.returncode == 0, "ffmpeg failed during Stage 1"
     if sr_model is not None:
         del sr_model
@@ -1503,6 +1889,7 @@ def stage2_birefnet_first_mask(first_bgr, mask_png_path):
 
 def _load_matanyone(engine):
     """Returns (InferenceCore, module_prefix, engine_label, ref, hf_id, hf_rev)."""
+    configure_matanyone_paths()
     if engine == "matanyone2":
         from matanyone2 import InferenceCore, MatAnyone2
         hf, rev = PINNED_DEPS["matanyone2_hf"], PINNED_DEPS["matanyone2_hf_rev"]
@@ -1514,14 +1901,16 @@ def _load_matanyone(engine):
     return InferenceCore(model, device="cuda:0"), "matanyone", "MatAnyone1", PINNED_DEPS["matanyone1_ref"], hf, rev
 
 
-def matanyone_streaming(proc, module_prefix, video_path, mask_png, n_frames, limit=None):
+def matanyone_streaming(proc, module_prefix, video_path, mask_png, n_frames, limit=None, out_pha_dir=None):
     """
     Streaming re-implementation of upstream InferenceCore.process_video (MatAnyone2 0079197 / MatAnyone e5ddc53):
     same mask dilate/erode, same n_warmup repetitions of frame 0 with first_frame_pred, same per-frame step() and
     output_prob_to_mask, same uint8 truncation — but frames are decoded one by one and only alpha is produced
-    (no full-clip float32 tensor, no fgr PNGs, no MP4s). Returns uint8 (N, H, W).
+    (no full-clip float32 tensor, no fgr PNGs, no MP4s).
+    v4.5: when out_pha_dir is provided, each aligned uint8 alpha frame is written directly to disk as lossless
+    00000.png.. (O(1) host RAM, zero full-clip array); returns (DiskMatteSource, raw_res, resized).
+    When out_pha_dir is None, returns uint8 (N, H, W) for backward compatibility (e.g. verify_streaming_matting).
     """
-    import importlib
     import torch
     from PIL import Image
     utils = importlib.import_module(f"{module_prefix}.utils.inference_utils")
@@ -1533,7 +1922,14 @@ def matanyone_streaming(proc, module_prefix, video_path, mask_png, n_frames, lim
         mask = utils.gen_dilate(mask, R_DILATE, R_DILATE)
     if R_ERODE > 0:
         mask = utils.gen_erosion(mask, R_ERODE, R_ERODE)
+    if out_pha_dir is not None:
+        if os.path.exists(out_pha_dir):
+            shutil.rmtree(out_pha_dir)
+        os.makedirs(out_pha_dir, exist_ok=True)
     out = None
+    written_paths = []
+    raw_res = None
+    resized = False
     cap = cv2.VideoCapture(video_path)
     ok, f0 = cap.read()
     assert ok, "Cannot decode first frame for matting"
@@ -1542,55 +1938,90 @@ def matanyone_streaming(proc, module_prefix, video_path, mask_png, n_frames, lim
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         return (torch.from_numpy(rgb).permute(2, 0, 1).float() / 255.0).to(proc.device)
 
-    with torch.inference_mode(), device_mod.safe_autocast():
-        mask_t = torch.from_numpy(mask).float().to(proc.device)
-        img0 = to_tensor(f0)
-        pending = f0
-        for ti in range(n + N_WARMUP):
-            if ti < N_WARMUP:
-                image = img0
-            else:
-                if ti > N_WARMUP:
-                    ok, pending = cap.read()
-                    assert ok, f"Video ended early at frame {ti - N_WARMUP}/{n}"
-                image = img0 if ti == N_WARMUP else to_tensor(pending)
-            if ti == 0:
-                proc.step(image, mask_t, objects=[1])
-                output_prob = proc.step(image, first_frame_pred=True)
-            elif ti <= N_WARMUP:
-                output_prob = proc.step(image, first_frame_pred=True)
-            else:
-                output_prob = proc.step(image)
-            pha = proc.output_prob_to_mask(output_prob)
-            if ti >= N_WARMUP:
-                a = (pha.cpu().numpy() * 255).astype(np.uint8)   # identical to upstream truncation
-                if out is None:
-                    out = np.empty((n,) + a.shape, dtype=np.uint8)
-                out[ti - N_WARMUP] = a
-            if ti % 48 == 0:
-                print(f"  [HEARTBEAT][MATTING] {max(0, ti - N_WARMUP)}/{n} frames...", flush=True)
-    cap.release()
+    try:
+        with torch.inference_mode(), device_mod.safe_autocast():
+            mask_t = torch.from_numpy(mask).float().to(proc.device)
+            img0 = to_tensor(f0)
+            pending = f0
+            for ti in range(n + N_WARMUP):
+                if ti < N_WARMUP:
+                    image = img0
+                else:
+                    if ti > N_WARMUP:
+                        ok, pending = cap.read()
+                        assert ok, f"Video ended early at frame {ti - N_WARMUP}/{n}"
+                    image = img0 if ti == N_WARMUP else to_tensor(pending)
+                if ti == 0:
+                    proc.step(image, mask_t, objects=[1])
+                    output_prob = proc.step(image, first_frame_pred=True)
+                elif ti <= N_WARMUP:
+                    output_prob = proc.step(image, first_frame_pred=True)
+                else:
+                    output_prob = proc.step(image)
+                pha = proc.output_prob_to_mask(output_prob)
+                if ti >= N_WARMUP:
+                    frame_idx = ti - N_WARMUP
+                    a = (pha.cpu().numpy() * 255).astype(np.uint8)   # identical to upstream truncation
+                    raw_res = raw_res or f"{a.shape[1]}x{a.shape[0]}"
+                    if out_pha_dir is not None:
+                        aligned_a, r_flag = align_alpha_frame(a)
+                        resized |= r_flag
+                        p = os.path.join(out_pha_dir, f"{frame_idx:05d}.png")
+                        ok_w = cv2.imwrite(p, aligned_a, [int(cv2.IMWRITE_PNG_COMPRESSION), 1])
+                        assert ok_w, f"Failed writing matte PNG {p}"
+                        written_paths.append(p)
+                    else:
+                        if out is None:
+                            out = np.empty((n,) + a.shape, dtype=np.uint8)
+                        out[frame_idx] = a
+                if ti % 48 == 0:
+                    print(f"  [HEARTBEAT][MATTING] {max(0, ti - N_WARMUP)}/{n} frames...", flush=True)
+    finally:
+        cap.release()
+    if out_pha_dir is not None:
+        src = DiskMatteSource(
+            written_paths,
+            kind="disk_png_sequence",
+            info={"raw_resolution": raw_res or f"{TARGET_W}x{TARGET_H}",
+                  "aligned_via_resize": resized, "pha_dir": out_pha_dir},
+        )
+        return src, raw_res or f"{TARGET_W}x{TARGET_H}", resized
     return out
 
 
-def stage3_temporal_matting(work_video, mask_png, mat_out, n_frames, engine="matanyone2"):
+def stage3_temporal_matting(work_video, mask_png, mat_out, n_frames, engine="matanyone2",
+                            out_pha_dir=None, allow_upstream_fallback=False):
     """
-    Returns (MatteCache, matting_info). Order of preference:
-      requested engine streaming -> MatAnyone v1 streaming -> upstream process_video(save_image=True) PNGs -> MP4 (loud).
-    Every failure keeps its full traceback in matting_info.
+    Returns (DiskMatteSource | MatteCache, matting_info).
+    v4.5: streams lossless PNGs directly to out_pha_dir (O(1) RAM) when out_pha_dir is given.
+    Silent fallback to memory-heavy upstream process_video is OFF by default (opt-in via allow_upstream_fallback)
+    so an import/config error never silently allocates a 26 GB full-clip float32 tensor.
     """
     ensure_torchvision_read_video_compat()
+    configure_matanyone_paths()
     attempts = []
     engines = [engine] + (["matanyone1"] if engine == "matanyone2" else [])
     for eng in engines:
-        if not INSTALL_LOG.get("matanyone2" if eng == "matanyone2" else "matanyone", {"import_ok": True})["import_ok"]:
-            attempts.append({"engine": eng, "mode": "import", "error": INSTALL_LOG[("matanyone2" if eng == "matanyone2" else "matanyone")]["traceback"]})
+        mod_name = "matanyone2" if eng == "matanyone2" else "matanyone"
+        if not INSTALL_LOG.get(mod_name, {"import_ok": True})["import_ok"]:
+            attempts.append({"engine": eng, "mode": "import", "error": INSTALL_LOG[mod_name]["traceback"]})
             continue
         proc = None
         try:
             t0 = time.time()
             proc, prefix, label, ref, hf, rev = _load_matanyone(eng)
-            print(f"[PROOF][STAGE3] {label} loaded (code {ref}, weights {hf}@{rev}); streaming alpha-only inference.", flush=True)
+            mode_tag = "streaming_disk_png" if out_pha_dir is not None else "streaming"
+            print(f"[PROOF][STAGE3] {label} loaded (code {ref}, weights {hf}@{rev}); {mode_tag} alpha-only inference.", flush=True)
+            if out_pha_dir is not None:
+                matte_src, raw_res, resized = matanyone_streaming(
+                    proc, prefix, work_video, mask_png, n_frames, out_pha_dir=out_pha_dir
+                )
+                del proc
+                free_vram()
+                info = {"engine": label, "code_ref": ref, "weights": hf, "weights_rev": rev,
+                        "weights_resolved_sha": hf_resolved_sha(hf, rev), "mode": mode_tag,
+                        "elapsed_sec": round(time.time() - t0, 1), "attempts": attempts}
+                return matte_src, info
             frames = matanyone_streaming(proc, prefix, work_video, mask_png, n_frames)
             raw_res = f"{frames.shape[2]}x{frames.shape[1]}"
             aligned = np.empty((n_frames, TARGET_H, TARGET_W), dtype=np.uint8)
@@ -1598,7 +2029,7 @@ def stage3_temporal_matting(work_video, mask_png, mat_out, n_frames, engine="mat
             for i in range(n_frames):
                 aligned[i], r = align_alpha_frame(frames[i])
                 resized |= r
-            del proc
+            del proc, frames
             free_vram()
             info = {"engine": label, "code_ref": ref, "weights": hf, "weights_rev": rev,
                     "weights_resolved_sha": hf_resolved_sha(hf, rev), "mode": "streaming",
@@ -1610,24 +2041,30 @@ def stage3_temporal_matting(work_video, mask_png, mat_out, n_frames, engine="mat
             proc = None
             free_vram()
 
-    # Upstream reference path (whole clip in RAM) with lossless PNGs, then MP4 as the last resort.
-    for eng in engines:
-        try:
-            proc, prefix, label, ref, hf, rev = _load_matanyone(eng)
-            _, pha_mp4 = proc.process_video(input_path=work_video, mask_path=mask_png, output_path=mat_out, save_image=True)
-            del proc
-            free_vram()
-            info = {"engine": label, "code_ref": ref, "weights": hf, "weights_rev": rev,
-                    "weights_resolved_sha": hf_resolved_sha(hf, rev), "mode": "upstream_process_video", "attempts": attempts}
-            pha_dirs = sorted(glob.glob(os.path.join(mat_out, "*", "pha")))
+    if allow_upstream_fallback:
+        print("[WARN][STAGE3] Opt-in upstream process_video fallback enabled (high RAM usage).", flush=True)
+        for eng in engines:
             try:
-                return load_png_matte(pha_dirs[0], n_frames), info
+                proc, prefix, label, ref, hf, rev = _load_matanyone(eng)
+                _, pha_mp4 = proc.process_video(input_path=work_video, mask_path=mask_png, output_path=mat_out, save_image=True)
+                del proc
+                free_vram()
+                info = {"engine": label, "code_ref": ref, "weights": hf, "weights_rev": rev,
+                        "weights_resolved_sha": hf_resolved_sha(hf, rev), "mode": "upstream_process_video", "attempts": attempts}
+                pha_dirs = sorted(glob.glob(os.path.join(mat_out, "*", "pha")))
+                try:
+                    if out_pha_dir is not None:
+                        if os.path.exists(out_pha_dir):
+                            shutil.rmtree(out_pha_dir)
+                        shutil.copytree(pha_dirs[0], out_pha_dir)
+                        return validate_png_matte_dir(out_pha_dir, n_frames, verify_decode=True), info
+                    return load_png_matte(pha_dirs[0], n_frames), info
+                except Exception:
+                    attempts.append({"engine": eng, "mode": "png_validate", "error": traceback.format_exc()})
+                    return load_mp4_matte(pha_mp4, n_frames), info
             except Exception:
-                attempts.append({"engine": eng, "mode": "png_validate", "error": traceback.format_exc()})
-                return load_mp4_matte(pha_mp4, n_frames), info
-        except Exception:
-            attempts.append({"engine": eng, "mode": "upstream", "error": traceback.format_exc()})
-            free_vram()
+                attempts.append({"engine": eng, "mode": "upstream", "error": traceback.format_exc()})
+                free_vram()
     raise RuntimeError("All matting paths failed:\n" + "\n".join(a["error"] for a in attempts))
 
 
@@ -1661,24 +2098,46 @@ import sys, numpy as np, torch
 sys.path.insert(0, sys.argv[1])
 from video_depth_anything.video_depth import VideoDepthAnything
 from utils.dc_utils import read_video_frames
+max_res = int(sys.argv[5]) if len(sys.argv) > 5 else 960
 m = VideoDepthAnything(encoder='vits', features=64, out_channels=[48, 96, 192, 384], metric=False)
 m.load_state_dict(torch.load(sys.argv[2], map_location='cpu'), strict=True)
 m = m.to('cuda').eval()
-frames, fps = read_video_frames(sys.argv[3], -1, -1, 1280)
+frames, fps = read_video_frames(sys.argv[3], -1, -1, max_res)
 depths, _ = m.infer_video_depth(frames, fps, input_size=518, device='cuda', fp32=False)
 np.save(sys.argv[4], np.asarray(depths, dtype=np.float16))
 """
 
 
-def stage4_video_depth_anything(work_video, depth_out_dir):
-    """VDA v1.3.1 through its Python API in a subprocess: depth array only (no _src/_vis videos, no npz)."""
+def stage4_video_depth_anything(work_video, depth_out_dir, max_res=VDA_MAX_RES):
+    """VDA v1.3.1 through its Python API in a subprocess: depth array only (max_res=960 -> 540x960, no _src/_vis videos)."""
     os.makedirs(depth_out_dir, exist_ok=True)
     out_npy = os.path.join(depth_out_dir, "depths.npy")
     ckpt = os.path.join(VDA_DIR, "checkpoints", "video_depth_anything_vits.pth")
-    run_cmd([sys.executable, "-c", _VDA_SCRIPT, VDA_DIR, ckpt, work_video, out_npy], cwd=VDA_DIR)
+    run_cmd_stream([sys.executable, "-u", "-c", _VDA_SCRIPT, VDA_DIR, ckpt, work_video, out_npy, str(int(max_res))], cwd=VDA_DIR)
     depths = np.load(out_npy).astype(np.float32)
     d_min, d_max = float(np.percentile(depths, 2)), float(np.percentile(depths, 98))
     return np.clip((depths - d_min) / max(1e-5, d_max - d_min), 0.0, 1.0)
+
+
+def measure_subject_depth_both(matte_iter, depths_norm, n_frames):
+    """Single-pass per-frame median and 90th-percentile subject depth (streams matte once, O(1) RAM)."""
+    z_med = np.zeros(n_frames, dtype=np.float32)
+    z_p90 = np.zeros(n_frames, dtype=np.float32)
+    last_med, last_p90, count = 0.25, 0.25, 0
+    for i, a in enumerate(matte_iter):
+        if i >= n_frames:
+            break
+        d = depths_norm[min(i, len(depths_norm) - 1)]
+        dh, dw = d.shape
+        fg = d[cv2.resize(a, (dw, dh), interpolation=cv2.INTER_AREA) > 0.55]
+        if fg.size > 100:
+            last_med = float(np.median(fg))
+            last_p90 = float(np.percentile(fg, 90))
+        z_med[i] = last_med
+        z_p90[i] = last_p90
+        count += 1
+    assert count == n_frames, f"ABORT: Matte frame count mismatch (matte={count}, source={n_frames})."
+    return z_med, z_p90
 
 
 def measure_subject_depth(matte_iter, depths_norm, n_frames, percentile=None):
@@ -1704,7 +2163,8 @@ def subject_border_overlap(matte, border_mask, s=4):
     bm = cv2.resize(border_mask.astype(np.uint8), (TARGET_W // s, TARGET_H // s), interpolation=cv2.INTER_NEAREST) > 0
     out = np.zeros(len(matte), dtype=np.int64)
     for i in range(len(matte)):
-        small = cv2.resize(matte.frames[i], (TARGET_W // s, TARGET_H // s), interpolation=cv2.INTER_AREA)
+        fr_u8 = matte.frame_u8(i) if hasattr(matte, "frame_u8") else matte.frames[i]
+        small = cv2.resize(fr_u8, (TARGET_W // s, TARGET_H // s), interpolation=cv2.INTER_AREA)
         out[i] = int(np.sum((small > 127) & bm)) * s * s
     return out
 
@@ -1848,94 +2308,289 @@ def build_pop_schedule(z_cat, fps, manual_z, default_z, auto_depth, pop_t=None, 
 
 
 # =========================================================================================================
-# Episode render
+# Stage-level disk cache & subprocess isolation (v4.5.0)
 # =========================================================================================================
-def render_key(spec, bgm_path, matting_engine, auto_depth, repo_sha):
-    """Identity of a render: same key + passed QC + complete deliverables => reusable."""
-    payload = {
-        "pipeline_version": PIPELINE_VERSION, "repo_sha": repo_sha, "source_sha256": spec.get("source_sha256"),
-        "config": spec.get("config"), "tech": spec["tech"], "bgm": os.path.basename(bgm_path) if bgm_path else None,
-        "bgm_sha256": sha256_file(bgm_path) if bgm_path and os.path.exists(bgm_path) else None,
-        "deps": PINNED_DEPS, "matting_engine": matting_engine, "auto_depth": auto_depth,
-    }
-    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+_ORIG_STAGE_FUNCS = (stage2_birefnet_first_mask, stage3_temporal_matting, stage4_video_depth_anything)
 
 
-def deliverable_paths(fdir, ep, dur_sec):
-    grid = qc_grid_fps(dur_sec)
-    return {
-        "mp4": os.path.join(fdir, f"{ep}-最终剪辑版-B块-PlanB.mp4"),
-        "cover": os.path.join(fdir, f"{ep}-封面底图-PlanB.jpg"),
-        "cover3": os.path.join(fdir, f"{ep}-封面3选1-PlanB.jpg"),
-        "grid": os.path.join(fdir, f"{ep}-质检拼图-{grid:g}fps.jpg"),
-        "manifest": os.path.join(fdir, f"{ep}-render-manifest.json"),
-    }
+def _stages_are_monkeypatched():
+    return (stage2_birefnet_first_mask, stage3_temporal_matting, stage4_video_depth_anything) != _ORIG_STAGE_FUNCS
 
 
-def is_reusable(spec, key):
-    paths = deliverable_paths(spec["folder"], spec["episode"], spec["expected_duration_sec"])
-    if not all(os.path.exists(p) for p in paths.values()):
-        return False
+def episode_cache_dir(ep, cache_root=None):
+    root = cache_root or CACHE_ROOT_DIR or os.path.join(WORK_DIR, "cache")
+    return os.path.join(root, ep)
+
+
+def _hash_dict(d):
+    return hashlib.sha256(json.dumps(d, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def stage_cache_keys(spec, matting_engine):
+    """
+    Per-stage cache fingerprints. Downstream keys chain upstream keys so:
+      - Changing pop_t / pop_trigger / tech / BGM / cover_t reuses Stages 1-4 immediately (0 GPU work).
+      - Changing source_video invalidates Stages 1-4 automatically.
+      - Changing sr_strength invalidates Stages 1-4; changing matting_engine invalidates Stages 3-4 only.
+    """
+    probe = spec.get("probe") or {}
+    s1 = _hash_dict({
+        "v": "4.5",
+        "source_sha256": spec.get("source_sha256"),
+        "sr_strength": round(float(spec.get("sr_strength", DEFAULT_SR_STRENGTH)), 4),
+        "stage1_mode": plan_stage1(probe, spec.get("sr_strength", DEFAULT_SR_STRENGTH)) if probe else "unknown",
+        "esrgan_url": PINNED_DEPS["esrgan_url"],
+    })
+    s2 = _hash_dict({
+        "stage1": s1,
+        "birefnet_repo": PINNED_DEPS["birefnet_repo"],
+        "birefnet_rev": PINNED_DEPS["birefnet_rev"],
+    })
+    s3 = _hash_dict({
+        "stage2": s2,
+        "matting_engine": matting_engine,
+        "matanyone2_ref": PINNED_DEPS["matanyone2_ref"],
+        "matanyone1_ref": PINNED_DEPS["matanyone1_ref"],
+        "matanyone2_hf": PINNED_DEPS["matanyone2_hf"],
+        "matanyone2_hf_rev": PINNED_DEPS["matanyone2_hf_rev"],
+        "matanyone1_hf": PINNED_DEPS["matanyone1_hf"],
+        "matanyone1_hf_rev": PINNED_DEPS["matanyone1_hf_rev"],
+        "warmup": N_WARMUP,
+        "r_erode": R_ERODE,
+        "r_dilate": R_DILATE,
+    })
+    s4 = _hash_dict({
+        "stage3": s3,
+        "vda_ref": PINNED_DEPS["vda_ref"],
+        "vda_hf": PINNED_DEPS["vda_hf"],
+        "vda_hf_rev": PINNED_DEPS["vda_hf_rev"],
+        "vda_max_res": VDA_MAX_RES,
+    })
+    return {"stage1": s1, "stage2": s2, "stage3": s3, "stage4": s4}
+
+
+def _done_path(cache_dir, stage_name):
+    return os.path.join(cache_dir, f"{stage_name}.done.json")
+
+
+def _read_stage_done(cache_dir, stage_name, expected_key):
+    p = _done_path(cache_dir, stage_name)
+    if not os.path.isfile(p):
+        return None
     try:
-        with open(paths["manifest"], "r", encoding="utf-8") as f:
-            m = json.load(f)
-        return m.get("render_key") == key and m.get("qc", {}).get("passed") is True and \
-            m.get("outputs", {}).get("output_sha256") == sha256_file(paths["mp4"])
+        with open(p, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if data.get("cache_key") != expected_key:
+            return None
+        return data
     except Exception:
-        return False
+        return None
 
 
-def process_episode(spec, bgm_dir, window_rgba, matting_engine, auto_depth, render_key_value=None):
-    import torch
+def _write_stage_done(cache_dir, stage_name, payload):
+    os.makedirs(cache_dir, exist_ok=True)
+    p = _done_path(cache_dir, stage_name)
+    tmp = f"{p}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, p)
 
-    t0 = time.time()
-    timings = {}
+
+def _exec_stage1(job):
+    cache_dir = job["cache_dir"]
+    spec = job["spec"]
+    probe = spec["probe"]
+    key = job["cache_keys"]["stage1"]
+    first_png = os.path.join(cache_dir, "first_frame.png")
+    cached = _read_stage_done(cache_dir, "stage1", key)
+    if cached and os.path.isfile(cached.get("work_video", "")) and os.path.isfile(first_png):
+        print(f"[PROOF][CACHE-HIT] {spec['episode']} stage1 -> {os.path.basename(cached['work_video'])}", flush=True)
+        return cached, True
+    os.makedirs(cache_dir, exist_ok=True)
+    ts = time.time()
+    out_mp4 = os.path.join(cache_dir, "stage1_1080.mp4")
+    work_video, fps, n_frames, first_bgr, sr_info = stage1_prepare_video(
+        spec["source_video"], out_mp4, probe, spec["sr_strength"]
+    )
+    assert n_frames == probe["frames"], f"ABORT: Stage 1 produced {n_frames} frames, source has {probe['frames']}."
+    ok_w = cv2.imwrite(first_png, first_bgr, [int(cv2.IMWRITE_PNG_COMPRESSION), 1])
+    assert ok_w, f"Failed writing {first_png}"
+    data = {
+        "cache_key": key,
+        "work_video": work_video,
+        "first_frame_png": first_png,
+        "fps": float(fps),
+        "n_frames": int(n_frames),
+        "sr_info": sr_info,
+        "elapsed_sec": round(time.time() - ts, 1),
+    }
+    _write_stage_done(cache_dir, "stage1", data)
+    return data, False
+
+
+def _exec_stage2(job, s1):
+    cache_dir = job["cache_dir"]
+    spec = job["spec"]
+    key = job["cache_keys"]["stage2"]
+    mask_png = os.path.join(cache_dir, "first_mask.png")
+    cached = _read_stage_done(cache_dir, "stage2", key)
+    if cached and os.path.isfile(mask_png):
+        print(f"[PROOF][CACHE-HIT] {spec['episode']} stage2 -> first_mask.png", flush=True)
+        return cached, True
+    first_bgr = cv2.imread(s1["first_frame_png"], cv2.IMREAD_COLOR)
+    assert first_bgr is not None, f"Cannot read cached first frame: {s1['first_frame_png']}"
+    ts = time.time()
+    _, birefnet_rev = stage2_birefnet_first_mask(first_bgr, mask_png)
+    data = {
+        "cache_key": key,
+        "mask_png": mask_png,
+        "birefnet_rev": birefnet_rev,
+        "elapsed_sec": round(time.time() - ts, 1),
+    }
+    _write_stage_done(cache_dir, "stage2", data)
+    return data, False
+
+
+def _exec_stage3(job, s1, s2):
+    cache_dir = job["cache_dir"]
+    spec = job["spec"]
+    key = job["cache_keys"]["stage3"]
+    n_frames = int(s1["n_frames"])
+    pha_dir = os.path.join(cache_dir, "pha")
+    cached = _read_stage_done(cache_dir, "stage3", key)
+    if cached and os.path.isdir(pha_dir):
+        try:
+            matte_src = validate_png_matte_dir(pha_dir, n_frames, verify_decode=True)
+            print(f"[PROOF][CACHE-HIT] {spec['episode']} stage3 -> {n_frames} lossless PNGs in pha/", flush=True)
+            return cached, matte_src, True
+        except Exception as e:
+            print(f"[WARN][CACHE] {spec['episode']} stage3 cache invalid ({e}); re-running matting.", flush=True)
+    ts = time.time()
+    mat_out = os.path.join(cache_dir, "mat_out")
+    if stage3_temporal_matting is _ORIG_STAGE_FUNCS[1]:
+        matte_src, matting_info = stage3_temporal_matting(
+            s1["work_video"], s2["mask_png"], mat_out, n_frames,
+            engine=job["matting_engine"],
+            out_pha_dir=pha_dir,
+            allow_upstream_fallback=bool(job.get("allow_upstream_matting_fallback", False)),
+        )
+    else:
+        # Monkeypatched test hook (keeps exact 5-arg v4.4 signature)
+        matte_src, matting_info = stage3_temporal_matting(
+            s1["work_video"], s2["mask_png"], mat_out, n_frames, job["matting_engine"]
+        )
+    assert len(matte_src) == n_frames, f"ABORT: matte has {len(matte_src)} frames, video has {n_frames}."
+    has_disk_pha = isinstance(matte_src, DiskMatteSource)
+    data = {
+        "cache_key": key,
+        "pha_dir": pha_dir if has_disk_pha else None,
+        "n_frames": n_frames,
+        "matte_info": matte_src.info,
+        "matting_info": matting_info,
+        "elapsed_sec": round(time.time() - ts, 1),
+    }
+    if has_disk_pha:
+        _write_stage_done(cache_dir, "stage3", data)
+    print(f"[PROOF][MATTE] source={matte_src.kind} frames={len(matte_src)} engine={matting_info['engine']} mode={matting_info['mode']}", flush=True)
+    return data, matte_src, False
+
+
+def _exec_stage4(job, s1, s3, matte_src=None):
+    cache_dir = job["cache_dir"]
+    spec = job["spec"]
+    key = job["cache_keys"]["stage4"]
+    n_frames = int(s1["n_frames"])
+    depth_json = os.path.join(cache_dir, "stage4_depth.json")
+    cached = _read_stage_done(cache_dir, "stage4", key)
+    if cached and os.path.isfile(depth_json):
+        print(f"[PROOF][CACHE-HIT] {spec['episode']} stage4 -> stage4_depth.json", flush=True)
+        return cached, True
+    if matte_src is None:
+        matte_src = validate_png_matte_dir(s3["pha_dir"], n_frames, verify_decode=False)
+    ts = time.time()
+    vda_out = os.path.join(cache_dir, "vda_out")
+    if stage4_video_depth_anything is _ORIG_STAGE_FUNCS[2]:
+        depths_norm = stage4_video_depth_anything(s1["work_video"], vda_out, max_res=VDA_MAX_RES)
+    else:
+        depths_norm = stage4_video_depth_anything(s1["work_video"], vda_out)
+    assert len(depths_norm) == n_frames, f"ABORT: depth has {len(depths_norm)} frames, video has {n_frames}."
+    z_med, z_p90 = measure_subject_depth_both(iter(matte_src), depths_norm, n_frames)
+    del depths_norm
+    shutil.rmtree(vda_out, ignore_errors=True)      # discard raw depths.npy immediately (only curves are needed)
+    gc.collect()
+    vda_ckpt_path = os.path.join(VDA_DIR, "checkpoints", "video_depth_anything_vits.pth")
+    curves = {
+        "z_med": [round(float(x), 6) for x in z_med],
+        "z_p90": [round(float(x), 6) for x in z_p90],
+        "depth_frames": n_frames,
+    }
+    tmp = f"{depth_json}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(curves, f)
+    os.replace(tmp, depth_json)
+    data = {
+        "cache_key": key,
+        "depth_json": depth_json,
+        "depth_frames": n_frames,
+        "vda_max_res": VDA_MAX_RES,
+        "vda_git_sha": get_git_head_sha(VDA_DIR),
+        "vda_ckpt_sha256": sha256_file(vda_ckpt_path) if os.path.exists(vda_ckpt_path) else None,
+        "elapsed_sec": round(time.time() - ts, 1),
+    }
+    _write_stage_done(cache_dir, "stage4", data)
+    return data, False
+
+
+def _exec_stage5(job, s1, s2, s3, s4, matte_src=None):
+    """Lightweight O(1)-RAM streaming 1080P compositing, audio mix, 3:4 cover scoring, hard QC, and atomic delivery."""
+    t_stage5 = time.time()
+    spec = job["spec"]
     ep, fdir, tech, in_mp4 = spec["episode"], spec["folder"], spec["tech"], spec["source_video"]
     probe = spec["probe"]
+    cache_dir = job["cache_dir"]
+    bgm_dir = job["bgm_dir"]
+    matting_engine = job["matting_engine"]
+    auto_depth = bool(job["auto_depth"])
+    render_key_value = job.get("render_key")
+    env_meta = job.get("env_meta") or {}
+    timings = dict(job.get("timings") or {})
+
     m_num = re.search(r"(\d+)$", ep)
     ep_seed = int(m_num.group(1)) if m_num else sum(ord(c) for c in ep)
     finals = deliverable_paths(fdir, ep, spec["expected_duration_sec"])
-
-    ep_work = os.path.join(WORK_DIR, ep)
-    stage_dir = os.path.join(ep_work, "stage")
-    if os.path.exists(ep_work):
-        shutil.rmtree(ep_work)
+    stage_dir = os.path.join(cache_dir, "stage")
+    if os.path.exists(stage_dir):
+        shutil.rmtree(stage_dir)
     os.makedirs(stage_dir, exist_ok=True)
     stage = {k: os.path.join(stage_dir, os.path.basename(v)) for k, v in finals.items()}
 
-    print(f"\n================ [PLAN B v{PIPELINE_VERSION} | {GPU_NAME}] {ep} ({os.path.basename(fdir)}, Tech={tech}, "
-          f"Source={os.path.basename(in_mp4)}) ================", flush=True)
-
-    ts = time.time()
-    work_video, fps, n_frames, first_bgr, sr_info = stage1_prepare_video(
-        in_mp4, os.path.join(ep_work, "up1080.mp4"), probe, spec["sr_strength"])
-    timings["stage1_sec"] = round(time.time() - ts, 1)
-    assert n_frames == probe["frames"], f"ABORT: Stage 1 produced {n_frames} frames, source has {probe['frames']}."
+    work_video = s1["work_video"]
+    fps = float(s1["fps"])
+    n_frames = int(s1["n_frames"])
+    sr_info = s1["sr_info"]
     dur_sec = n_frames / fps
 
-    matte, matting_info, birefnet_rev, depths_norm = None, None, None, None
+    window_rgba = make_photographic_window_frame()
+    border_mask = get_frame_border_mask(tech, window_rgba)
     pop_info = {"pop_mode": "none(TechE)", "pop_transitions": 0}
     obj_pop = None
     z_thresh = spec["manual_z"] if spec["manual_z"] is not None else spec["default_z"]
-    border_mask = get_frame_border_mask(tech, window_rgba)
-    if tech != "E":
-        ts = time.time()
-        mask_png, birefnet_rev = stage2_birefnet_first_mask(first_bgr, os.path.join(ep_work, "first_mask.png"))
-        matte, matting_info = stage3_temporal_matting(work_video, mask_png, os.path.join(ep_work, "mat_out"), n_frames, matting_engine)
-        timings["matting_sec"] = round(time.time() - ts, 1)
-        assert len(matte) == n_frames, f"ABORT: matte has {len(matte)} frames, video has {n_frames}."
-        print(f"[PROOF][MATTE] source={matte.kind} frames={len(matte)} engine={matting_info['engine']} mode={matting_info['mode']}", flush=True)
+    matte = matte_src
+    birefnet_rev = s2["birefnet_rev"] if s2 else None
+    matting_info = s3["matting_info"] if s3 else None
 
+    if tech != "E":
+        if matte is None:
+            assert s3 and s3.get("pha_dir"), f"Missing cached PNG matte directory for {ep}"
+            matte = validate_png_matte_dir(s3["pha_dir"], n_frames, verify_decode=True)
         overlap_pre = subject_border_overlap(matte, border_mask)
         z_med = z_p90 = None
-        if spec["pop_t"] is None:
-            ts = time.time()
-            depths_norm = stage4_video_depth_anything(work_video, os.path.join(ep_work, "vda_out"))
-            timings["depth_sec"] = round(time.time() - ts, 1)
-            assert len(depths_norm) == n_frames, f"ABORT: depth has {len(depths_norm)} frames, video has {n_frames}."
-            z_med = measure_subject_depth(iter(matte), depths_norm, n_frames)
-            z_p90 = measure_subject_depth(iter(matte), depths_norm, n_frames, percentile=90)
-        else:
+        if spec["pop_t"] is None and s4 and os.path.isfile(s4.get("depth_json", "")):
+            with open(s4["depth_json"], "r", encoding="utf-8") as f:
+                curves = json.load(f)
+            z_med = np.asarray(curves["z_med"], dtype=np.float32)
+            z_p90 = np.asarray(curves["z_p90"], dtype=np.float32)
+        elif spec["pop_t"] is not None:
             print(f"[PROOF][STAGE4] Manual pop_t={spec['pop_t']}s -> depth estimation skipped.", flush=True)
         obj_pop, z_thresh, pop_info = build_pop_schedule(
             z_med, fps, spec["manual_z"], spec["default_z"], auto_depth, pop_t=spec["pop_t"], pop_end_t=spec["pop_end_t"],
@@ -2030,17 +2685,29 @@ def process_episode(spec, bgm_dir, window_rgba, matting_engine, auto_depth, rend
     )
 
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    vda_ckpt_path = os.path.join(VDA_DIR, "checkpoints", "video_depth_anything_vits.pth")
+    total_elapsed = round(time.time() - float(job.get("started_at", t_stage5)), 2)
     manifest = {
         "pipeline_version": PIPELINE_VERSION,
         "pipeline_git_sha": get_git_head_sha(repo_root),
         "render_key": render_key_value,
         "rendered_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "elapsed_sec": round(time.time() - t0, 2),
+        "elapsed_sec": total_elapsed,
         "timings": timings,
-        "environment": {"gpu_name": GPU_NAME, "vram_gb": round(VRAM_GB, 2), "host_ram_gb": _get_host_ram_gb(),
-                        "python_version": sys.version.split()[0], "torch_version": torch.__version__,
-                        "cuda_version": torch.version.cuda, "ffmpeg_version": get_ffmpeg_version()},
+        "environment": {
+            "gpu_name": env_meta.get("gpu_name", GPU_NAME),
+            "vram_gb": env_meta.get("vram_gb", round(VRAM_GB, 2)),
+            "host_ram_gb": _get_host_ram_gb(),
+            "python_version": sys.version.split()[0],
+            "torch_version": env_meta.get("torch_version"),
+            "cuda_version": env_meta.get("cuda_version"),
+            "ffmpeg_version": get_ffmpeg_version(),
+        },
+        "cache": {
+            "cache_dir": cache_dir,
+            "stage_isolation": bool(job.get("stage_isolation", False)),
+            "cache_hits": job.get("cache_hits", {}),
+        },
+        "resources": env_meta.get("resources"),
         "input": {"episode": ep, "folder": os.path.basename(fdir), "source_video": os.path.basename(in_mp4),
                   "source_reason": spec["source_reason"], "source_candidates": spec["source_candidates"],
                   "source_sha256": spec.get("source_sha256"), "source_size_bytes": os.path.getsize(in_mp4),
@@ -2054,9 +2721,12 @@ def process_episode(spec, bgm_dir, window_rgba, matting_engine, auto_depth, rend
         "models": {"esrgan_url": PINNED_DEPS["esrgan_url"],
                    "esrgan_sha256": sha256_file(ESRGAN_PATH) if sr_info["mode"].startswith("realesrgan") and os.path.exists(ESRGAN_PATH) else None,
                    "birefnet_repo": PINNED_DEPS["birefnet_repo"], "birefnet_rev": birefnet_rev,
-                   "matting_requested": matting_engine, "matting": matting_info, "install_log": INSTALL_LOG,
-                   "vda_ref": PINNED_DEPS["vda_ref"], "vda_git_sha": get_git_head_sha(VDA_DIR) if depths_norm is not None else None,
-                   "vda_ckpt_sha256": sha256_file(vda_ckpt_path) if depths_norm is not None and os.path.exists(vda_ckpt_path) else None},
+                   "matting_requested": matting_engine, "matting": matting_info,
+                   "install_log": env_meta.get("install_log", INSTALL_LOG),
+                   "vda_ref": PINNED_DEPS["vda_ref"],
+                   "vda_max_res": s4.get("vda_max_res") if s4 else None,
+                   "vda_git_sha": s4.get("vda_git_sha") if s4 else None,
+                   "vda_ckpt_sha256": s4.get("vda_ckpt_sha256") if s4 else None},
         "matte": matte.info if matte is not None else None,
         "audio": {"source_audio": probe["has_audio"], "bgm": os.path.basename(bgm_path) if bgm_path else None,
                   "bgm_sha256": sha256_file(bgm_path) if bgm_path and os.path.exists(bgm_path) else None,
@@ -2079,9 +2749,276 @@ def process_episode(spec, bgm_dir, window_rgba, matting_engine, auto_depth, rend
     stale = os.path.join(fdir, f"{ep}-render-manifest-FAILED.json")
     if os.path.exists(stale):
         os.remove(stale)
-    print(f"[PROOF][DONE] {ep} | v{PIPELINE_VERSION} | GPU={GPU_NAME} | matte={matte.kind if matte else '-'} | "
-          f"pop={pop_info.get('pop_mode')} x{pop_info.get('pop_transitions')} | elapsed={time.time() - t0:.1f}s", flush=True)
-    shutil.rmtree(ep_work, ignore_errors=True)
+    print(f"[PROOF][DONE] {ep} | v{PIPELINE_VERSION} | GPU={env_meta.get('gpu_name', GPU_NAME)} | matte={matte.kind if matte else '-'} | "
+          f"pop={pop_info.get('pop_mode')} x{pop_info.get('pop_transitions')} | elapsed={total_elapsed:.1f}s", flush=True)
+    _write_stage_done(cache_dir, "stage5", {"cache_key": render_key_value or "stage5", "manifest_path": finals["manifest"]})
+    return manifest
+
+
+def _run_stage_worker(stage_name, job_path):
+    """Entry point for `--run-stage`: executes one stage in an isolated subprocess, then exits so OS reclaims 100% RAM/VRAM."""
+    with open(job_path, "r", encoding="utf-8") as f:
+        job = json.load(f)
+    cache_dir = job["cache_dir"]
+    spec = job["spec"]
+    keys = job["cache_keys"]
+    if job.get("install_log"):
+        INSTALL_LOG.update(job["install_log"])
+
+    if stage_name == "stage1":
+        if plan_stage1(spec["probe"], spec["sr_strength"]) == "realesrgan":
+            verify_gpu_runtime()
+        _exec_stage1(job)
+        return 0
+    if stage_name == "stage2":
+        verify_gpu_runtime()
+        s1 = _read_stage_done(cache_dir, "stage1", keys["stage1"])
+        assert s1 is not None, "Stage 1 cache missing before Stage 2"
+        _exec_stage2(job, s1)
+        return 0
+    if stage_name == "stage3":
+        verify_gpu_runtime()
+        configure_matanyone_paths()
+        s1 = _read_stage_done(cache_dir, "stage1", keys["stage1"])
+        s2 = _read_stage_done(cache_dir, "stage2", keys["stage2"])
+        assert s1 is not None and s2 is not None, "Stage 1/2 cache missing before Stage 3"
+        _exec_stage3(job, s1, s2)
+        return 0
+    if stage_name == "stage4":
+        s1 = _read_stage_done(cache_dir, "stage1", keys["stage1"])
+        s3 = _read_stage_done(cache_dir, "stage3", keys["stage3"])
+        assert s1 is not None and s3 is not None, "Stage 1/3 cache missing before Stage 4"
+        _exec_stage4(job, s1, s3)
+        return 0
+    if stage_name == "stage5":
+        s1 = _read_stage_done(cache_dir, "stage1", keys["stage1"])
+        assert s1 is not None, "Stage 1 cache missing before Stage 5"
+        s2 = _read_stage_done(cache_dir, "stage2", keys["stage2"]) if spec["tech"] != "E" else None
+        s3 = _read_stage_done(cache_dir, "stage3", keys["stage3"]) if spec["tech"] != "E" else None
+        s4 = _read_stage_done(cache_dir, "stage4", keys["stage4"]) if (spec["tech"] != "E" and spec["pop_t"] is None) else None
+        _exec_stage5(job, s1, s2, s3, s4)
+        return 0
+    raise ValueError(f"Unknown stage: {stage_name}")
+
+
+def _collect_env_meta(monitor=None):
+    torch_ver = cuda_ver = None
+    try:
+        import torch
+        torch_ver = getattr(torch, "__version__", None)
+        cuda_ver = getattr(getattr(torch, "version", None), "cuda", None)
+    except Exception:
+        pass
+    return {
+        "gpu_name": GPU_NAME,
+        "vram_gb": round(VRAM_GB, 2),
+        "torch_version": torch_ver,
+        "cuda_version": cuda_ver,
+        "install_log": dict(INSTALL_LOG),
+        "resources": monitor.summary() if monitor is not None else None,
+    }
+
+
+def _invoke_stage_subprocess(stage_name, job):
+    cache_dir = job["cache_dir"]
+    os.makedirs(cache_dir, exist_ok=True)
+    job_path = os.path.join(cache_dir, f"_job_{stage_name}.json")
+    with open(job_path, "w", encoding="utf-8") as f:
+        json.dump(job, f, ensure_ascii=False)
+    cmd = [sys.executable, "-u", os.path.abspath(__file__), "--run-stage", stage_name, "--stage-job", job_path]
+    run_cmd_stream(cmd, env=_subprocess_env_with_repos())
+
+
+# =========================================================================================================
+# Episode render
+# =========================================================================================================
+def render_key(spec, bgm_path, matting_engine, auto_depth, repo_sha):
+    """Identity of a render: same key + passed QC + complete deliverables => reusable."""
+    payload = {
+        "pipeline_version": PIPELINE_VERSION, "repo_sha": repo_sha, "source_sha256": spec.get("source_sha256"),
+        "config": spec.get("config"), "tech": spec["tech"], "bgm": os.path.basename(bgm_path) if bgm_path else None,
+        "bgm_sha256": sha256_file(bgm_path) if bgm_path and os.path.exists(bgm_path) else None,
+        "deps": PINNED_DEPS, "matting_engine": matting_engine, "auto_depth": auto_depth,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def deliverable_paths(fdir, ep, dur_sec):
+    grid = qc_grid_fps(dur_sec)
+    return {
+        "mp4": os.path.join(fdir, f"{ep}-最终剪辑版-B块-PlanB.mp4"),
+        "cover": os.path.join(fdir, f"{ep}-封面底图-PlanB.jpg"),
+        "cover3": os.path.join(fdir, f"{ep}-封面3选1-PlanB.jpg"),
+        "grid": os.path.join(fdir, f"{ep}-质检拼图-{grid:g}fps.jpg"),
+        "manifest": os.path.join(fdir, f"{ep}-render-manifest.json"),
+    }
+
+
+def is_reusable(spec, key):
+    paths = deliverable_paths(spec["folder"], spec["episode"], spec["expected_duration_sec"])
+    if not all(os.path.exists(p) for p in paths.values()):
+        return False
+    try:
+        with open(paths["manifest"], "r", encoding="utf-8") as f:
+            m = json.load(f)
+        return m.get("render_key") == key and m.get("qc", {}).get("passed") is True and \
+            m.get("outputs", {}).get("output_sha256") == sha256_file(paths["mp4"])
+    except Exception:
+        return False
+
+
+def process_episode(
+    spec,
+    bgm_dir,
+    window_rgba,
+    matting_engine,
+    auto_depth,
+    render_key_value=None,
+    isolated_stages=True,
+    cache_root=None,
+    keep_cache=False,
+    clear_cache=False,
+    monitor=None,
+    allow_upstream_matting_fallback=False,
+):
+    t0 = time.time()
+    ep, fdir, tech, in_mp4 = spec["episode"], spec["folder"], spec["tech"], spec["source_video"]
+    cache_dir = episode_cache_dir(ep, cache_root=cache_root)
+    if clear_cache and os.path.exists(cache_dir):
+        shutil.rmtree(cache_dir)
+    os.makedirs(cache_dir, exist_ok=True)
+
+    # Use isolated child subprocesses in production; auto-fall back to in-process if unit tests monkeypatched stages.
+    use_subproc = bool(isolated_stages) and not _stages_are_monkeypatched()
+    keys = stage_cache_keys(spec, matting_engine)
+    timings = {}
+    cache_hits = {}
+
+    print(f"\n================ [PLAN B v{PIPELINE_VERSION} | {GPU_NAME} | isolated={use_subproc}] {ep} "
+          f"({os.path.basename(fdir)}, Tech={tech}, Source={os.path.basename(in_mp4)}) ================", flush=True)
+
+    job = {
+        "spec": spec,
+        "bgm_dir": bgm_dir,
+        "matting_engine": matting_engine,
+        "auto_depth": auto_depth,
+        "render_key": render_key_value,
+        "cache_dir": cache_dir,
+        "cache_keys": keys,
+        "started_at": t0,
+        "stage_isolation": use_subproc,
+        "allow_upstream_matting_fallback": allow_upstream_matting_fallback,
+        "install_log": dict(INSTALL_LOG),
+    }
+
+    # ---- Stage 1 -----------------------------------------------------------------------------------------
+    if monitor:
+        monitor.set_stage(f"{ep}:stage1")
+    s1 = _read_stage_done(cache_dir, "stage1", keys["stage1"])
+    if s1 and os.path.isfile(s1.get("work_video", "")) and os.path.isfile(s1.get("first_frame_png", "")):
+        print(f"[PROOF][CACHE-HIT] {ep} stage1 -> {os.path.basename(s1['work_video'])}", flush=True)
+        cache_hits["stage1"] = True
+        timings["stage1_sec"] = 0.0
+    else:
+        cache_hits["stage1"] = False
+        ts = time.time()
+        if use_subproc:
+            _invoke_stage_subprocess("stage1", job)
+            s1 = _read_stage_done(cache_dir, "stage1", keys["stage1"])
+            assert s1 is not None, f"Stage 1 subprocess did not write stage1.done.json for {ep}"
+        else:
+            s1, _ = _exec_stage1(job)
+        timings["stage1_sec"] = round(time.time() - ts, 1)
+
+    s2 = s3 = s4 = None
+    matte_src = None
+    if tech != "E":
+        # ---- Stage 2 (BiRefNet first-frame mask) ---------------------------------------------------------
+        if monitor:
+            monitor.set_stage(f"{ep}:stage2")
+        s2 = _read_stage_done(cache_dir, "stage2", keys["stage2"])
+        if s2 and os.path.isfile(s2.get("mask_png", "")):
+            print(f"[PROOF][CACHE-HIT] {ep} stage2 -> first_mask.png", flush=True)
+            cache_hits["stage2"] = True
+            timings["stage2_sec"] = 0.0
+        else:
+            cache_hits["stage2"] = False
+            ts = time.time()
+            if use_subproc:
+                _invoke_stage_subprocess("stage2", job)
+                s2 = _read_stage_done(cache_dir, "stage2", keys["stage2"])
+                assert s2 is not None, f"Stage 2 subprocess did not write stage2.done.json for {ep}"
+            else:
+                s2, _ = _exec_stage2(job, s1)
+            timings["stage2_sec"] = round(time.time() - ts, 1)
+
+        # ---- Stage 3 (MatAnyone2/1 full-clip continuous streaming -> lossless PNGs on disk) --------------
+        if monitor:
+            monitor.set_stage(f"{ep}:stage3")
+        s3 = _read_stage_done(cache_dir, "stage3", keys["stage3"])
+        s3_valid = False
+        if s3 and s3.get("pha_dir") and os.path.isdir(s3["pha_dir"]):
+            try:
+                validate_png_matte_dir(s3["pha_dir"], int(s1["n_frames"]), verify_decode=False)
+                s3_valid = True
+            except Exception:
+                s3_valid = False
+        if s3_valid:
+            print(f"[PROOF][CACHE-HIT] {ep} stage3 -> {s1['n_frames']} lossless PNGs in pha/", flush=True)
+            cache_hits["stage3"] = True
+            timings["matting_sec"] = 0.0
+        else:
+            cache_hits["stage3"] = False
+            ts = time.time()
+            if use_subproc:
+                _invoke_stage_subprocess("stage3", job)
+                s3 = _read_stage_done(cache_dir, "stage3", keys["stage3"])
+                assert s3 is not None, f"Stage 3 subprocess did not write stage3.done.json for {ep}"
+            else:
+                s3, matte_src, _ = _exec_stage3(job, s1, s2)
+            timings["matting_sec"] = round(time.time() - ts, 1)
+
+        # ---- Stage 4 (Video-Depth-Anything at max_res=518 -> compact stage4_depth.json) ------------------
+        if spec["pop_t"] is None:
+            if monitor:
+                monitor.set_stage(f"{ep}:stage4")
+            s4 = _read_stage_done(cache_dir, "stage4", keys["stage4"])
+            if s4 and os.path.isfile(s4.get("depth_json", "")):
+                print(f"[PROOF][CACHE-HIT] {ep} stage4 -> stage4_depth.json", flush=True)
+                cache_hits["stage4"] = True
+                timings["depth_sec"] = 0.0
+            else:
+                cache_hits["stage4"] = False
+                ts = time.time()
+                if use_subproc:
+                    _invoke_stage_subprocess("stage4", job)
+                    s4 = _read_stage_done(cache_dir, "stage4", keys["stage4"])
+                    assert s4 is not None, f"Stage 4 subprocess did not write stage4.done.json for {ep}"
+                else:
+                    s4, _ = _exec_stage4(job, s1, s3, matte_src=matte_src)
+                timings["depth_sec"] = round(time.time() - ts, 1)
+        else:
+            print(f"[PROOF][STAGE4] Manual pop_t={spec['pop_t']}s -> depth estimation skipped.", flush=True)
+            cache_hits["stage4"] = "skipped_manual_pop_t"
+
+    # ---- Stage 5 (Lightweight 1-frame-at-a-time 1080P composite + audio + cover + hard QC + promote) -----
+    if monitor:
+        monitor.set_stage(f"{ep}:stage5")
+    job["timings"] = timings
+    job["cache_hits"] = cache_hits
+    job["env_meta"] = _collect_env_meta(monitor=monitor)
+    if use_subproc:
+        _invoke_stage_subprocess("stage5", job)
+        finals = deliverable_paths(fdir, ep, spec["expected_duration_sec"])
+        with open(finals["manifest"], "r", encoding="utf-8") as f:
+            manifest = json.load(f)
+    else:
+        manifest = _exec_stage5(job, s1, s2, s3, s4, matte_src=matte_src)
+
+    # On full success, clean up local episode cache unless --keep-cache was requested (on failure, cache is
+    # deliberately preserved so --only-failed resumes without re-running completed GPU stages).
+    if not keep_cache:
+        shutil.rmtree(cache_dir, ignore_errors=True)
     return manifest
 
 
@@ -2162,7 +3099,24 @@ def main():
     parser.add_argument("--force", action="store_true", help="Re-render even if an identical passed render exists")
     parser.add_argument("--check-streaming-matting", action="store_true",
                         help="Compare streaming vs upstream MatAnyone on the first 36 frames of the first episode, then exit")
+    # v4.5 stage-cache, isolation & observability controls
+    parser.add_argument("--cache-dir", default=None, help="Stage disk cache root (default: WORK_DIR/cache)")
+    parser.add_argument("--keep-cache", action="store_true", help="Preserve per-stage disk cache after an episode passes")
+    parser.add_argument("--clear-cache", action="store_true", help="Clear existing per-stage disk cache before rendering")
+    parser.add_argument("--no-stage-isolation", action="store_true", help="Run all stages in-process instead of child subprocesses")
+    parser.add_argument("--allow-upstream-matting-fallback", action="store_true",
+                        help="Opt-in fallback to high-RAM upstream MatAnyone.process_video if streaming fails")
+    parser.add_argument("--monitor-log", default=None, help="Write 5s RAM/VRAM/disk resource probe to this file")
+    parser.add_argument("--monitor-interval", type=float, default=5.0, help="Resource probe interval in seconds (default 5.0)")
+    # Internal worker dispatch for isolated stage subprocesses
+    parser.add_argument("--run-stage", choices=["stage1", "stage2", "stage3", "stage4", "stage5"], default=None,
+                        help=argparse.SUPPRESS)
+    parser.add_argument("--stage-job", default=None, help=argparse.SUPPRESS)
     args = parser.parse_args()
+
+    if args.run_stage:
+        assert args.stage_job, "--run-stage requires --stage-job"
+        return _run_stage_worker(args.run_stage, args.stage_job)
 
     state = load_batch_state(args.base_dir)
     episodes = list(args.episodes)
@@ -2180,49 +3134,74 @@ def main():
               f"(preflight-only, no GPU run).", flush=True)
         return 1 if failures else 0
 
-    verify_gpu_runtime()
-    ensure_dependencies(args.matting_engine)
-    window_rgba = make_photographic_window_frame()
-    repo_sha = get_git_head_sha(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    monitor = ResourceMonitor(log_path=args.monitor_log, interval_sec=args.monitor_interval, work_dir=args.cache_dir or WORK_DIR)
+    if args.monitor_log:
+        monitor.start()
+        print(f"[PROOF][MONITOR] Logging RAM/VRAM/Disk every {args.monitor_interval:g}s -> {args.monitor_log}", flush=True)
 
-    if args.check_streaming_matting and specs:
-        spec = specs[0]
-        work = os.path.join(WORK_DIR, "_equiv")
-        os.makedirs(work, exist_ok=True)
-        video, _, _, first, _ = stage1_prepare_video(spec["source_video"], os.path.join(work, "up1080.mp4"), spec["probe"], spec["sr_strength"])
-        mask_png, _ = stage2_birefnet_first_mask(first, os.path.join(work, "mask.png"))
-        stats = verify_streaming_matting(video, mask_png, work, args.matting_engine)
-        return 0 if stats["equivalent"] else 1
+    try:
+        monitor.set_stage("gpu_check_and_deps")
+        verify_gpu_runtime()
+        ensure_dependencies(args.matting_engine)
+        window_rgba = make_photographic_window_frame()
+        repo_sha = get_git_head_sha(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-    results = {ep: {"status": "failed", "error": err} for ep, err in failures.items()}
-    for spec in specs:
-        ep = spec["episode"]
-        bgm = pick_bgm_track(args.bgm_dir, ep, int(re.search(r"(\d+)$", ep).group(1)) if re.search(r"(\d+)$", ep) else sum(ord(c) for c in ep))
-        key = render_key(spec, bgm, args.matting_engine, not args.no_auto_depth, repo_sha)
-        if not args.force and is_reusable(spec, key):
-            print(f"[PLAN] {ep}: identical passed render already delivered -> reused (use --force to re-render).", flush=True)
-            results[ep] = {"status": "passed", "reused": True, "render_key": key}
-            continue
-        try:
-            process_episode(spec, args.bgm_dir, window_rgba, args.matting_engine, not args.no_auto_depth, key)
-            results[ep] = {"status": "passed", "render_key": key}
-        except Exception as e:
-            results[ep] = {"status": "failed", "error": str(e), "traceback": traceback.format_exc()}
-            print(f"[ERROR] {ep} failed, continuing with the next episode:\n{traceback.format_exc()}", flush=True)
-            free_vram()
-        finally:
-            state.setdefault("episodes", {})[ep] = {**results[ep], "pipeline_version": PIPELINE_VERSION,
-                                                    "updated_utc": datetime.datetime.now(datetime.timezone.utc).isoformat()}
-            save_batch_state(args.base_dir, state)
+        if args.check_streaming_matting and specs:
+            spec = specs[0]
+            work = os.path.join(WORK_DIR, "_equiv")
+            os.makedirs(work, exist_ok=True)
+            video, _, _, first, _ = stage1_prepare_video(spec["source_video"], os.path.join(work, "up1080.mp4"), spec["probe"], spec["sr_strength"])
+            mask_png, _ = stage2_birefnet_first_mask(first, os.path.join(work, "mask.png"))
+            stats = verify_streaming_matting(video, mask_png, work, args.matting_engine)
+            return 0 if stats["equivalent"] else 1
 
-    print("\n[PROOF][BATCH-SUMMARY]", flush=True)
-    for ep in episodes:
-        r = results.get(ep, {"status": "skipped"})
-        print(f"  {ep}: {r['status'].upper()}{' (reused)' if r.get('reused') else ''}{' - ' + r['error'].splitlines()[0] if r.get('error') else ''}", flush=True)
-    n_fail = sum(1 for r in results.values() if r["status"] != "passed")
-    print(f"[PROOF][COMPLETE] Plan B v{PIPELINE_VERSION} on {GPU_NAME}: {len(results) - n_fail} passed, {n_fail} failed."
-          + (" Re-run failures with --only-failed." if n_fail else ""), flush=True)
-    return 1 if n_fail else 0
+        results = {ep: {"status": "failed", "error": err} for ep, err in failures.items()}
+        for spec in specs:
+            ep = spec["episode"]
+            bgm = pick_bgm_track(args.bgm_dir, ep, int(re.search(r"(\d+)$", ep).group(1)) if re.search(r"(\d+)$", ep) else sum(ord(c) for c in ep))
+            key = render_key(spec, bgm, args.matting_engine, not args.no_auto_depth, repo_sha)
+            if not args.force and is_reusable(spec, key):
+                print(f"[PLAN] {ep}: identical passed render already delivered -> reused (use --force to re-render).", flush=True)
+                results[ep] = {"status": "passed", "reused": True, "render_key": key}
+                continue
+            try:
+                process_episode(
+                    spec,
+                    args.bgm_dir,
+                    window_rgba,
+                    args.matting_engine,
+                    not args.no_auto_depth,
+                    render_key_value=key,
+                    isolated_stages=not args.no_stage_isolation,
+                    cache_root=args.cache_dir,
+                    keep_cache=args.keep_cache,
+                    clear_cache=args.clear_cache,
+                    monitor=monitor if args.monitor_log else None,
+                    allow_upstream_matting_fallback=args.allow_upstream_matting_fallback,
+                )
+                results[ep] = {"status": "passed", "render_key": key}
+            except Exception as e:
+                results[ep] = {"status": "failed", "error": str(e), "traceback": traceback.format_exc()}
+                print(f"[ERROR] {ep} failed (stage cache preserved for --only-failed resume):\n{traceback.format_exc()}", flush=True)
+                free_vram()
+            finally:
+                state.setdefault("episodes", {})[ep] = {**results[ep], "pipeline_version": PIPELINE_VERSION,
+                                                        "updated_utc": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+                save_batch_state(args.base_dir, state)
+
+        print("\n[PROOF][BATCH-SUMMARY]", flush=True)
+        for ep in episodes:
+            r = results.get(ep, {"status": "skipped"})
+            print(f"  {ep}: {r['status'].upper()}{' (reused)' if r.get('reused') else ''}{' - ' + r['error'].splitlines()[0] if r.get('error') else ''}", flush=True)
+        if args.monitor_log:
+            print(f"[PROOF][RESOURCES] {monitor.summary()}", flush=True)
+        n_fail = sum(1 for r in results.values() if r["status"] != "passed")
+        print(f"[PROOF][COMPLETE] Plan B v{PIPELINE_VERSION} on {GPU_NAME}: {len(results) - n_fail} passed, {n_fail} failed."
+              + (" Re-run failures with --only-failed." if n_fail else ""), flush=True)
+        return 1 if n_fail else 0
+    finally:
+        if args.monitor_log:
+            monitor.stop()
 
 
 if __name__ == "__main__":
