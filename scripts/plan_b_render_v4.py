@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Plan B v4.1 Maximum-Quality Naked-Eye 3D Renderer (L4 Primary -> T4 16GB Zero-Downgrade)
-Upgrades in v4.1 (addressing P0-1 .. P1-5 audit findings):
+Plan B v4.1.2 Maximum-Quality Naked-Eye 3D Renderer (L4 Primary -> A100 Fallback after 2x L4 check; T4 Banned)
+Upgrades in v4.1.x (addressing P0-1 .. P1-5, Colab torchvision >= 0.24 compat, and T4 RAM OOM guard):
   - P0-1: Align MatAnyone/MatAnyone2 ImageIO macroblock-padded masks (e.g. 1088x1920 -> 1080x1920)
           and assert matte + depth resolution and frame counts BEFORE compositing.
   - P0-2: Hard machine QC assertions (1080x1920, yuv420p, native fps, expected duration, audio stream,
@@ -33,7 +33,7 @@ from fractions import Fraction
 import cv2
 import numpy as np
 
-PIPELINE_VERSION = "4.1.1"
+PIPELINE_VERSION = "4.1.2"
 
 DEFAULT_BASE_DIR = "/content/drive/MyDrive/小红书视频工作流/裸眼3D大系列-第一批25条"
 DEFAULT_BGM_DIR = "/content/drive/MyDrive/小红书视频工作流/_BGM库"
@@ -111,8 +111,15 @@ VRAM_GB = 0.0
 DEVICE = None
 
 
+def _get_host_ram_gb():
+    try:
+        return (os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) / (1024 ** 3)
+    except Exception:
+        return None
+
+
 def verify_gpu_runtime():
-    """Enforce CUDA GPU presence and >= 14.5 GB VRAM (L4 primary, T4 16GB fallback)."""
+    """Enforce CUDA GPU presence and L4/A100 class VRAM & RAM (T4 16GB/12.7GB RAM banned due to OOM)."""
     global GPU_NAME, VRAM_GB, DEVICE
     import torch
 
@@ -121,8 +128,19 @@ def verify_gpu_runtime():
     assert torch.cuda.is_available(), "ABORT: No CUDA GPU detected! Silent CPU downgrade is strictly forbidden."
     GPU_NAME = torch.cuda.get_device_name(0)
     VRAM_GB = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
-    print(f"[PROOF][GPU] {GPU_NAME} ({VRAM_GB:.1f} GB VRAM)", flush=True)
-    assert VRAM_GB >= 14.5, f"ABORT: Insufficient VRAM ({VRAM_GB:.1f} GB) for Plan B v4.1 (minimum T4 16GB)."
+    ram_gb = _get_host_ram_gb()
+    ram_info = f", {ram_gb:.1f} GB Host RAM" if ram_gb is not None else ""
+    print(f"[PROOF][GPU] {GPU_NAME} ({VRAM_GB:.1f} GB VRAM{ram_info})", flush=True)
+    assert "T4" not in GPU_NAME.upper() and VRAM_GB >= 22.0, (
+        f"ABORT: Unsupported GPU {GPU_NAME} ({VRAM_GB:.1f} GB VRAM). "
+        "Colab T4 (16GB VRAM / 12.7GB RAM) is banned due to host RAM OOM! "
+        "Prefer Colab L4 (24GB); switch to A100 ONLY after verifying L4 is unavailable twice."
+    )
+    if ram_gb is not None:
+        assert ram_gb >= 20.0, (
+            f"ABORT: Insufficient Host RAM ({ram_gb:.1f} GB < 20 GB). "
+            "Use Colab L4 (53GB RAM) first, or A100 only after verifying L4 is unavailable twice."
+        )
     DEVICE = torch.device("cuda")
     return GPU_NAME, VRAM_GB
 
