@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+*.mp4
+*.mov
+*.jpg
+*.png
+*.npz
+*.pth
+*.ckpt
+*.log
+watcher_state.json
+weights/
+planb_work/
+.venv/
