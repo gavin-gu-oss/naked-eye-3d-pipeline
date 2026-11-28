@@ -33,7 +33,7 @@ from fractions import Fraction
 import cv2
 import numpy as np
 
-PIPELINE_VERSION = "4.1.0"
+PIPELINE_VERSION = "4.1.1"
 
 DEFAULT_BASE_DIR = "/content/drive/MyDrive/小红书视频工作流/裸眼3D大系列-第一批25条"
 DEFAULT_BGM_DIR = "/content/drive/MyDrive/小红书视频工作流/_BGM库"
@@ -66,6 +66,12 @@ PINNED_PIP_PKGS = [
     ("einops", "einops>=0.7.0,<0.9.0"),
     ("omegaconf", "omegaconf>=2.3.0,<2.4.0"),
     ("hydra", "hydra-core>=1.3.2,<1.4.0"),
+    ("imageio", "imageio>=2.31.0,<3.0.0"),
+    ("imageio_ffmpeg", "imageio-ffmpeg>=0.4.9,<1.0.0"),
+    ("huggingface_hub", "huggingface-hub>=0.23.0,<2.0.0"),
+    ("safetensors", "safetensors>=0.4.0,<1.0.0"),
+    ("tqdm", "tqdm>=4.65.0,<5.0.0"),
+    ("scipy", "scipy>=1.10.0,<2.0.0"),
 ]
 
 ESRGAN_PATH = os.path.join(WEIGHTS_DIR, "RealESRGAN_x2plus.pth")
@@ -168,6 +174,89 @@ def run_cmd(cmd, cwd=None):
     subprocess.run(cmd, cwd=cwd, check=True)
 
 
+def _cv2_read_video_compat(
+    filename,
+    start_pts=0,
+    end_pts=None,
+    pts_unit="pts",
+    output_format="THWC",
+    **kwargs,
+):
+    """
+    Drop-in replacement for torchvision.io.read_video (removed in torchvision >= 0.24/0.26).
+    Uses OpenCV to decode RGB uint8 frames without downgrading Colab's preinstalled PyTorch/CUDA stack.
+    Returns (vframes, aframes, info) matching torchvision.io.read_video.
+    """
+    import torch
+
+    cap = cv2.VideoCapture(str(filename))
+    if not cap.isOpened():
+        raise RuntimeError(f"Failed to open video via OpenCV read_video shim: {filename}")
+
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+    if fps <= 0.0:
+        fps = 24.0
+
+    start_val = float(start_pts) if start_pts is not None else 0.0
+    end_val = float(end_pts) if end_pts is not None else None
+
+    frames = []
+    idx = 0
+    while True:
+        ret, bgr = cap.read()
+        if not ret:
+            break
+        pos = (idx / fps) if pts_unit == "sec" else float(idx)
+        if pos >= start_val and (end_val is None or pos <= end_val):
+            frames.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+        idx += 1
+        if end_val is not None and pos > end_val:
+            break
+    cap.release()
+
+    if frames:
+        arr = np.stack(frames, axis=0)
+        del frames
+        vframes = torch.from_numpy(arr)
+    else:
+        vframes = torch.empty((0, 0, 0, 3), dtype=torch.uint8)
+
+    fmt = str(output_format or "THWC").upper()
+    if fmt == "TCHW":
+        vframes = vframes.permute(0, 3, 1, 2)
+    elif fmt != "THWC":
+        raise ValueError(f"Unsupported output_format: {output_format!r} (expected 'THWC' or 'TCHW')")
+
+    aframes = torch.empty((0, 0), dtype=torch.float32)
+    info = {"video_fps": fps}
+    return vframes, aframes, info
+
+
+def ensure_torchvision_read_video_compat(tv_io_module=None):
+    """
+    Ensure torchvision.io.read_video exists for MatAnyone2 and MatAnyone v1 on torchvision >= 0.24/0.26.
+    Returns True if the OpenCV compatibility shim was installed, False if native read_video already exists.
+    """
+    if tv_io_module is None:
+        import torchvision
+        import torchvision.io as _tv_io
+
+        tv_io_module = _tv_io
+        tv_ver = getattr(torchvision, "__version__", "unknown")
+    else:
+        tv_ver = "injected"
+
+    if hasattr(tv_io_module, "read_video") and callable(getattr(tv_io_module, "read_video")):
+        return False
+
+    setattr(tv_io_module, "read_video", _cv2_read_video_compat)
+    print(
+        f"[PROOF][COMPAT] Patched missing torchvision.io.read_video with OpenCV shim (torchvision={tv_ver}).",
+        flush=True,
+    )
+    return True
+
+
 def ensure_dependencies(matting_engine="matanyone2"):
     for mod, spec in PINNED_PIP_PKGS:
         try:
@@ -175,13 +264,16 @@ def ensure_dependencies(matting_engine="matanyone2"):
         except ImportError:
             run_cmd([sys.executable, "-m", "pip", "install", "-q", spec])
 
+    # Install MatAnyone2 / MatAnyone1 with --no-deps so MatAnyone2's GUI/legacy pyproject.toml
+    # entries (e.g. cchardet >= 2.1.7, PySide6, pyqtdarktheme) never fail on Colab Python 3.12+
+    # and Colab's preinstalled CUDA-matched torch/torchvision stack is never disturbed.
     if matting_engine == "matanyone2":
         try:
             import matanyone2  # noqa
         except ImportError:
             try:
                 run_cmd([
-                    sys.executable, "-m", "pip", "install", "-q",
+                    sys.executable, "-m", "pip", "install", "-q", "--no-deps",
                     f"git+{PINNED_DEPS['matanyone2_repo']}@{PINNED_DEPS['matanyone2_ref']}",
                 ])
             except Exception as e:
@@ -191,9 +283,11 @@ def ensure_dependencies(matting_engine="matanyone2"):
         import matanyone  # noqa
     except ImportError:
         run_cmd([
-            sys.executable, "-m", "pip", "install", "-q",
+            sys.executable, "-m", "pip", "install", "-q", "--no-deps",
             f"git+{PINNED_DEPS['matanyone1_repo']}@{PINNED_DEPS['matanyone1_ref']}",
         ])
+
+    ensure_torchvision_read_video_compat()
 
     if not os.path.exists(VDA_DIR):
         run_cmd([
@@ -918,6 +1012,7 @@ def stage2_birefnet_first_mask(first_bgr, mask_png_path):
 
 
 def stage3_temporal_matting(up_1080_mp4, mask_png, mat_out, engine="matanyone2"):
+    ensure_torchvision_read_video_compat()
     fallback_reason = None
     if engine == "matanyone2":
         try:

@@ -120,7 +120,7 @@ class TestPlanBv41AuditFixes(unittest.TestCase):
         self.assertGreaterEqual(wins_20[-1][1], 18.5)
 
     def test_p1_5_pinned_refs_and_notebook_json_valid(self):
-        self.assertEqual(r.PIPELINE_VERSION, "4.1.0")
+        self.assertEqual(r.PIPELINE_VERSION, "4.1.1")
         self.assertNotEqual(r.PINNED_DEPS["matanyone2_ref"], "main")
         self.assertNotEqual(r.PINNED_DEPS["matanyone1_ref"], "main")
         self.assertEqual(r.PINNED_DEPS["vda_ref"], "v1.3.1")
@@ -131,6 +131,45 @@ class TestPlanBv41AuditFixes(unittest.TestCase):
         self.assertEqual(len(code_cells), 4)
         for c in code_cells:
             compile("".join(c["source"]), nb_path, "exec")
+
+    def test_v411_torchvision_read_video_compat_shim(self):
+        import types
+
+        # Fake torchvision.io module missing read_video (simulating torchvision >= 0.24/0.26)
+        fake_tv_io = types.SimpleNamespace()
+        self.assertTrue(r.ensure_torchvision_read_video_compat(fake_tv_io))
+        self.assertTrue(callable(fake_tv_io.read_video))
+        # Calling again when already present is a no-op returning False
+        self.assertFalse(r.ensure_torchvision_read_video_compat(fake_tv_io))
+
+        # Write a tiny 6-frame synthetic MP4 and verify THWC / TCHW decoding, RGB order, and fps
+        with tempfile.TemporaryDirectory() as td:
+            vid_path = os.path.join(td, "sample.mp4")
+            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+            writer = cv2.VideoWriter(vid_path, fourcc, 24.0, (64, 48))
+            for _ in range(6):
+                # Solid BGR = (10, 20, 200) -> RGB = (200, 20, 10)
+                fr = np.full((48, 64, 3), (10, 20, 200), dtype=np.uint8)
+                writer.write(fr)
+            writer.release()
+
+            try:
+                import torch  # noqa: F401
+            except ImportError:
+                self.skipTest("torch not installed in local offline test env")
+
+            v_tchw, a, info = fake_tv_io.read_video(vid_path, pts_unit="sec", output_format="TCHW")
+            self.assertEqual(tuple(v_tchw.shape), (6, 3, 48, 64))
+            self.assertEqual(str(v_tchw.dtype), "torch.uint8")
+            self.assertAlmostEqual(info["video_fps"], 24.0, delta=0.5)
+            # Red channel (index 0) should be much brighter than Blue channel (index 2)
+            self.assertGreater(int(v_tchw[0, 0, 24, 32]), int(v_tchw[0, 2, 24, 32]))
+
+            v_thwc, _, _ = fake_tv_io.read_video(vid_path, start_pts=0.05, end_pts=0.15, pts_unit="sec", output_format="THWC")
+            self.assertEqual(v_thwc.ndim, 4)
+            self.assertEqual(tuple(v_thwc.shape[1:]), (48, 64, 3))
+            self.assertGreaterEqual(v_thwc.shape[0], 1)
+            self.assertLess(v_thwc.shape[0], 6)
 
 
 if __name__ == "__main__":
