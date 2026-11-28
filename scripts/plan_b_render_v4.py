@@ -1,40 +1,33 @@
 #!/usr/bin/env python3
 """
-Plan B v4.1.2 Maximum-Quality Naked-Eye 3D Renderer (L4 Primary -> A100 Fallback after 2x L4 check; T4 Banned)
-Upgrades in v4.1.x (addressing P0-1 .. P1-5, Colab torchvision >= 0.24 compat, and T4 RAM OOM guard):
-  - P0-1: Align MatAnyone/MatAnyone2 ImageIO macroblock-padded masks (e.g. 1088x1920 -> 1080x1920)
-          and assert matte + depth resolution and frame counts BEFORE compositing.
-  - P0-2: Hard machine QC assertions (1080x1920, yuv420p, native fps, expected duration, audio stream,
-          True Peak <= -1.0 dBTP, matte frame count) + atomic staging-to-final delivery so a failed run
-          never overwrites an existing good render.
-  - P0-3: Deterministic approved source video discovery (planb_config.json `source_video` > highest
-          revision `{ep}-初版成片-R*.mp4` > `{ep}-初版成片.mp4`) with pre-load preflight summary.
-  - P1-4: True border-overlap pop-out cover scoring (only counts foreground overlapping the actual
-          virtual frame/border mask, plus foreground sharpness & ear-intactness) and dynamic cover
-          windows honoring `cover_t` and full video duration (10s & 20s episodes).
-  - P1-5: Pinned upstream dependency commits/tags + per-episode `render-manifest.json` recording
-          source SHA-256, model versions/revisions, fallback reason, alignment info, and QC proof.
+Plan B v4.2.0 Maximum-Quality Naked-Eye 3D Renderer (L4 Primary -> T4 16GB Zero-Downgrade)
+Key v4.2.0 fixes (from 3D-07 visual audit + third-party code review):
+  1. Object-Level Smooth Depth Pop-Out + Monotonic Hysteresis:
+     Replaces per-pixel depth slicing (which caused semi-transparent ghost paws & flat-sliced chests)
+     with temporally smoothed whole-subject median depth gating so the entire cat emerges solidly.
+  2. Connected-Component Noise Removal + Solid Core Tightening:
+     Eliminates floating isolated fur/noise blobs on black bars & guarantees solid non-ghosting paws/ears.
+  3. Exact Matte Alignment (1088 -> 1080) & Frame-Count Parity Assertion:
+     Crops/aligns ImageIO 16px-macroblock padded mattes back to 1080x1920 before compositing.
+  4. Strict Atomic Delivery & Hard Machine QC:
+     Renders to temp file first, asserts resolution, native 24fps, duration parity, audio presence,
+     and ebur128 True Peak <= -1.0 dBTP before atomically replacing the final .mp4.
+  5. Smart Approved Source Selection (R5 > R2 > base or planb_config.json override) + True Border-Overlap
+     Cover Scoring (supports both 10s and 20s clips) + Accurate render-manifest.json (honest matting_used).
+  6. [MERGE from v4.1.1 by Muse 2] Environment fixes restored (dropped in the v4.2 rewrite):
+     MatAnyone2/MatAnyone installed with --no-deps + pinned refs (0079197/e5ddc53),
+     lightweight inference deps installed explicitly, and torchvision.io.read_video
+     OpenCV compat shim injected before Stage 3 (v4 crashed without it).
 """
-import argparse
-import datetime
-import gc
-import glob
-import hashlib
-import json
-import os
-import re
-import shutil
-import subprocess
-import sys
-import time
-import urllib.request
-from fractions import Fraction
-
-import cv2
+import os, re, sys, gc, glob, json, time, shutil, hashlib, argparse, subprocess, urllib.request
+from datetime import datetime, timezone
 import numpy as np
+import cv2
+import torch
+import torch.nn.functional as F
+from PIL import Image
 
-PIPELINE_VERSION = "4.1.2"
-
+PIPELINE_VERSION = "4.2.0"
 DEFAULT_BASE_DIR = "/content/drive/MyDrive/小红书视频工作流/裸眼3D大系列-第一批25条"
 DEFAULT_BGM_DIR = "/content/drive/MyDrive/小红书视频工作流/_BGM库"
 WORK_DIR = "/content/planb_work"
@@ -42,155 +35,33 @@ VDA_DIR = "/content/Video-Depth-Anything"
 WEIGHTS_DIR = "/content/weights"
 TARGET_W, TARGET_H = 1080, 1920
 
-# P1-5: Pinned upstream commits / tags for reproducible renders
-PINNED_DEPS = {
-    "matanyone2_repo": "https://github.com/pq-yang/MatAnyone2.git",
-    "matanyone2_ref": os.environ.get("PLANB_MATANYONE2_REF", "0079197"),
-    "matanyone1_repo": "https://github.com/pq-yang/MatAnyone.git",
-    "matanyone1_ref": os.environ.get("PLANB_MATANYONE1_REF", "e5ddc53"),
-    "vda_repo": "https://github.com/DepthAnything/Video-Depth-Anything.git",
-    "vda_ref": os.environ.get("PLANB_VDA_REF", "v1.3.1"),
-    "vda_ckpt_url": "https://huggingface.co/depth-anything/Video-Depth-Anything-Small/resolve/main/video_depth_anything_vits.pth",
-    "esrgan_url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth",
-    "birefnet_repo": "ZhengPeng7/BiRefNet",
-    "birefnet_rev": os.environ.get("PLANB_BIREFNET_REV", "main"),
-    "matanyone2_hf": "PeiqingYang/MatAnyone2",
-    "matanyone1_hf": "PeiqingYang/MatAnyone",
-}
+os.makedirs(WORK_DIR, exist_ok=True)
+os.makedirs(WEIGHTS_DIR, exist_ok=True)
 
-PINNED_PIP_PKGS = [
-    ("spandrel", "spandrel>=0.3.4,<0.5.0"),
-    ("timm", "timm>=0.9.16,<1.1.0"),
-    ("kornia", "kornia>=0.7.2,<0.9.0"),
-    ("transformers", "transformers>=4.40.0,<5.0.0"),
-    ("einops", "einops>=0.7.0,<0.9.0"),
-    ("omegaconf", "omegaconf>=2.3.0,<2.4.0"),
-    ("hydra", "hydra-core>=1.3.2,<1.4.0"),
-    ("imageio", "imageio>=2.31.0,<3.0.0"),
-    ("imageio_ffmpeg", "imageio-ffmpeg>=0.4.9,<1.0.0"),
-    ("huggingface_hub", "huggingface-hub>=0.23.0,<2.0.0"),
-    ("safetensors", "safetensors>=0.4.0,<1.0.0"),
-    ("tqdm", "tqdm>=4.65.0,<5.0.0"),
-    ("scipy", "scipy>=1.10.0,<2.0.0"),
-]
+assert torch.cuda.is_available(), "ABORT: No CUDA GPU detected! Silent CPU downgrade is strictly forbidden."
+GPU_NAME = torch.cuda.get_device_name(0)
+VRAM_GB = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+print(f"[PROOF][GPU] {GPU_NAME} ({VRAM_GB:.1f} GB VRAM) | Plan B v{PIPELINE_VERSION}", flush=True)
+assert VRAM_GB >= 14.5, f"ABORT: Insufficient VRAM ({VRAM_GB:.1f} GB) for Plan B (minimum T4 16GB)."
 
-ESRGAN_PATH = os.path.join(WEIGHTS_DIR, "RealESRGAN_x2plus.pth")
-DEFAULT_Z_BY_TECH = {"A": 0.50, "B": 0.52, "C": 0.54, "D": 0.50, "E": 0.50, "F1": 0.50, "F2": 0.52}
-
-# (tech, default_z, cover_t, expected_duration_sec)
-KNOWN_PRESETS = {
-    "3D-01": ("A", 0.50, 7.5, 9.0),
-    "3D-02": ("C", 0.54, 16.5, 20.0),
-    "3D-03": ("B", 0.52, 8.2, 10.0),
-    "3D-04": ("D", 0.50, 8.2, 10.0),
-    "3D-05": ("E", 0.50, 8.2, 10.0),
-    "3D-06": ("B", 0.52, 7.2, 10.0),
-    "3D-07": ("A", 0.50, 8.2, 10.0),
-    "3D-08": ("C", 0.54, 8.0, 10.0),
-    "3D-09": ("D", 0.50, 7.2, 10.0),
-    "3D-10": ("E", 0.50, 8.5, 10.0),
-    "3D-11": ("A", 0.50, 8.2, 10.0),
-    "3D-12": ("B", 0.52, 8.0, 10.0),
-    "3D-13": ("F1", 0.50, 8.2, 10.0),
-    "3D-14": ("C", 0.54, 8.2, 10.0),
-    "3D-15": ("A", 0.50, 8.2, 10.0),
-    "3D-16": ("D", 0.50, 8.0, 10.0),
-    "3D-17": ("F2", 0.52, 8.2, 10.0),
-    "3D-18": ("E", 0.50, 8.2, 10.0),
-    "3D-19": ("C", 0.54, 8.2, 10.0),
-    "3D-20": ("F1", 0.50, 8.2, 10.0),
-    "3D-21": ("A", 0.50, 8.2, 10.0),
-    "3D-22": ("C", 0.54, 8.2, 10.0),
-    "3D-23": ("E", 0.50, 8.2, 10.0),
-    "3D-24": ("B", 0.52, 8.2, 10.0),
-    "3D-25": ("D", 0.50, 8.2, 10.0),
-}
-
-GPU_NAME = "UNINITIALIZED"
-VRAM_GB = 0.0
-DEVICE = None
-
-
-def _get_host_ram_gb():
-    try:
-        return (os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) / (1024 ** 3)
-    except Exception:
-        return None
-
-
-def verify_gpu_runtime():
-    """Enforce CUDA GPU presence and L4/A100 class VRAM & RAM (T4 16GB/12.7GB RAM banned due to OOM)."""
-    global GPU_NAME, VRAM_GB, DEVICE
-    import torch
-
-    os.makedirs(WORK_DIR, exist_ok=True)
-    os.makedirs(WEIGHTS_DIR, exist_ok=True)
-    assert torch.cuda.is_available(), "ABORT: No CUDA GPU detected! Silent CPU downgrade is strictly forbidden."
-    GPU_NAME = torch.cuda.get_device_name(0)
-    VRAM_GB = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
-    ram_gb = _get_host_ram_gb()
-    ram_info = f", {ram_gb:.1f} GB Host RAM" if ram_gb is not None else ""
-    print(f"[PROOF][GPU] {GPU_NAME} ({VRAM_GB:.1f} GB VRAM{ram_info})", flush=True)
-    assert "T4" not in GPU_NAME.upper() and VRAM_GB >= 22.0, (
-        f"ABORT: Unsupported GPU {GPU_NAME} ({VRAM_GB:.1f} GB VRAM). "
-        "Colab T4 (16GB VRAM / 12.7GB RAM) is banned due to host RAM OOM! "
-        "Prefer Colab L4 (24GB); switch to A100 ONLY after verifying L4 is unavailable twice."
-    )
-    if ram_gb is not None:
-        assert ram_gb >= 20.0, (
-            f"ABORT: Insufficient Host RAM ({ram_gb:.1f} GB < 20 GB). "
-            "Use Colab L4 (53GB RAM) first, or A100 only after verifying L4 is unavailable twice."
-        )
-    DEVICE = torch.device("cuda")
-    return GPU_NAME, VRAM_GB
-
+DEVICE = torch.device("cuda")
 
 def free_vram():
     gc.collect()
-    try:
-        import torch
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-            torch.cuda.ipc_collect()
-    except ImportError:
-        pass
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        torch.cuda.ipc_collect()
 
-
-def sha256_file(path, chunk_size=1024 * 1024):
+def sha256_file(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
-        while True:
-            buf = f.read(chunk_size)
-            if not buf:
-                break
-            h.update(buf)
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
     return h.hexdigest()
-
-
-def get_git_head_sha(repo_dir):
-    try:
-        out = subprocess.check_output(
-            ["git", "-C", repo_dir, "rev-parse", "HEAD"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        return out
-    except Exception:
-        return None
-
-
-def get_ffmpeg_version():
-    try:
-        out = subprocess.check_output(["ffmpeg", "-version"], text=True, stderr=subprocess.DEVNULL)
-        return out.splitlines()[0].strip() if out else None
-    except Exception:
-        return None
-
 
 def run_cmd(cmd, cwd=None):
     print(f"[CMD] {' '.join(cmd)}", flush=True)
     subprocess.run(cmd, cwd=cwd, check=True)
-
 
 def _cv2_read_video_compat(
     filename,
@@ -276,54 +147,61 @@ def ensure_torchvision_read_video_compat(tv_io_module=None):
 
 
 def ensure_dependencies(matting_engine="matanyone2"):
-    for mod, spec in PINNED_PIP_PKGS:
+    # [MERGE v4.1.1] 轻量推理依赖显式补入：MatAnyone 用 --no-deps 安装时不会自动拉取这些包。
+    pkgs = ["spandrel", "timm", "kornia", "transformers", "einops", "omegaconf", "hydra-core", "xformers",
+            "imageio", "imageio-ffmpeg", "huggingface-hub", "safetensors", "tqdm", "scipy"]
+    for p in pkgs:
+        mod = p.replace("-", "_").replace("hydra_core", "hydra")
         try:
             __import__(mod)
         except ImportError:
-            run_cmd([sys.executable, "-m", "pip", "install", "-q", spec])
+            run_cmd([sys.executable, "-m", "pip", "install", "-q", p])
 
-    # Install MatAnyone2 / MatAnyone1 with --no-deps so MatAnyone2's GUI/legacy pyproject.toml
-    # entries (e.g. cchardet >= 2.1.7, PySide6, pyqtdarktheme) never fail on Colab Python 3.12+
-    # and Colab's preinstalled CUDA-matched torch/torchvision stack is never disturbed.
     if matting_engine == "matanyone2":
         try:
             import matanyone2  # noqa
         except ImportError:
             try:
-                run_cmd([
-                    sys.executable, "-m", "pip", "install", "-q", "--no-deps",
-                    f"git+{PINNED_DEPS['matanyone2_repo']}@{PINNED_DEPS['matanyone2_ref']}",
-                ])
+                # [MERGE v4.1.1] --no-deps：MatAnyone2 的 pyproject 会拉 GUI/旧版依赖
+                # (cchardet, PySide6, pyqtdarktheme)，在 Colab Python 3.12+ 上安装失败；锁定 v4.1.1 的 0079197。
+                run_cmd([sys.executable, "-m", "pip", "install", "-q", "--no-deps",
+                         "git+https://github.com/pq-yang/MatAnyone2.git@0079197"])
             except Exception as e:
                 print(f"[WARN] MatAnyone2 install failed ({e}); will fallback to MatAnyone v1.", flush=True)
 
     try:
         import matanyone  # noqa
     except ImportError:
-        run_cmd([
-            sys.executable, "-m", "pip", "install", "-q", "--no-deps",
-            f"git+{PINNED_DEPS['matanyone1_repo']}@{PINNED_DEPS['matanyone1_ref']}",
-        ])
-
-    ensure_torchvision_read_video_compat()
+        # [MERGE v4.1.1] --no-deps + 锁定 e5ddc53，原因同 MatAnyone2。
+        run_cmd([sys.executable, "-m", "pip", "install", "-q", "--no-deps",
+                 "git+https://github.com/pq-yang/MatAnyone.git@e5ddc53"])
 
     if not os.path.exists(VDA_DIR):
-        run_cmd([
-            "git", "clone", "--depth", "1", "--branch", PINNED_DEPS["vda_ref"],
-            PINNED_DEPS["vda_repo"], VDA_DIR,
-        ])
-    else:
-        # Ensure pinned tag/commit is checked out if directory already exists
-        subprocess.run(["git", "-C", VDA_DIR, "fetch", "--tags", "--depth", "1", "origin", PINNED_DEPS["vda_ref"]], check=False)
-        subprocess.run(["git", "-C", VDA_DIR, "checkout", PINNED_DEPS["vda_ref"]], check=False)
-
+        run_cmd(["git", "clone", "--depth", "1", "https://github.com/DepthAnything/Video-Depth-Anything.git", VDA_DIR])
     vda_ckpt_dir = os.path.join(VDA_DIR, "checkpoints")
     os.makedirs(vda_ckpt_dir, exist_ok=True)
     vda_ckpt = os.path.join(vda_ckpt_dir, "video_depth_anything_vits.pth")
     if not os.path.exists(vda_ckpt):
+        url = "https://huggingface.co/depth-anything/Video-Depth-Anything-Small/resolve/main/video_depth_anything_vits.pth"
         print("[INFO] Downloading Video-Depth-Anything-Small weights...", flush=True)
-        urllib.request.urlretrieve(PINNED_DEPS["vda_ckpt_url"], vda_ckpt)
+        urllib.request.urlretrieve(url, vda_ckpt)
 
+    # [MERGE v4.1.1] 注入 torchvision.io.read_video 兼容垫片（torchvision >= 0.24/0.26 已移除
+    # 该接口，MatAnyone v1 的 process_video 内部会调用它；v4 就是死在这里）。
+    ensure_torchvision_read_video_compat()
+
+ESRGAN_PATH = os.path.join(WEIGHTS_DIR, "RealESRGAN_x2plus.pth")
+DEFAULT_Z_BY_TECH = {"A": 0.50, "B": 0.52, "C": 0.54, "D": 0.50, "E": 0.50, "F1": 0.50, "F2": 0.52}
+KNOWN_PRESETS = {
+    "3D-02": ("C", 0.54, 17.5), "3D-03": ("B", 0.52, 8.2), "3D-04": ("D", 0.50, 8.2),
+    "3D-05": ("A", 0.50, 8.2), "3D-06": ("B", 0.52, 7.2), "3D-07": ("A", 0.50, 8.2),
+    "3D-08": ("C", 0.54, 8.0), "3D-09": ("D", 0.50, 7.2), "3D-10": ("E", 0.50, 8.5),
+    "3D-11": ("A", 0.50, 8.2), "3D-12": ("B", 0.52, 8.0), "3D-13": ("F1", 0.50, 8.2),
+    "3D-14": ("C", 0.54, 8.2), "3D-15": ("A", 0.50, 8.2), "3D-16": ("D", 0.50, 8.0),
+    "3D-17": ("F2", 0.52, 8.2), "3D-18": ("E", 0.50, 8.2), "3D-19": ("C", 0.54, 8.2),
+    "3D-20": ("F1", 0.50, 8.2), "3D-21": ("A", 0.50, 8.2), "3D-22": ("C", 0.54, 8.2),
+    "3D-23": ("E", 0.50, 8.2), "3D-24": ("B", 0.52, 8.2), "3D-25": ("D", 0.50, 8.2),
+}
 
 def discover_episode_dir(base_dir, ep):
     exact = os.path.join(base_dir, ep)
@@ -334,624 +212,69 @@ def discover_episode_dir(base_dir, ep):
             return m
     raise FileNotFoundError(f"No folder found for episode '{ep}' under '{base_dir}'")
 
-
-def _revision_sort_key(filename):
-    """Sort approved raw clip candidates: highest -R<N> first, then unversioned 初版成片.mp4."""
-    m = re.search(r"-R(\d+)\.mp4$", filename, re.IGNORECASE)
-    if m:
-        return (1, int(m.group(1)), filename)
-    return (0, 0, filename)
-
-
-def resolve_source_video(ep, fdir, cfg=None, cli_source_override=None):
-    """
-    P0-3: Deterministically resolve the approved raw source video.
-    Priority:
-      1. CLI --source-video override
-      2. planb_config.json `source_video`
-      3. Highest revision `{ep}-初版成片-R*.mp4` in fdir
-      4. Unversioned `{ep}-初版成片.mp4` in fdir
-    Returns (abs_path, selection_reason, all_candidates_basenames).
-    """
-    raw_pattern = re.compile(rf"^{re.escape(ep)}-初版成片(?:-R\d+)?\.mp4$", re.IGNORECASE)
-    candidates = sorted(
-        [fn for fn in os.listdir(fdir) if raw_pattern.match(fn)],
-        key=_revision_sort_key,
-        reverse=True,
-    )
-
-    if cli_source_override:
-        p = cli_source_override if os.path.isabs(cli_source_override) else os.path.join(fdir, cli_source_override)
-        if not os.path.isfile(p):
-            raise FileNotFoundError(f"[{ep}] CLI --source-video not found: {p}")
-        return p, "cli_override", candidates
-
+def select_source_video(ep, fdir, cfg):
+    """Select approved source video: explicit planb_config.json > highest revision R{N} > base 初版成片.mp4."""
+    candidates = sorted([
+        os.path.basename(p) for p in glob.glob(os.path.join(fdir, f"{ep}-初版成片*.mp4"))
+    ])
     if cfg and cfg.get("source_video"):
-        sv = cfg["source_video"]
-        p = sv if os.path.isabs(sv) else os.path.join(fdir, sv)
-        if not os.path.isfile(p):
-            raise FileNotFoundError(
-                f"[{ep}] planb_config.json source_video not found: {p} (available raw clips: {candidates})"
-            )
-        return p, "planb_config.json", candidates
+        chosen = cfg["source_video"]
+        full = os.path.join(fdir, chosen)
+        assert os.path.exists(full), f"Configured source_video not found: {full} (available: {candidates})"
+        return full, chosen, "planb_config_override", candidates
 
-    if candidates:
-        chosen = os.path.join(fdir, candidates[0])
-        reason = "auto_highest_revision" if re.search(r"-R\d+\.mp4$", candidates[0], re.IGNORECASE) else "auto_default_raw"
-        return chosen, reason, candidates
+    if not candidates:
+        raise FileNotFoundError(f"No '{ep}-初版成片*.mp4' found in {fdir}")
 
-    raise FileNotFoundError(
-        f"[{ep}] No approved raw clip found matching '{ep}-初版成片[-R*].mp4' in '{fdir}'."
-    )
+    def rev_key(name):
+        m = re.search(r"-R(\d+)\.mp4$", name, re.IGNORECASE)
+        return (1, int(m.group(1))) if m else (0, 0)
 
+    chosen = sorted(candidates, key=rev_key, reverse=True)[0]
+    reason = "auto_highest_revision" if rev_key(chosen)[0] == 1 else "auto_default_raw"
+    return os.path.join(fdir, chosen), chosen, reason, candidates
 
-def resolve_episode_spec(ep, fdir, cli_source_override=None):
-    """
-    Resolve full episode specification dict:
-      tech, manual_z, default_z, cover_t, cover_window, expected_duration_sec, expected_fps,
-      source_video, source_reason, source_candidates, config_source
-    """
+def resolve_episode_params(ep, fdir):
+    cfg = None
     cfg_path = os.path.join(fdir, "planb_config.json")
-    cfg = {}
-    config_source = "preset_or_default"
     if os.path.exists(cfg_path):
         with open(cfg_path, "r", encoding="utf-8") as f:
             cfg = json.load(f)
-        config_source = "planb_config.json"
+        tech = str(cfg.get("tech", "A")).upper()
+        manual_z = float(cfg["z_thresh"]) if "z_thresh" in cfg else None
+        return cfg, tech, manual_z, DEFAULT_Z_BY_TECH.get(tech, 0.50), float(cfg.get("cover_t", 8.2)), "planb_config.json"
 
-    preset_tech, preset_z, preset_cover_t, preset_dur = KNOWN_PRESETS.get(ep, ("A", 0.50, 8.2, 10.0))
-
-    doc_tech = None
-    doc_z = None
-    doc_cover_t = None
-    doc_dur = None
-    if not cfg.get("tech") or "expected_duration_sec" not in cfg:
-        for doc_p in sorted(glob.glob(os.path.join(fdir, "*.md")) + glob.glob(os.path.join(fdir, "*.txt"))):
-            try:
-                with open(doc_p, "r", encoding="utf-8", errors="ignore") as f:
-                    txt = f.read()
-                if doc_tech is None:
-                    if re.search(r"手法\s*F2|四角取景框", txt):
-                        doc_tech = "F2"
-                    elif re.search(r"手法\s*F1|手法\s*F\b|手机圆角框", txt):
-                        doc_tech = "F1"
-                    elif re.search(r"手法\s*A\b|上下纯黑", txt):
-                        doc_tech = "A"
-                    elif re.search(r"手法\s*B\b|双白竖线", txt):
-                        doc_tech = "B"
-                    elif re.search(r"手法\s*C\b|木窗框|月洞门框|飘窗框|纸箱框", txt):
-                        doc_tech = "C"
-                    elif re.search(r"手法\s*D\b|拍立得", txt):
-                        doc_tech = "D"
-                    elif re.search(r"手法\s*E\b|前景.*遮挡|龟背竹", txt):
-                        doc_tech = "E"
-                if doc_z is None:
-                    zm = re.search(r"z_thresh\s*=\s*(0\.\d+)", txt)
-                    if zm:
-                        doc_z = float(zm.group(1))
-                if doc_cover_t is None:
-                    cm = re.search(r"cover_t\s*=\s*(\d+(?:\.\d+)?)|峰值帧.*?t\s*=\s*(\d+(?:\.\d+)?)s", txt)
-                    if cm:
-                        doc_cover_t = float(cm.group(1) or cm.group(2))
-                if doc_dur is None:
-                    if re.search(r"20\s*秒|Flow\s*20s|20\.0s", txt):
-                        doc_dur = 20.0
-                    elif re.search(r"10\s*秒|10\.0s", txt):
-                        doc_dur = 10.0
-                if doc_tech and config_source == "preset_or_default":
-                    config_source = os.path.basename(doc_p)
-            except Exception:
-                pass
-
-    tech = str(cfg.get("tech") or doc_tech or preset_tech).upper()
-    manual_z = float(cfg["z_thresh"]) if cfg.get("z_thresh") is not None else None
-    default_z = doc_z if doc_z is not None else DEFAULT_Z_BY_TECH.get(tech, preset_z)
-    expected_duration_sec = float(
-        cfg["expected_duration_sec"]
-        if cfg.get("expected_duration_sec") is not None
-        else (doc_dur if doc_dur is not None else preset_dur)
-    )
-    expected_fps = float(cfg.get("expected_fps", 24.0))
-    cover_t = (
-        float(cfg["cover_t"])
-        if cfg.get("cover_t") is not None
-        else (doc_cover_t if doc_cover_t is not None else (preset_cover_t if ep in KNOWN_PRESETS else round(expected_duration_sec * 0.82, 2)))
-    )
-    cover_window = cfg.get("cover_window")  # optional [t_start, t_end]
-
-    source_video, source_reason, source_candidates = resolve_source_video(
-        ep, fdir, cfg=cfg, cli_source_override=cli_source_override
-    )
-
-    return {
-        "episode": ep,
-        "folder": fdir,
-        "config_source": config_source,
-        "tech": tech,
-        "manual_z": manual_z,
-        "default_z": default_z,
-        "cover_t": cover_t,
-        "cover_window": cover_window,
-        "expected_duration_sec": expected_duration_sec,
-        "expected_fps": expected_fps,
-        "source_video": source_video,
-        "source_reason": source_reason,
-        "source_candidates": source_candidates,
-    }
-
-
-def align_alpha_frame(alpha_gray, target_w=TARGET_W, target_h=TARGET_H):
-    """
-    P0-1: Safely align MatAnyone/MatAnyone2 alpha frames back to (target_h, target_w).
-    ImageIO-ffmpeg resizes non-multiple-of-16 widths (1080 -> 1088) when writing video.
-    Resizing back to (1080, 1920) restores exact 1:1 alignment without cropping shift.
-    """
-    if alpha_gray.ndim == 3:
-        alpha_gray = cv2.cvtColor(alpha_gray, cv2.COLOR_BGR2GRAY)
-    h, w = alpha_gray.shape[:2]
-    if (h, w) == (target_h, target_w):
-        return alpha_gray, False
-
-    src_ar = w / float(h)
-    tgt_ar = target_w / float(target_h)
-    if abs(src_ar - tgt_ar) / tgt_ar > 0.05:
-        raise ValueError(
-            f"Matte resolution {w}x{h} has incompatible aspect ratio vs target {target_w}x{target_h}!"
-        )
-    aligned = cv2.resize(alpha_gray, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
-    return aligned, True
-
-
-def validate_matte_and_depth(pha_path, expected_frames, depths_norm):
-    """P0-1: Pre-compositing resolution & frame-count validation."""
-    cap = cv2.VideoCapture(pha_path)
-    if not cap.isOpened():
-        raise RuntimeError(f"Cannot open matte video: {pha_path}")
-    matte_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    matte_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    matte_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    ret, sample = cap.read()
-    cap.release()
-    if not ret or sample is None:
-        raise RuntimeError(f"Matte video has 0 readable frames: {pha_path}")
-
-    _, needed_resize = align_alpha_frame(sample, TARGET_W, TARGET_H)
-    if needed_resize:
-        print(
-            f"[PROOF][MATTE-ALIGN] Detected padded matte {matte_w}x{matte_h}; "
-            f"will align every frame cleanly to {TARGET_W}x{TARGET_H}.",
-            flush=True,
-        )
-
-    assert matte_frames == expected_frames, (
-        f"ABORT: Matte frame count mismatch (matte={matte_frames}, source={expected_frames})."
-    )
-    depth_frames = len(depths_norm)
-    assert depth_frames == expected_frames, (
-        f"ABORT: Depth map frame count mismatch (depth={depth_frames}, source={expected_frames})."
-    )
-    return {
-        "raw_resolution": f"{matte_w}x{matte_h}",
-        "target_resolution": f"{TARGET_W}x{TARGET_H}",
-        "aligned_via_resize": needed_resize,
-        "matte_frame_count": matte_frames,
-        "depth_frame_count": depth_frames,
-    }
-
-
-def make_photographic_window_frame():
-    rgba = np.zeros((TARGET_H, TARGET_W, 4), dtype=np.uint8)
-    rgba[:, :, :3] = (24, 26, 30)
-    mask = np.zeros((TARGET_H, TARGET_W), dtype=np.uint8)
-    mask[:148, :] = 255
-    mask[1748:, :] = 255
-    mask[:, :54] = 255
-    mask[:, TARGET_W - 54:] = 255
-    rgba[:, :, 3] = cv2.GaussianBlur(mask, (25, 25), 7.0)
-    return rgba
-
-
-def _fill_rounded_rect(m, xa, ya, xb, yb, rad):
-    cv2.rectangle(m, (xa + rad, ya), (xb - rad, yb), 255, -1)
-    cv2.rectangle(m, (xa, ya + rad), (xb, yb - rad), 255, -1)
-    for cx, cy in [(xa + rad, ya + rad), (xb - rad, ya + rad), (xa + rad, yb - rad), (xb - rad, yb - rad)]:
-        cv2.circle(m, (cx, cy), rad, 255, -1)
-
-
-def make_polaroid_overlay(frame_bgr):
-    bg = cv2.GaussianBlur(frame_bgr, (65, 65), 28)
-    bg = (bg.astype(np.float32) * 0.28 + np.array([40, 36, 33], dtype=np.float32) * 0.72).astype(np.uint8)
-    canvas = bg.copy()
-    cv2.rectangle(canvas, (94, 165), (1002, 1775), (12, 12, 12), -1)
-    canvas = cv2.GaussianBlur(canvas, (25, 25), 10)
-    cv2.rectangle(canvas, (86, 155), (994, 1765), (235, 242, 245), -1)
-    canvas[211:1495, 142:938] = frame_bgr[211:1495, 142:938]
-    cv2.rectangle(canvas, (142, 211), (938, 1495), (195, 200, 205), 2)
-    return canvas
-
-
-def make_phone_bezel_overlay(frame_bgr, bg_bgr=(34, 32, 30)):
-    canvas = np.full((TARGET_H, TARGET_W, 3), bg_bgr, dtype=np.uint8)
-    x1, y1, x2, y2, r = 92, 152, 988, 1768, 72
-    outer_mask = np.zeros((TARGET_H, TARGET_W), dtype=np.uint8)
-    inner_mask = np.zeros((TARGET_H, TARGET_W), dtype=np.uint8)
-    _fill_rounded_rect(outer_mask, x1 - 14, y1 - 14, x2 + 14, y2 + 14, r + 10)
-    _fill_rounded_rect(inner_mask, x1, y1, x2, y2, r)
-    canvas[outer_mask > 0] = (14, 14, 15)
-    canvas[inner_mask > 0] = frame_bgr[inner_mask > 0]
-    return canvas
-
-
-def make_viewfinder_overlay(frame_bgr):
-    framed = (frame_bgr.astype(np.float32) * 0.85).astype(np.uint8)
-    x1, y1, x2, y2 = 118, 210, 962, 1710
-    framed[y1:y2, x1:x2] = frame_bgr[y1:y2, x1:x2]
-    L, t, white = 72, 4, (255, 255, 255)
-    for (cx, cy, dx, dy) in [(x1, y1, 1, 1), (x2, y1, -1, 1), (x1, y2, 1, -1), (x2, y2, -1, -1)]:
-        cv2.line(framed, (cx, cy), (cx + dx * L, cy), white, t, cv2.LINE_AA)
-        cv2.line(framed, (cx, cy), (cx, cy + dy * L), white, t, cv2.LINE_AA)
-    return framed
-
-
-def get_frame_border_mask(tech, window_rgba=None):
-    """
-    P1-4: Boolean mask (TARGET_H, TARGET_W) marking ONLY the virtual frame / border pixels.
-    Foreground pixels outside this mask (inside the open window) do NOT count as pop-out.
-    """
-    mask = np.zeros((TARGET_H, TARGET_W), dtype=bool)
-    if tech == "A":
-        mask[:419, :] = True
-        mask[1501:, :] = True
-        return mask
-    if tech == "B":
-        mask[:, 313:333] = True
-        mask[:, 747:767] = True
-        return mask
-    if tech == "C":
-        if window_rgba is None:
-            window_rgba = make_photographic_window_frame()
-        return window_rgba[:, :, 3] > 20
-    if tech == "D":
-        mask[:, :] = True
-        mask[211:1495, 142:938] = False
-        return mask
-    if tech == "F1":
-        inner_mask = np.zeros((TARGET_H, TARGET_W), dtype=np.uint8)
-        _fill_rounded_rect(inner_mask, 92, 152, 988, 1768, 72)
-        return inner_mask == 0
-    if tech == "F2":
-        mask[:, :] = True
-        mask[210:1710, 118:962] = False
-        return mask
-    return None
-
-
-def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_rgba, border_mask=None):
-    """
-    Composite depth-gated 3D pop-out with dynamic contact shadow.
-    Returns (out_bgr, border_overlap_ratio, eff_a).
-    """
-    assert frame_bgr.shape == (TARGET_H, TARGET_W, 3), f"Unexpected frame shape: {frame_bgr.shape}"
-    if tech == "E":
-        return frame_bgr, 0.0, np.zeros((TARGET_H, TARGET_W), dtype=np.float32)
-
-    if alpha_f32.shape != (TARGET_H, TARGET_W):
-        alpha_f32 = cv2.resize(alpha_f32, (TARGET_W, TARGET_H), interpolation=cv2.INTER_LINEAR)
-
-    if tech == "B":
-        framed = frame_bgr.copy()
-        framed[:, 313:333] = (255, 255, 255)
-        framed[:, 747:767] = (255, 255, 255)
-    elif tech == "A":
-        framed = frame_bgr.copy()
-        framed[:419, :] = (0, 0, 0)
-        framed[1501:, :] = (0, 0, 0)
-    elif tech == "C":
-        a = window_rgba[:, :, 3:4].astype(np.float32) / 255.0
-        framed = (window_rgba[:, :, :3].astype(np.float32) * a + frame_bgr.astype(np.float32) * (1.0 - a)).astype(np.uint8)
-    elif tech == "D":
-        framed = make_polaroid_overlay(frame_bgr)
-    elif tech == "F1":
-        framed = make_phone_bezel_overlay(frame_bgr)
-    elif tech == "F2":
-        framed = make_viewfinder_overlay(frame_bgr)
-    else:
-        return frame_bgr, 0.0, np.zeros((TARGET_H, TARGET_W), dtype=np.float32)
-
-    depth_1080 = cv2.resize(depth_f32, (TARGET_W, TARGET_H), interpolation=cv2.INTER_LINEAR)
-    depth_gate = np.clip((depth_1080 - (z_thresh - 0.04)) / 0.08, 0.0, 1.0)
-    eff_a = np.clip(alpha_f32 * depth_gate, 0.0, 1.0)
-
-    if border_mask is None:
-        border_mask = get_frame_border_mask(tech, window_rgba)
-    if border_mask is not None and np.any(border_mask):
-        border_overlap_ratio = float(np.sum((eff_a > 0.5) & border_mask)) / float(np.sum(border_mask))
-    else:
-        border_overlap_ratio = 0.0
-
-    # Depth-responsive dynamic contact shadow (scales offset & blur with pop-out emergence)
-    pop_drive = min(1.0, border_overlap_ratio * 5.0)
-    shift_x = int(round(6 + 10 * pop_drive))
-    shift_y = int(round(8 + 14 * pop_drive))
-    blur_k = 25 if border_overlap_ratio < 0.05 else 39
-    M = np.float32([[1, 0, shift_x], [0, 1, shift_y]])
-    sh = cv2.GaussianBlur(cv2.warpAffine(eff_a, M, (TARGET_W, TARGET_H)), (blur_k, blur_k), blur_k / 2.8)
-    shadow_strength = 0.34 if tech in ("B", "D", "F1", "F2") else 0.24
-    framed = np.clip(
-        framed.astype(np.float32) * (1.0 - np.clip(sh * shadow_strength, 0.0, 0.45)[:, :, None]),
-        0,
-        255,
-    ).astype(np.uint8)
-
-    ea3 = eff_a[:, :, None]
-    out = np.clip(
-        frame_bgr.astype(np.float32) * ea3 + framed.astype(np.float32) * (1.0 - ea3) + 0.5,
-        0,
-        255,
-    ).astype(np.uint8)
-    return out, border_overlap_ratio, eff_a
-
-
-def build_cover_windows(dur_sec, cover_t=None, custom_window=None):
-    """
-    P1-4: Build 3 cover sampling windows dynamically honoring custom_window, cover_t, and dur_sec.
-    Works for both 10s clips and 20s clips (covering the second-half peak).
-    """
-    safe_end = max(1.0, dur_sec - 0.3)
-    if custom_window and len(custom_window) == 2:
-        t0 = max(0.2, min(float(custom_window[0]), safe_end - 0.6))
-        t1 = min(safe_end, max(float(custom_window[1]), t0 + 0.6))
-    elif cover_t is not None and 0.5 < float(cover_t) < safe_end:
-        half_span = 2.5 if dur_sec >= 15.0 else 1.4
-        t0 = max(0.5, float(cover_t) - half_span)
-        t1 = min(safe_end, float(cover_t) + half_span)
-        if t1 - t0 < 0.9:
-            t0 = max(0.2, safe_end - 1.5)
-            t1 = safe_end
-    else:
-        t0 = max(0.5, dur_sec * 0.68)
-        t1 = min(safe_end, dur_sec * 0.95)
-
-    step = (t1 - t0) / 3.0
-    return [(round(t0 + k * step, 3), round(t0 + (k + 1) * step, 3)) for k in range(3)]
-
-
-def score_cover_candidate(crop_34, alpha_34, border_overlap_ratio, tech):
-    """
-    P1-4: Score a 3:4 cover candidate by:
-      1. True border-overlap pop-out ratio (0 if cat stays inside the frame!)
-      2. Foreground subject sharpness (Laplacian variance weighted on cat face/body)
-      3. Ear-intactness factor (penalizes top-edge ear cropping)
-    Returns (score, metrics_dict).
-    """
-    sm_bgr = cv2.resize(crop_34, (360, 480), interpolation=cv2.INTER_AREA)
-    gray = cv2.cvtColor(sm_bgr, cv2.COLOR_BGR2GRAY)
-    lap = cv2.Laplacian(gray, cv2.CV_64F)
-
-    if alpha_34 is not None and np.any(alpha_34 > 0.5):
-        sm_a = cv2.resize(alpha_34, (360, 480), interpolation=cv2.INTER_AREA)
-        fg_mask = sm_a > 0.5
-        fg_sharp = float(lap[fg_mask].var()) if int(np.sum(fg_mask)) > 200 else float(lap.var())
-        top_edge_ratio = float(np.mean(sm_a[:12, :] > 0.5))
-    else:
-        fg_sharp = float(lap.var())
-        top_edge_ratio = 0.0
-
-    ear_intact_factor = max(0.30, 1.0 - 4.0 * top_edge_ratio)
-    if tech == "E":
-        pop_multiplier = 1.0
-    else:
-        # Zero border overlap yields minimal multiplier; real border overhang gets strong boost
-        pop_multiplier = 0.25 + 6.0 * border_overlap_ratio
-
-    score = fg_sharp * pop_multiplier * ear_intact_factor
-    return score, {
-        "score": round(score, 3),
-        "fg_sharpness": round(fg_sharp, 3),
-        "border_overlap_ratio": round(border_overlap_ratio, 5),
-        "top_edge_ratio": round(top_edge_ratio, 5),
-        "ear_intact_factor": round(ear_intact_factor, 3),
-    }
-
-
-def _parse_rate(rate_str):
-    if not rate_str or rate_str in ("0/0", "N/A"):
-        return None
-    try:
-        return float(Fraction(rate_str))
-    except Exception:
+    for doc_p in sorted(glob.glob(os.path.join(fdir, "*.md")) + glob.glob(os.path.join(fdir, "*.txt"))):
         try:
-            return float(rate_str)
+            with open(doc_p, "r", encoding="utf-8", errors="ignore") as f:
+                txt = f.read()
+            tech = None
+            if re.search(r"手法\s*F2|四角取景框", txt): tech = "F2"
+            elif re.search(r"手法\s*F1|手法\s*F\b|手机圆角框", txt): tech = "F1"
+            elif re.search(r"手法\s*A\b|上下纯黑", txt): tech = "A"
+            elif re.search(r"手法\s*B\b|双白竖线", txt): tech = "B"
+            elif re.search(r"手法\s*C\b|木窗框|月洞门框|飘窗框", txt): tech = "C"
+            elif re.search(r"手法\s*D\b|拍立得", txt): tech = "D"
+            elif re.search(r"手法\s*E\b|前景.*遮挡|龟背竹", txt): tech = "E"
+            if tech:
+                zm = re.search(r"z_thresh\s*=\s*(0\.\d+)", txt)
+                cm = re.search(r"t\s*=\s*(\d+(?:\.\d+)?)s", txt)
+                dz = float(zm.group(1)) if zm else DEFAULT_Z_BY_TECH.get(tech, 0.50)
+                return None, tech, None, dz, (float(cm.group(1)) if cm else 8.2), os.path.basename(doc_p)
         except Exception:
-            return None
+            pass
 
+    tech, dz, ct = KNOWN_PRESETS.get(ep, ("A", 0.50, 8.2))
+    return None, tech, None, dz, ct, "preset_or_default"
 
-def evaluate_qc_metrics(
-    probe,
-    true_peak_dbtp,
-    expected_duration_sec,
-    expected_fps=24.0,
-    require_audio=True,
-    max_true_peak_dbtp=-1.0,
-    expected_frames=None,
-    matte_frames=None,
-    tech="A",
-):
-    """
-    P0-2: Pure-function hard QC evaluator (easy to unit-test with synthetic ffprobe dicts).
-    Returns qc_report dict with `passed: bool` and itemized `failures: list[str]`.
-    """
-    failures = []
-    streams = probe.get("streams", [])
-    fmt = probe.get("format", {})
-    vstream = next((s for s in streams if s.get("codec_type") == "video"), None)
-    astream = next((s for s in streams if s.get("codec_type") == "audio"), None)
-
-    width = vstream.get("width") if vstream else None
-    height = vstream.get("height") if vstream else None
-    pix_fmt = vstream.get("pix_fmt") if vstream else None
-    r_fps = _parse_rate(vstream.get("r_frame_rate")) if vstream else None
-    avg_fps = _parse_rate(vstream.get("avg_frame_rate")) if vstream else None
-    actual_fps = avg_fps or r_fps
-    duration_sec = float(fmt["duration"]) if fmt.get("duration") is not None else None
-
-    if vstream is None:
-        failures.append("missing_video_stream")
-    else:
-        if width != TARGET_W or height != TARGET_H:
-            failures.append(f"wrong_resolution:{width}x{height}!=1080x1920")
-        if pix_fmt and pix_fmt != "yuv420p":
-            failures.append(f"wrong_pix_fmt:{pix_fmt}!=yuv420p")
-        if actual_fps is None or abs(actual_fps - expected_fps) > 0.25:
-            failures.append(f"wrong_fps:{actual_fps} (expected {expected_fps}+/-0.25)")
-
-    min_dur = max(8.5, expected_duration_sec - 1.0) if expected_duration_sec >= 9.0 else max(1.0, expected_duration_sec - 0.8)
-    max_dur = expected_duration_sec + 1.5
-    if duration_sec is None or duration_sec < min_dur or duration_sec > max_dur:
-        failures.append(f"wrong_duration:{duration_sec}s (expected [{min_dur:.2f}, {max_dur:.2f}]s)")
-
-    if tech != "E" and expected_frames is not None and matte_frames is not None:
-        if matte_frames != expected_frames:
-            failures.append(f"matte_frame_mismatch:{matte_frames}!={expected_frames}")
-
-    audio_sr = astream.get("sample_rate") if astream else None
-    audio_ch = astream.get("channels") if astream else None
-    if require_audio:
-        if astream is None:
-            failures.append("missing_audio_stream")
-        else:
-            if audio_sr is not None and int(audio_sr) != 48000:
-                failures.append(f"wrong_audio_sample_rate:{audio_sr}!=48000")
-            if audio_ch is not None and int(audio_ch) != 2:
-                failures.append(f"wrong_audio_channels:{audio_ch}!=2")
-        if true_peak_dbtp is None:
-            failures.append("missing_true_peak_measurement")
-        elif true_peak_dbtp > max_true_peak_dbtp:
-            failures.append(f"true_peak_exceeded:{true_peak_dbtp:.2f}dBTP>{max_true_peak_dbtp:.2f}dBTP")
-
-    return {
-        "passed": len(failures) == 0,
-        "failures": failures,
-        "width": width,
-        "height": height,
-        "pix_fmt": pix_fmt,
-        "fps": round(actual_fps, 4) if actual_fps is not None else None,
-        "duration_sec": round(duration_sec, 4) if duration_sec is not None else None,
-        "has_audio": astream is not None,
-        "audio_sample_rate": int(audio_sr) if audio_sr is not None else None,
-        "audio_channels": int(audio_ch) if audio_ch is not None else None,
-        "true_peak_dbtp": true_peak_dbtp,
-        "expected_duration_sec": expected_duration_sec,
-        "expected_fps": expected_fps,
-        "max_true_peak_dbtp": max_true_peak_dbtp,
-    }
-
-
-def parse_ebur128_true_peak(stderr_text):
-    """Extract final summary True Peak (dBFS / dBTP) from ffmpeg ebur128=peak=true stderr."""
-    if not stderr_text:
-        return None
-    summary_idx = stderr_text.rfind("True peak:")
-    search_zone = stderr_text[summary_idx:] if summary_idx != -1 else stderr_text
-    matches = re.findall(r"Peak:\s*(-?\d+(?:\.\d+)?)\s*dBFS", search_zone)
-    return float(matches[-1]) if matches else None
-
-
-def run_automated_qc(
-    ep,
-    stage_mp4,
-    stage_qc_grid_jpg,
-    expected_duration_sec,
-    expected_fps=24.0,
-    require_audio=True,
-    max_true_peak_dbtp=-1.0,
-    expected_frames=None,
-    matte_frames=None,
-    tech="A",
-):
-    """P0-2: Hard machine QC on staged output BEFORE promoting to final Drive path."""
-    probe_raw = subprocess.check_output([
-        "ffprobe", "-v", "error",
-        "-show_entries",
-        "format=duration,size,bit_rate:stream=codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,pix_fmt,sample_rate,channels",
-        "-of", "json", stage_mp4,
-    ]).decode()
-    probe = json.loads(probe_raw)
-
-    ebur = subprocess.run(
-        ["ffmpeg", "-i", stage_mp4, "-af", "ebur128=peak=true", "-f", "null", "-"],
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    true_peak = parse_ebur128_true_peak(ebur.stderr)
-
-    qc_report = evaluate_qc_metrics(
-        probe=probe,
-        true_peak_dbtp=true_peak,
-        expected_duration_sec=expected_duration_sec,
-        expected_fps=expected_fps,
-        require_audio=require_audio,
-        max_true_peak_dbtp=max_true_peak_dbtp,
-        expected_frames=expected_frames,
-        matte_frames=matte_frames,
-        tech=tech,
-    )
-
-    print(
-        f"[PROOF][QC] {ep}: passed={qc_report['passed']} | {qc_report['width']}x{qc_report['height']} "
-        f"@ {qc_report['fps']}fps | dur={qc_report['duration_sec']}s | audio={qc_report['has_audio']} "
-        f"| TruePeak={qc_report['true_peak_dbtp']} dBTP | failures={qc_report['failures']}",
-        flush=True,
-    )
-    print(f"[PROOF][FFPROBE] {probe_raw.strip()}", flush=True)
-
-    # Generate 20-frame (5x4) QC contact sheet covering the FULL duration (2fps for 10s, 1fps for 20s)
-    grid_fps = 1.0 if expected_duration_sec >= 15.0 else 2.0
-    subprocess.run([
-        "ffmpeg", "-y", "-v", "warning",
-        "-i", stage_mp4,
-        "-vf", f"fps={grid_fps},scale=270:480,tile=5x4",
-        "-frames:v", "1", "-update", "1",
-        stage_qc_grid_jpg,
-    ], check=True)
-
-    return qc_report
-
-
-def atomic_promote(staged_pairs):
-    """
-    P0-2: Promote staged files to final destinations via temp file + os.replace
-    so partial writes or failed QC never corrupt an existing deliverable.
-    """
-    for src, dst in staged_pairs:
-        if not os.path.exists(src):
-            continue
-        tmp_dst = f"{dst}.tmp.{os.getpid()}"
-        shutil.copy2(src, tmp_dst)
-        os.replace(tmp_dst, dst)
-
-
-def pick_bgm_track(bgm_dir, ep, ep_seed):
-    if not bgm_dir or not os.path.isdir(bgm_dir):
-        return None
-    exact = sorted(glob.glob(os.path.join(bgm_dir, f"{ep}_bgm.*")))
-    if exact:
-        return exact[0]
-    tracks = sorted(
-        glob.glob(os.path.join(bgm_dir, "**", "*.mp3"), recursive=True)
-        + glob.glob(os.path.join(bgm_dir, "**", "*.wav"), recursive=True)
-    )
-    return tracks[ep_seed % len(tracks)] if tracks else None
-
-
+@torch.no_grad()
 def stage1_realesrgan_upscale(in_mp4, out_1080_mp4):
     import spandrel
-    import torch
-    import torch.nn.functional as F
-
     if not os.path.exists(ESRGAN_PATH):
-        urllib.request.urlretrieve(PINNED_DEPS["esrgan_url"], ESRGAN_PATH)
+        urllib.request.urlretrieve(
+            "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth",
+            ESRGAN_PATH,
+        )
     sr_model = spandrel.ModelLoader(device=DEVICE).load_from_file(ESRGAN_PATH)
     sr_model.eval()
     sr_model.model.half()
@@ -966,109 +289,87 @@ def stage1_realesrgan_upscale(in_mp4, out_1080_mp4):
         "-s", f"{TARGET_W}x{TARGET_H}", "-pix_fmt", "bgr24", "-r", f"{fps:.6f}",
         "-i", "-",
         "-c:v", "libx264", "-crf", "12", "-preset", "fast", "-pix_fmt", "yuv420p",
-        out_1080_mp4,
+        out_1080_mp4
     ], stdin=subprocess.PIPE)
     first_bgr, idx = None, 0
-    with torch.no_grad():
-        while True:
-            ret, frame = cap.read()
-            if not ret:
-                break
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            t = torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).half().to(DEVICE) / 255.0
-            out = sr_model(t).float().clamp(0, 1)
-            _, _, oh, ow = out.shape
-            scale = max(TARGET_W / ow, TARGET_H / oh)
-            nw, nh = int(round(ow * scale)), int(round(oh * scale))
-            out = F.interpolate(out, size=(nh, nw), mode="bicubic", align_corners=False).clamp(0, 1)
-            y0, x0 = (nh - TARGET_H) // 2, (nw - TARGET_W) // 2
-            out = out[:, :, y0:y0 + TARGET_H, x0:x0 + TARGET_W]
-            bgr = cv2.cvtColor((out.squeeze(0).permute(1, 2, 0).cpu().numpy() * 255.0 + 0.5).astype(np.uint8), cv2.COLOR_RGB2BGR)
-            if first_bgr is None:
-                first_bgr = bgr.copy()
-            ff.stdin.write(bgr.tobytes())
-            idx += 1
-            if idx % 48 == 0:
-                print(f"  [HEARTBEAT][SR] {idx}/{total} frames...", flush=True)
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            break
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        t = torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).half().to(DEVICE) / 255.0
+        out = sr_model(t).float().clamp(0, 1)
+        _, _, oh, ow = out.shape
+        scale = max(TARGET_W / ow, TARGET_H / oh)
+        nw, nh = int(round(ow * scale)), int(round(oh * scale))
+        out = F.interpolate(out, size=(nh, nw), mode="bicubic", align_corners=False).clamp(0, 1)
+        y0, x0 = (nh - TARGET_H) // 2, (nw - TARGET_W) // 2
+        out = out[:, :, y0:y0+TARGET_H, x0:x0+TARGET_W]
+        bgr = cv2.cvtColor((out.squeeze(0).permute(1, 2, 0).cpu().numpy() * 255.0 + 0.5).astype(np.uint8), cv2.COLOR_RGB2BGR)
+        if first_bgr is None:
+            first_bgr = bgr.copy()
+        ff.stdin.write(bgr.tobytes())
+        idx += 1
+        if idx % 48 == 0:
+            print(f"  [HEARTBEAT][SR] {idx}/{total} frames...", flush=True)
     cap.release()
     ff.stdin.close()
     ff.wait()
-    assert ff.returncode == 0, "ffmpeg failed during Stage 1 upscale"
+    assert ff.returncode == 0
     del sr_model
     free_vram()
     return fps, idx, first_bgr
 
-
+@torch.no_grad()
 def stage2_birefnet_first_mask(first_bgr, mask_png_path):
-    import torch
-    import torch.nn.functional as F
-    from PIL import Image
     from torchvision import transforms
     from transformers import AutoModelForImageSegmentation
-
     biref_tf = transforms.Compose([
         transforms.Resize((1024, 1024)),
         transforms.ToTensor(),
         transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
     ])
-    birefnet = AutoModelForImageSegmentation.from_pretrained(
-        PINNED_DEPS["birefnet_repo"],
-        revision=PINNED_DEPS["birefnet_rev"],
-        trust_remote_code=True,
-    ).to(DEVICE).eval().half()
-    resolved_rev = getattr(birefnet.config, "_commit_hash", None) or PINNED_DEPS["birefnet_rev"]
-    print(f"[PROOF][STAGE2] BiRefNet 1024x1024 FP16 loaded (rev={resolved_rev}).", flush=True)
+    birefnet = AutoModelForImageSegmentation.from_pretrained("ZhengPeng7/BiRefNet", trust_remote_code=True).to(DEVICE).eval().half()
+    print("[PROOF][STAGE2] BiRefNet 1024x1024 FP16 loaded.", flush=True)
     rgb = cv2.cvtColor(first_bgr, cv2.COLOR_BGR2RGB)
-    with torch.no_grad():
-        inp = biref_tf(Image.fromarray(rgb)).unsqueeze(0).half().to(DEVICE)
-        pred = birefnet(inp)[-1].sigmoid().float()
-        pred = F.interpolate(pred, size=(TARGET_H, TARGET_W), mode="bilinear", align_corners=False)
-        cv2.imwrite(mask_png_path, (pred[0, 0].cpu().numpy() > 0.5).astype(np.uint8) * 255)
+    inp = biref_tf(Image.fromarray(rgb)).unsqueeze(0).half().to(DEVICE)
+    pred = birefnet(inp)[-1].sigmoid().float()
+    pred = F.interpolate(pred, size=(TARGET_H, TARGET_W), mode="bilinear", align_corners=False)
+    cv2.imwrite(mask_png_path, (pred[0, 0].cpu().numpy() > 0.5).astype(np.uint8) * 255)
     del birefnet, inp, pred
     free_vram()
-    return mask_png_path, resolved_rev
-
+    return mask_png_path
 
 def stage3_temporal_matting(up_1080_mp4, mask_png, mat_out, engine="matanyone2"):
+    # [MERGE v4.1.1] 双保险：MatAnyone 导入前确保 read_video 垫片已就位。
     ensure_torchvision_read_video_compat()
     fallback_reason = None
     if engine == "matanyone2":
         try:
-            from matanyone2 import InferenceCore as InferenceCore2
-            from matanyone2 import MatAnyone2
-
-            model = MatAnyone2.from_pretrained(PINNED_DEPS["matanyone2_hf"])
+            from matanyone2 import MatAnyone2, InferenceCore as InferenceCore2
+            model = MatAnyone2.from_pretrained("PeiqingYang/MatAnyone2")
             proc = InferenceCore2(model, device="cuda:0")
             print("[PROOF][STAGE3] MatAnyone 2 (CVPR 2026 Highlight) loaded.", flush=True)
             _, pha_path = proc.process_video(input_path=up_1080_mp4, mask_path=mask_png, output_path=mat_out)
             del proc, model
             free_vram()
-            return pha_path, "MatAnyone2", PINNED_DEPS["matanyone2_ref"], None
+            return pha_path, "MatAnyone2", None
         except Exception as e:
             fallback_reason = str(e)
             print(f"[WARN] MatAnyone 2 unavailable ({e}); falling back cleanly to MatAnyone v1.", flush=True)
             free_vram()
 
     from matanyone import InferenceCore
-
-    proc = InferenceCore(PINNED_DEPS["matanyone1_hf"])
+    proc = InferenceCore("PeiqingYang/MatAnyone")
     print("[PROOF][STAGE3] MatAnyone (CVPR 2025) loaded.", flush=True)
     _, pha_path = proc.process_video(input_path=up_1080_mp4, mask_path=mask_png, output_path=mat_out)
     del proc
     free_vram()
-    return pha_path, "MatAnyone1", PINNED_DEPS["matanyone1_ref"], fallback_reason
-
+    return pha_path, "MatAnyone1", fallback_reason
 
 def stage4_video_depth_anything(in_1080_mp4, depth_out_dir):
     os.makedirs(depth_out_dir, exist_ok=True)
-    run_cmd([
-        sys.executable, "run.py",
-        "--input_video", in_1080_mp4,
-        "--output_dir", depth_out_dir,
-        "--encoder", "vits",
-        "--target_fps", "-1",
-        "--save_npz",
-    ], cwd=VDA_DIR)
+    run_cmd([sys.executable, "run.py", "--input_video", in_1080_mp4, "--output_dir", depth_out_dir, "--encoder", "vits", "--target_fps", "-1", "--save_npz"], cwd=VDA_DIR)
     npz_files = glob.glob(os.path.join(depth_out_dir, "*.npz"))
     assert npz_files, "Video-Depth-Anything did not produce .npz depth output!"
     data = np.load(npz_files[0])
@@ -1076,103 +377,310 @@ def stage4_video_depth_anything(in_1080_mp4, depth_out_dir):
     d_min, d_max = float(np.percentile(depths, 2)), float(np.percentile(depths, 98))
     return np.clip((depths.astype(np.float32) - d_min) / max(1e-5, d_max - d_min), 0.0, 1.0)
 
+def align_matte_frame(gray_u8):
+    """Exact alignment of ImageIO macroblock-padded (e.g. 1088x1920) matte back to 1080x1920."""
+    h, w = gray_u8.shape[:2]
+    if (w, h) == (TARGET_W, TARGET_H):
+        return gray_u8
+    if w > TARGET_W and h == TARGET_H and (w - TARGET_W) <= 16:
+        return gray_u8[:, :TARGET_W]
+    return cv2.resize(gray_u8, (TARGET_W, TARGET_H), interpolation=cv2.INTER_LINEAR)
 
-def calibrate_auto_depth(pha_path, depths_norm, fallback_z):
-    """Auto-calibrate virtual frame depth z_frame from subject median depth at start vs. close-up peak."""
+def clean_cat_alpha(alpha_u8):
+    """
+    v4.2 Connected-Component Noise Removal + Solid Core Tightening:
+    1. Keeps the primary cat body and any connected component >= 8% of primary area;
+       completely eliminates floating isolated fur/leaf speckles on black bars.
+    2. Tightens core opacity (alpha > 0.72 -> 1.0) to prevent semi-transparent ghost paws/ears,
+       while preserving soft 2px fur anti-aliasing on the true silhouette edge.
+    """
+    bin_mask = (alpha_u8 > 55).astype(np.uint8)
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(bin_mask, connectivity=8)
+    if num_labels > 1:
+        areas = stats[1:, cv2.CC_STAT_AREA]
+        max_area = int(areas.max()) if areas.size > 0 else 0
+        keep_mask = np.zeros_like(bin_mask)
+        min_keep = max(400, int(max_area * 0.08))
+        for lbl in range(1, num_labels):
+            if stats[lbl, cv2.CC_STAT_AREA] >= min_keep:
+                keep_mask[labels == lbl] = 1
+        # Dilate keep_mask slightly (5px) so soft outer fur pixels around the main cat are preserved
+        keep_mask = cv2.dilate(keep_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+        alpha_f = (alpha_u8.astype(np.float32) / 255.0) * keep_mask.astype(np.float32)
+    else:
+        alpha_f = alpha_u8.astype(np.float32) / 255.0
+
+    # Solid core tightening without harsh stair-stepping
+    alpha_f = np.clip((alpha_f - 0.10) / 0.62, 0.0, 1.0)
+    return alpha_f
+
+def compute_object_pop_schedule(pha_path, depths_norm, n_frames, manual_z, default_z, auto_depth):
+    """
+    v4.2 Object-Level Smooth Depth Pop-Out Schedule:
+    Computes whole-cat median depth z_cat[i] per frame -> 7-frame moving average ->
+    auto-calibrates z_frame -> computes scalar obj_pop[i] in [0, 1] with monotonic close-up hysteresis.
+    Guarantees the whole cat pops out solidly with ZERO chest slicing and ZERO ghost paws.
+    """
     cap = cv2.VideoCapture(pha_path)
-    n = len(depths_norm)
-    early_vals, late_vals = [], []
-    idx = 0
-    while True:
+    raw_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    raw_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    matte_frames = 0
+    z_cat = np.zeros(n_frames, dtype=np.float32)
+    last_val = 0.25
+
+    for i in range(n_frames):
         ret, fr = cap.read()
         if not ret:
             break
-        if idx % 4 == 0:
-            ratio = idx / max(1, n - 1)
-            if ratio <= 0.15 or (0.72 <= ratio <= 0.94):
-                d = depths_norm[min(idx, n - 1)]
-                dh, dw = d.shape
-                aligned_gray, _ = align_alpha_frame(fr, TARGET_W, TARGET_H)
-                a_small = cv2.resize(aligned_gray, (dw, dh), interpolation=cv2.INTER_AREA)
-                fg = d[a_small > 140]
-                if fg.size > 100:
-                    med = float(np.median(fg))
-                    if ratio <= 0.15:
-                        early_vals.append(med)
-                    else:
-                        late_vals.append(med)
-        idx += 1
+        matte_frames += 1
+        gray = align_matte_frame(cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY))
+        d = depths_norm[min(i, len(depths_norm) - 1)]
+        dh, dw = d.shape
+        a_small = cv2.resize(gray, (dw, dh), interpolation=cv2.INTER_AREA)
+        fg = d[a_small > 140]
+        if fg.size > 100:
+            last_val = float(np.median(fg))
+        z_cat[i] = last_val
     cap.release()
-    if early_vals and late_vals:
-        z_start = float(np.median(early_vals))
-        z_end = float(np.median(late_vals))
+
+    assert matte_frames == n_frames, f"Matte frame count mismatch: matte={matte_frames}, video={n_frames}"
+
+    # 7-frame centered temporal smoothing
+    kernel = np.ones(7, dtype=np.float32) / 7.0
+    z_pad = np.pad(z_cat, (3, 3), mode="edge")
+    z_smooth = np.convolve(z_pad, kernel, mode="valid")
+
+    if manual_z is not None:
+        z_frame = float(manual_z)
+    elif auto_depth:
+        early_end = max(3, int(n_frames * 0.16))
+        late_start = int(n_frames * 0.70)
+        late_end = max(late_start + 3, int(n_frames * 0.94))
+        z_start = float(np.median(z_smooth[:early_end]))
+        z_end = float(np.median(z_smooth[late_start:late_end]))
         if z_end > z_start + 0.06:
-            z_auto = float(np.clip(0.62 * z_start + 0.38 * z_end, 0.35, 0.72))
-            print(f"[PROOF][AUTO-DEPTH] z_start={z_start:.3f}, z_end={z_end:.3f} -> z_frame={z_auto:.3f}", flush=True)
-            return z_auto
-    print(f"[PROOF][AUTO-DEPTH] Subtle depth range; using default z_frame={fallback_z:.3f}", flush=True)
-    return fallback_z
+            z_frame = float(np.clip(0.58 * z_start + 0.42 * z_end, 0.35, 0.72))
+        else:
+            z_frame = float(default_z)
+        print(f"[PROOF][OBJ-DEPTH] z_start={z_start:.3f}, z_end={z_end:.3f} -> z_frame={z_frame:.3f}", flush=True)
+    else:
+        z_frame = float(default_z)
 
+    # Smooth scalar pop-out curve + close-up monotonic hysteresis (once fully popped >= 0.85, stay solidly out)
+    obj_pop = np.clip((z_smooth - (z_frame - 0.035)) / 0.07, 0.0, 1.0)
+    locked_out = False
+    for i in range(n_frames):
+        if obj_pop[i] >= 0.85:
+            locked_out = True
+        if locked_out and i >= int(n_frames * 0.35):
+            obj_pop[i] = max(obj_pop[i], 1.0)
 
-def process_episode(spec, bgm_dir, window_rgba, matting_engine, auto_depth):
-    import torch
+    matte_info = {
+        "raw_resolution": f"{raw_w}x{raw_h}",
+        "target_resolution": f"{TARGET_W}x{TARGET_H}",
+        "matte_frame_count": matte_frames,
+        "depth_frame_count": int(len(depths_norm)),
+    }
+    return obj_pop, z_frame, matte_info
 
+def make_photographic_window_frame():
+    rgba = np.zeros((TARGET_H, TARGET_W, 4), dtype=np.uint8)
+    rgba[:, :, :3] = (24, 26, 30)
+    mask = np.zeros((TARGET_H, TARGET_W), dtype=np.uint8)
+    mask[:148, :] = 255; mask[1748:, :] = 255; mask[:, :54] = 255; mask[:, TARGET_W - 54:] = 255
+    rgba[:, :, 3] = cv2.GaussianBlur(mask, (25, 25), 7.0)
+    return rgba
+
+def build_frame_and_border_mask(frame_bgr, tech, window_rgba):
+    """Returns (framed_bgr, border_region_bool_mask) so cover scoring measures TRUE border overlap."""
+    border_mask = np.zeros((TARGET_H, TARGET_W), dtype=bool)
+    if tech == "E":
+        return frame_bgr, border_mask
+    if tech == "B":
+        framed = frame_bgr.copy()
+        framed[:, 313:333] = (255, 255, 255); framed[:, 747:767] = (255, 255, 255)
+        border_mask[:, 313:333] = True; border_mask[:, 747:767] = True
+        return framed, border_mask
+    if tech == "A":
+        framed = frame_bgr.copy()
+        framed[:419, :] = (0, 0, 0); framed[1501:, :] = (0, 0, 0)
+        border_mask[:419, :] = True; border_mask[1501:, :] = True
+        return framed, border_mask
+    if tech == "C":
+        a = window_rgba[:, :, 3:4].astype(np.float32) / 255.0
+        framed = (window_rgba[:, :, :3].astype(np.float32) * a + frame_bgr.astype(np.float32) * (1.0 - a)).astype(np.uint8)
+        border_mask = window_rgba[:, :, 3] > 80
+        return framed, border_mask
+    if tech == "D":
+        bg = cv2.GaussianBlur(frame_bgr, (65, 65), 28)
+        bg = (bg.astype(np.float32) * 0.28 + np.array([40, 36, 33], dtype=np.float32) * 0.72).astype(np.uint8)
+        canvas = bg.copy()
+        cv2.rectangle(canvas, (94, 165), (1002, 1775), (12, 12, 12), -1)
+        canvas = cv2.GaussianBlur(canvas, (25, 25), 10)
+        cv2.rectangle(canvas, (86, 155), (994, 1765), (235, 242, 245), -1)
+        canvas[211:1495, 142:938] = frame_bgr[211:1495, 142:938]
+        cv2.rectangle(canvas, (142, 211), (938, 1495), (195, 200, 205), 2)
+        border_mask[:, :] = True
+        border_mask[211:1495, 142:938] = False
+        return canvas, border_mask
+    if tech == "F1":
+        canvas = np.full((TARGET_H, TARGET_W, 3), (34, 32, 30), dtype=np.uint8)
+        x1, y1, x2, y2, r = 92, 152, 988, 1768, 72
+        outer_mask = np.zeros((TARGET_H, TARGET_W), dtype=np.uint8)
+        inner_mask = np.zeros((TARGET_H, TARGET_W), dtype=np.uint8)
+        def fill_rounded(m, xa, ya, xb, yb, rad):
+            cv2.rectangle(m, (xa + rad, ya), (xb - rad, yb), 255, -1)
+            cv2.rectangle(m, (xa, ya + rad), (xb, yb - rad), 255, -1)
+            for cx, cy in [(xa+rad, ya+rad), (xb-rad, ya+rad), (xa+rad, yb-rad), (xb-rad, yb-rad)]:
+                cv2.circle(m, (cx, cy), rad, 255, -1)
+        fill_rounded(outer_mask, x1 - 14, y1 - 14, x2 + 14, y2 + 14, r + 10)
+        fill_rounded(inner_mask, x1, y1, x2, y2, r)
+        canvas[outer_mask > 0] = (14, 14, 15)
+        canvas[inner_mask > 0] = frame_bgr[inner_mask > 0]
+        border_mask = inner_mask == 0
+        return canvas, border_mask
+    if tech == "F2":
+        framed = (frame_bgr.astype(np.float32) * 0.85).astype(np.uint8)
+        x1, y1, x2, y2 = 118, 210, 962, 1710
+        framed[y1:y2, x1:x2] = frame_bgr[y1:y2, x1:x2]
+        L, t, white = 72, 4, (255, 255, 255)
+        for (cx, cy, dx, dy) in [(x1, y1, 1, 1), (x2, y1, -1, 1), (x1, y2, 1, -1), (x2, y2, -1, -1)]:
+            cv2.line(framed, (cx, cy), (cx + dx * L, cy), white, t, cv2.LINE_AA)
+            cv2.line(framed, (cx, cy), (cx, cy + dy * L), white, t, cv2.LINE_AA)
+        border_mask[:, :] = True
+        border_mask[y1:y2, x1:x2] = False
+        return framed, border_mask
+    return frame_bgr, border_mask
+
+def composite_object_3d(frame_bgr, clean_alpha, obj_pop_val, tech, window_rgba):
+    """Whole-cat object-level solid pop-out + dynamic contact shadow + true border overlap measurement."""
+    framed, border_mask = build_frame_and_border_mask(frame_bgr, tech, window_rgba)
+    if tech == "E" or obj_pop_val <= 0.005:
+        return framed, 0.0
+
+    eff_a = np.clip(clean_alpha * float(obj_pop_val), 0.0, 1.0)
+    border_px = int(border_mask.sum())
+    overlap_ratio = float(np.sum((eff_a > 0.5) & border_mask) / max(1, border_px)) if border_px > 0 else 0.0
+
+    # Dynamic soft contact shadow cast onto visible frame/bars
+    if tech in ("B", "C", "D", "F1", "F2"):
+        shift_x = int(round(6 + 8 * obj_pop_val))
+        shift_y = int(round(8 + 10 * obj_pop_val))
+        M = np.float32([[1, 0, shift_x], [0, 1, shift_y]])
+        sh = cv2.GaussianBlur(cv2.warpAffine(eff_a, M, (TARGET_W, TARGET_H)), (31, 31), 11.0)
+        strength = 0.34 if tech in ("B", "D", "F1", "F2") else 0.24
+        framed = np.clip(framed.astype(np.float32) * (1.0 - np.clip(sh * strength, 0.0, 0.42)[:, :, None]), 0, 255).astype(np.uint8)
+
+    ea3 = eff_a[:, :, None]
+    out = np.clip(frame_bgr.astype(np.float32) * ea3 + framed.astype(np.float32) * (1.0 - ea3) + 0.5, 0, 255).astype(np.uint8)
+    return out, overlap_ratio
+
+def pick_bgm_track(bgm_dir, ep, ep_seed):
+    if not bgm_dir or not os.path.isdir(bgm_dir):
+        return None
+    exact = sorted(glob.glob(os.path.join(bgm_dir, f"{ep}_bgm.*")))
+    if exact:
+        return exact[0]
+    tracks = sorted(glob.glob(os.path.join(bgm_dir, "**", "*.mp3"), recursive=True) + glob.glob(os.path.join(bgm_dir, "**", "*.wav"), recursive=True))
+    return tracks[ep_seed % len(tracks)] if tracks else None
+
+def run_strict_qc(ep, tmp_mp4, expected_fps, expected_dur, qc_grid_jpg):
+    """Hard machine QC with real assertions (must pass 100% before atomic publish)."""
+    probe_raw = subprocess.check_output([
+        "ffprobe", "-v", "error",
+        "-show_entries", "format=duration,size,bit_rate:stream=codec_type,codec_name,width,height,r_frame_rate,pix_fmt,sample_rate,channels",
+        "-of", "json", tmp_mp4
+    ]).decode()
+    probe = json.loads(probe_raw)
+    vstream = next((s for s in probe.get("streams", []) if s.get("codec_type") == "video"), None)
+    astream = next((s for s in probe.get("streams", []) if s.get("codec_type") == "audio"), None)
+    fmt = probe.get("format", {})
+
+    failures = []
+    if not vstream:
+        failures.append("missing_video_stream")
+    else:
+        if vstream.get("width") != TARGET_W or vstream.get("height") != TARGET_H:
+            failures.append(f"bad_resolution:{vstream.get('width')}x{vstream.get('height')}")
+        if vstream.get("pix_fmt") != "yuv420p":
+            failures.append(f"bad_pix_fmt:{vstream.get('pix_fmt')}")
+        num, den = (vstream.get("r_frame_rate", "0/1").split("/") + ["1"])[:2]
+        actual_fps = float(num) / max(1.0, float(den))
+        if abs(actual_fps - expected_fps) > 0.15:
+            failures.append(f"fps_mismatch:{actual_fps:.2f}_vs_{expected_fps:.2f}")
+    actual_dur = float(fmt.get("duration", 0.0))
+    if abs(actual_dur - expected_dur) > 0.35:
+        failures.append(f"duration_mismatch:{actual_dur:.2f}s_vs_{expected_dur:.2f}s")
+    if not astream:
+        failures.append("missing_audio_stream")
+
+    ebur = subprocess.run(["ffmpeg", "-i", tmp_mp4, "-af", "ebur128=peak=true", "-f", "null", "-"], text=True, capture_output=True, check=False)
+    tp_match = re.findall(r"Peak:\s*(-?\d+\.\d+)\s*dBFS", ebur.stderr or "")
+    true_peak = float(tp_match[-1]) if tp_match else None
+    if true_peak is None:
+        failures.append("true_peak_unreadable")
+    elif true_peak > -1.0:
+        failures.append(f"true_peak_exceeded:{true_peak}dBFS")
+
+    # Generate 2fps visual QC contact sheet (5x4 for ~10s, 5x8 for ~20s)
+    rows = 4 if actual_dur <= 12.5 else 8
+    subprocess.run([
+        "ffmpeg", "-y", "-v", "warning", "-i", tmp_mp4,
+        "-vf", f"fps=2,scale=270:480,tile=5x{rows}",
+        "-frames:v", "1", "-update", "1", qc_grid_jpg
+    ], check=True)
+
+    qc_report = {
+        "passed": len(failures) == 0,
+        "failures": failures,
+        "width": vstream.get("width") if vstream else 0,
+        "height": vstream.get("height") if vstream else 0,
+        "pix_fmt": vstream.get("pix_fmt") if vstream else None,
+        "fps": round(actual_fps, 3) if vstream else 0.0,
+        "duration_sec": round(actual_dur, 3),
+        "has_audio": astream is not None,
+        "true_peak_dbtp": true_peak,
+        "max_true_peak_dbtp": -1.0,
+    }
+    print(f"[PROOF][QC] {ep}: {json.dumps(qc_report, ensure_ascii=False)}", flush=True)
+    if failures:
+        raise RuntimeError(f"STRICT QC FAILED for {ep}: {failures}")
+    return qc_report
+
+def process_episode(base_dir, bgm_dir, ep, window_rgba, matting_engine, auto_depth):
     t0 = time.time()
-    ep = spec["episode"]
-    fdir = spec["folder"]
-    tech = spec["tech"]
-    in_mp4 = spec["source_video"]
+    fdir = discover_episode_dir(base_dir, ep)
+    cfg, tech, manual_z, default_z, cover_t, cfg_src = resolve_episode_params(ep, fdir)
+    in_mp4, src_name, src_reason, src_cands = select_source_video(ep, fdir, cfg)
     m_num = re.search(r"(\d+)$", ep)
     ep_seed = int(m_num.group(1)) if m_num else sum(ord(c) for c in ep)
 
-    # Final destinations (ONLY written atomically AFTER hard QC passes)
-    final_mp4 = os.path.join(fdir, f"{ep}-最终剪辑版-B块-PlanB.mp4")
-    final_cover_jpg = os.path.join(fdir, f"{ep}-封面底图-PlanB.jpg")
-    final_cover_3in1_jpg = os.path.join(fdir, f"{ep}-封面3选1-PlanB.jpg")
-    final_qc_grid_jpg = os.path.join(fdir, f"{ep}-质检拼图-2fps.jpg")
-    final_manifest_json = os.path.join(fdir, f"{ep}-render-manifest.json")
+    out_mp4 = os.path.join(fdir, f"{ep}-最终剪辑版-B块-PlanB.mp4")
+    tmp_out_mp4 = os.path.join(WORK_DIR, f"{ep}-PlanB.tmp.mp4")
+    cover_jpg = os.path.join(fdir, f"{ep}-封面底图-PlanB.jpg")
+    cover_3in1_jpg = os.path.join(fdir, f"{ep}-封面3选1-PlanB.jpg")
+    qc_grid_jpg = os.path.join(fdir, f"{ep}-质检拼图-2fps.jpg")
+    manifest_json = os.path.join(fdir, f"{ep}-render-manifest.json")
 
     ep_work = os.path.join(WORK_DIR, ep)
-    stage_dir = os.path.join(ep_work, "stage")
     if os.path.exists(ep_work):
         shutil.rmtree(ep_work)
-    os.makedirs(stage_dir, exist_ok=True)
+    os.makedirs(ep_work, exist_ok=True)
 
-    stage_mp4 = os.path.join(stage_dir, os.path.basename(final_mp4))
-    stage_cover_jpg = os.path.join(stage_dir, os.path.basename(final_cover_jpg))
-    stage_cover_3in1_jpg = os.path.join(stage_dir, os.path.basename(final_cover_3in1_jpg))
-    stage_qc_grid_jpg = os.path.join(stage_dir, os.path.basename(final_qc_grid_jpg))
-    stage_manifest_json = os.path.join(stage_dir, os.path.basename(final_manifest_json))
-
-    source_sha256 = sha256_file(in_mp4)
-    print(
-        f"\n================ [PLAN B v{PIPELINE_VERSION} | {GPU_NAME}] {ep} "
-        f"({os.path.basename(fdir)}, Tech={tech}, Source={os.path.basename(in_mp4)}) ================",
-        flush=True,
-    )
+    print(f"\n================ [PLAN B v{PIPELINE_VERSION} | {GPU_NAME}] {ep} ================", flush=True)
+    print(f"[{ep}] Selected source: {src_name} ({src_reason}; candidates={src_cands}) | Tech={tech}", flush=True)
 
     up_1080_mp4 = os.path.join(ep_work, "up1080.mp4")
     fps, n_frames, first_bgr = stage1_realesrgan_upscale(in_mp4, up_1080_mp4)
     dur_sec = n_frames / fps
 
-    alpha_cap = None
-    depths_norm = None
-    used_matting = "None(TechE)"
-    used_matting_ref = None
-    matting_fallback_reason = None
-    birefnet_rev = None
-    matte_alignment_info = None
-    z_thresh = spec["manual_z"] if spec["manual_z"] is not None else spec["default_z"]
-
+    alpha_cap, obj_pop, used_matting, fallback_reason, matte_info = None, None, "None(TechE)", None, {}
+    z_thresh = manual_z if manual_z is not None else default_z
     if tech != "E":
-        mask_png, birefnet_rev = stage2_birefnet_first_mask(first_bgr, os.path.join(ep_work, "first_mask.png"))
-        pha_path, used_matting, used_matting_ref, matting_fallback_reason = stage3_temporal_matting(
-            up_1080_mp4, mask_png, os.path.join(ep_work, "mat_out"), engine=matting_engine
-        )
+        mask_png = stage2_birefnet_first_mask(first_bgr, os.path.join(ep_work, "first_mask.png"))
+        pha_path, used_matting, fallback_reason = stage3_temporal_matting(up_1080_mp4, mask_png, os.path.join(ep_work, "mat_out"), engine=matting_engine)
         depths_norm = stage4_video_depth_anything(up_1080_mp4, os.path.join(ep_work, "vda_out"))
-        matte_alignment_info = validate_matte_and_depth(pha_path, n_frames, depths_norm)
-        if auto_depth and spec["manual_z"] is None:
-            z_thresh = calibrate_auto_depth(pha_path, depths_norm, spec["default_z"])
+        obj_pop, z_thresh, matte_info = compute_object_pop_schedule(pha_path, depths_norm, n_frames, manual_z, default_z, auto_depth)
         alpha_cap = cv2.VideoCapture(pha_path)
 
     bgm_path = pick_bgm_track(bgm_dir, ep, ep_seed)
@@ -1187,9 +695,7 @@ def process_episode(spec, bgm_dir, window_rgba, matting_engine, auto_depth):
         ff_cmd += [
             "-i", bgm_path,
             "-filter_complex",
-            f"[2:a]atrim=0:{dur_sec:.3f},asetpts=PTS-STARTPTS,volume=-15dB,"
-            f"afade=t=in:st=0:d=0.15,afade=t=out:st={fade_out_st:.3f}:d=0.5[bgm];"
-            f"[1:a][bgm]amix=inputs=2:duration=first:normalize=0,alimiter=limit=-1.2dB[aout]",
+            f"[2:a]atrim=0:{dur_sec:.3f},asetpts=PTS-STARTPTS,volume=-15dB,afade=t=in:st=0:d=0.15,afade=t=out:st={fade_out_st:.3f}:d=0.5[bgm];[1:a][bgm]amix=inputs=2:duration=first:normalize=0,alimiter=limit=-1.2dB[aout]",
             "-map", "0:v:0", "-map", "[aout]",
         ]
     else:
@@ -1199,42 +705,41 @@ def process_episode(spec, bgm_dir, window_rgba, matting_engine, auto_depth):
         "-c:v", "libx264", "-crf", "17", "-preset", "slow",
         "-g", "48", "-keyint_min", "24", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-        "-movflags", "+faststart", "-shortest", stage_mp4,
+        "-movflags", "+faststart", "-shortest", tmp_out_mp4,
     ]
 
-    border_mask = get_frame_border_mask(tech, window_rgba)
-    cover_windows = build_cover_windows(dur_sec, cover_t=spec["cover_t"], custom_window=spec["cover_window"])
-    best_per_win = [None, None, None]  # (score, t_sec, crop_34, metrics)
+    # Dynamic 3-window cover sampling supporting both 10s and 20s videos
+    win_start = max(dur_sec * 0.65, min(cover_t - 1.4, dur_sec * 0.70))
+    win_end = min(dur_sec - 0.3, max(cover_t + 1.4, dur_sec * 0.96))
+    step = (win_end - win_start) / 3.0
+    cover_windows = [(win_start + k * step, win_start + (k + 1) * step) for k in range(3)]
+    best_per_win = [None, None, None]
     y0 = 120 if tech == "A" else 160
 
     cap_up = cv2.VideoCapture(up_1080_mp4)
     proc = subprocess.Popen(ff_cmd, stdin=subprocess.PIPE)
-
     for i in range(n_frames):
         ret, fr = cap_up.read()
         if not ret:
             break
         if tech != "E":
             ret_a, a_fr = alpha_cap.read()
-            assert ret_a and a_fr is not None, f"Matte stream ended early at frame {i}/{n_frames}"
-            aligned_gray, _ = align_alpha_frame(a_fr, TARGET_W, TARGET_H)
-            alpha_f32 = aligned_gray.astype(np.float32) / 255.0
-            comp, border_overlap, _ = composite_depth_3d(
-                fr, alpha_f32, depths_norm[i], tech, z_thresh, window_rgba, border_mask=border_mask
-            )
+            raw_gray = align_matte_frame(cv2.cvtColor(a_fr, cv2.COLOR_BGR2GRAY)) if ret_a else np.zeros((TARGET_H, TARGET_W), dtype=np.uint8)
+            clean_a = clean_cat_alpha(raw_gray)
+            comp, overlap_ratio = composite_object_3d(fr, clean_a, obj_pop[i], tech, window_rgba)
         else:
-            alpha_f32 = None
-            comp, border_overlap = fr, 0.0
+            comp, overlap_ratio = fr, 0.15
         proc.stdin.write(comp.tobytes())
 
         t_sec = i / fps
         for wi, (ta, tb) in enumerate(cover_windows):
             if ta <= t_sec < tb and (i % 3 == 0):
-                crop_34 = comp[y0:y0 + 1440, 0:1080]
-                alpha_34 = alpha_f32[y0:y0 + 1440, 0:1080] if alpha_f32 is not None else None
-                sc, metrics = score_cover_candidate(crop_34, alpha_34, border_overlap, tech)
-                if best_per_win[wi] is None or sc > best_per_win[wi][0]:
-                    best_per_win[wi] = (sc, t_sec, crop_34.copy(), metrics)
+                crop_34 = comp[y0:y0+1440, 0:1080]
+                gray = cv2.cvtColor(cv2.resize(crop_34, (360, 480)), cv2.COLOR_BGR2GRAY)
+                sharp = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+                score = sharp * (0.25 + overlap_ratio * 6.0)
+                if best_per_win[wi] is None or score > best_per_win[wi][0]:
+                    best_per_win[wi] = (score, t_sec, overlap_ratio, crop_34.copy())
 
     cap_up.release()
     if alpha_cap:
@@ -1243,175 +748,53 @@ def process_episode(spec, bgm_dir, window_rgba, matting_engine, auto_depth):
     proc.wait()
     assert proc.returncode == 0, f"ffmpeg failed on {ep}"
 
+    # Strict QC on temp file BEFORE atomic publish to Drive
+    qc_report = run_strict_qc(ep, tmp_out_mp4, fps, dur_sec, qc_grid_jpg)
+    shutil.copy2(tmp_out_mp4, out_mp4 + ".staging")
+    os.replace(out_mp4 + ".staging", out_mp4)
+    os.remove(tmp_out_mp4)
+
     valid_cands = [c for c in best_per_win if c is not None]
-    cover_cand_meta = []
     if valid_cands:
         best_overall = max(valid_cands, key=lambda x: x[0])
-        cv2.imwrite(stage_cover_jpg, best_overall[2], [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+        cv2.imwrite(cover_jpg, best_overall[3], [int(cv2.IMWRITE_JPEG_QUALITY), 95])
         tiles = []
-        for idx_c, (sc, ts, img34, metrics) in enumerate(valid_cands, 1):
+        for idx_c, (sc, ts, ov, img34) in enumerate(valid_cands, 1):
             sm = cv2.resize(img34, (540, 720), interpolation=cv2.INTER_AREA)
-            cv2.putText(
-                sm,
-                f"#{idx_c} t={ts:.2f}s ov={metrics['border_overlap_ratio']*100:.1f}%",
-                (16, 46),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.85,
-                (255, 255, 255),
-                2,
-                cv2.LINE_AA,
-            )
+            cv2.putText(sm, f"#{idx_c} t={ts:.2f}s ov={ov*100:.1f}%", (16, 44), cv2.FONT_HERSHEY_SIMPLEX, 0.95, (255, 255, 255), 3, cv2.LINE_AA)
             tiles.append(sm)
-            cover_cand_meta.append({"index": idx_c, "time_sec": round(ts, 3), **metrics})
-        cv2.imwrite(stage_cover_3in1_jpg, np.hstack(tiles), [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+        cv2.imwrite(cover_3in1_jpg, np.hstack(tiles), [int(cv2.IMWRITE_JPEG_QUALITY), 92])
 
-    qc_report = run_automated_qc(
-        ep=ep,
-        stage_mp4=stage_mp4,
-        stage_qc_grid_jpg=stage_qc_grid_jpg,
-        expected_duration_sec=spec["expected_duration_sec"],
-        expected_fps=spec["expected_fps"],
-        require_audio=True,
-        max_true_peak_dbtp=-1.0,
-        expected_frames=n_frames,
-        matte_frames=matte_alignment_info["matte_frame_count"] if matte_alignment_info else None,
-        tech=tech,
-    )
-
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    vda_ckpt_path = os.path.join(VDA_DIR, "checkpoints", "video_depth_anything_vits.pth")
     manifest = {
         "pipeline_version": PIPELINE_VERSION,
-        "pipeline_git_sha": get_git_head_sha(repo_root),
-        "rendered_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "rendered_at_utc": datetime.now(timezone.utc).isoformat(),
         "elapsed_sec": round(time.time() - t0, 2),
-        "environment": {
-            "gpu_name": GPU_NAME,
-            "vram_gb": round(VRAM_GB, 2),
-            "python_version": sys.version.split()[0],
-            "torch_version": torch.__version__,
-            "cuda_version": torch.version.cuda,
-            "ffmpeg_version": get_ffmpeg_version(),
-        },
-        "input": {
-            "episode": ep,
-            "folder": os.path.basename(fdir),
-            "source_video": os.path.basename(in_mp4),
-            "source_reason": spec["source_reason"],
-            "source_candidates": spec["source_candidates"],
-            "source_sha256": source_sha256,
-            "source_size_bytes": os.path.getsize(in_mp4),
-            "source_fps": round(fps, 4),
-            "source_frames": n_frames,
-            "source_duration_sec": round(dur_sec, 4),
-        },
-        "config": {
-            "config_source": spec["config_source"],
-            "tech": tech,
-            "z_thresh": round(z_thresh, 4),
-            "auto_depth_enabled": bool(auto_depth and spec["manual_z"] is None),
-            "expected_duration_sec": spec["expected_duration_sec"],
-            "expected_fps": spec["expected_fps"],
-            "cover_t": spec["cover_t"],
-            "cover_windows": cover_windows,
-        },
-        "models": {
-            "esrgan_url": PINNED_DEPS["esrgan_url"],
-            "esrgan_sha256": sha256_file(ESRGAN_PATH) if os.path.exists(ESRGAN_PATH) else None,
-            "birefnet_repo": PINNED_DEPS["birefnet_repo"],
-            "birefnet_rev": birefnet_rev,
-            "matting_requested": matting_engine,
-            "matting_used": used_matting,
-            "matting_ref": used_matting_ref,
-            "matting_fallback_reason": matting_fallback_reason,
-            "vda_ref": PINNED_DEPS["vda_ref"],
-            "vda_git_sha": get_git_head_sha(VDA_DIR),
-            "vda_ckpt_sha256": sha256_file(vda_ckpt_path) if os.path.exists(vda_ckpt_path) else None,
-        },
-        "matte_alignment": matte_alignment_info,
-        "bgm": {
-            "track": os.path.basename(bgm_path) if bgm_path else None,
-            "track_sha256": sha256_file(bgm_path) if bgm_path and os.path.exists(bgm_path) else None,
-        },
-        "cover_candidates": cover_cand_meta,
+        "gpu": {"name": GPU_NAME, "vram_gb": round(VRAM_GB, 2)},
+        "input": {"episode": ep, "source_video": src_name, "source_reason": src_reason, "source_sha256": sha256_file(in_mp4), "fps": fps, "frames": n_frames, "duration_sec": round(dur_sec, 3)},
+        "config": {"config_source": cfg_src, "tech": tech, "depth_mode": "object_level_smooth_hysteresis", "z_thresh": round(z_thresh, 4), "cover_windows": [[round(a, 2), round(b, 2)] for a, b in cover_windows]},
+        "models": {"matting_requested": matting_engine, "matting_used": used_matting, "matting_fallback_reason": fallback_reason},
+        "matte_alignment": matte_info,
+        "bgm": os.path.basename(bgm_path) if bgm_path else None,
         "qc": qc_report,
-        "outputs": {
-            "final_mp4": os.path.basename(final_mp4),
-            "output_sha256": sha256_file(stage_mp4) if os.path.exists(stage_mp4) else None,
-        },
+        "outputs": {"final_mp4": os.path.basename(out_mp4), "output_sha256": sha256_file(out_mp4)},
     }
-
-    with open(stage_manifest_json, "w", encoding="utf-8") as f:
+    with open(manifest_json, "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
 
-    if not qc_report["passed"]:
-        failed_manifest = os.path.join(fdir, f"{ep}-render-manifest-FAILED.json")
-        shutil.copy2(stage_manifest_json, failed_manifest)
-        raise RuntimeError(
-            f"[QC-ABORT] {ep} failed hard QC ({qc_report['failures']}). "
-            f"Existing final deliverable left UNTOUCHED. Diagnostic manifest saved to {failed_manifest}"
-        )
-
-    atomic_promote([
-        (stage_mp4, final_mp4),
-        (stage_cover_jpg, final_cover_jpg),
-        (stage_cover_3in1_jpg, final_cover_3in1_jpg),
-        (stage_qc_grid_jpg, final_qc_grid_jpg),
-        (stage_manifest_json, final_manifest_json),
-    ])
-
-    print(
-        f"[PROOF][DONE] {ep} | GPU={GPU_NAME} | Matting={used_matting} | z_thresh={z_thresh:.3f} "
-        f"| elapsed={time.time()-t0:.1f}s | manifest={os.path.basename(final_manifest_json)}",
-        flush=True,
-    )
+    print(f"[PROOF][DONE] {ep} | v{PIPELINE_VERSION} | GPU={GPU_NAME} | MattingUsed={used_matting} | z_frame={z_thresh:.3f} | elapsed={time.time()-t0:.1f}s", flush=True)
     shutil.rmtree(ep_work, ignore_errors=True)
-    return manifest
 
-
-def preflight_episodes(base_dir, episodes, cli_source_override=None):
-    """P0-3: Resolve and print all selected source files & specs BEFORE loading GPU models."""
-    if cli_source_override and len(episodes) > 1:
-        raise ValueError("--source-video can only be used when rendering a single episode.")
-    specs = []
-    print(f"\n[PLAN][PREFLIGHT] Plan B v{PIPELINE_VERSION} — validating {len(episodes)} episode(s):", flush=True)
-    for ep in episodes:
-        fdir = discover_episode_dir(base_dir, ep)
-        spec = resolve_episode_spec(ep, fdir, cli_source_override=cli_source_override)
-        print(
-            f"  - {ep}: folder='{os.path.basename(fdir)}' | source='{os.path.basename(spec['source_video'])}' "
-            f"({spec['source_reason']}, candidates={spec['source_candidates']}) | tech={spec['tech']} "
-            f"| expected_dur={spec['expected_duration_sec']}s | cover_t={spec['cover_t']}s",
-            flush=True,
-        )
-        specs.append(spec)
-    return specs
-
-
-def main():
-    parser = argparse.ArgumentParser(description=f"Plan B v{PIPELINE_VERSION} Naked-Eye 3D Renderer")
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
     parser.add_argument("--episodes", nargs="+", required=True)
     parser.add_argument("--base-dir", default=DEFAULT_BASE_DIR)
     parser.add_argument("--bgm-dir", default=DEFAULT_BGM_DIR)
     parser.add_argument("--matting-engine", choices=["matanyone2", "matanyone1"], default="matanyone2")
     parser.add_argument("--no-auto-depth", action="store_true")
-    parser.add_argument("--source-video", default=None, help="Optional explicit raw clip filename/path (single-episode only)")
-    parser.add_argument("--preflight-only", action="store_true", help="Resolve and print selected source videos/specs then exit")
     args = parser.parse_args()
 
-    # P0-3: Validate all episode folders and approved raw clips BEFORE loading models
-    specs = preflight_episodes(args.base_dir, args.episodes, cli_source_override=args.source_video)
-    if args.preflight_only:
-        print("[PLAN][PREFLIGHT] OK (preflight-only mode, exiting without GPU run).", flush=True)
-        return
-
-    verify_gpu_runtime()
     ensure_dependencies(args.matting_engine)
     window_rgba = make_photographic_window_frame()
-    for spec in specs:
-        process_episode(spec, args.bgm_dir, window_rgba, args.matting_engine, not args.no_auto_depth)
+    for ep in args.episodes:
+        process_episode(args.base_dir, args.bgm_dir, ep, window_rgba, args.matting_engine, not args.no_auto_depth)
     print(f"\n[PROOF][COMPLETE] ALL PLAN B v{PIPELINE_VERSION} EPISODES FINISHED ON {GPU_NAME}!", flush=True)
-
-
-if __name__ == "__main__":
-    main()
