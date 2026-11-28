@@ -1,37 +1,56 @@
 # naked-eye-3d-pipeline
 
-End-to-end Xiaohongshu Naked-Eye 3D pet short-video production skill and automated GPU post-production pipeline (Plan B maximum-quality stack).
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/gavin-gu-oss/naked-eye-3d-pipeline/blob/main/notebooks/PlanB_Colab_Runner.ipynb)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-## Highlights
+End-to-end **Naked-Eye 3D** pet short-video production skill and cinema-grade GPU post-production pipeline (**Plan B v4**).
 
-- **Borderless 10s Raw Video + Lossless GPU 3D Pop-Out**: Separates clean AI video generation (Block A) from lossless GPU super-resolution, temporal matting, and depth-aware 3D compositing (Block B).
-- **4 Official GitHub High-Star / CVPR Models**:
-  - [xinntao/Real-ESRGAN](https://github.com/xinntao/real-esrgan) (`RealESRGAN_x2plus` FP16)
-  - [ZhengPeng7/BiRefNet](https://github.com/zhengpeng7/birefnet) (1024x1024 FP16)
-  - [pq-yang/MatAnyone](https://github.com/pq-yang/MatAnyone) (CVPR 2025)
-  - [DepthAnything/Video-Depth-Anything](https://github.com/DepthAnything/Video-Depth-Anything) (CVPR 2025 Highlight)
-- **Zero-DriveMount Automation**: Uses GCP `rclone` + `colab upload` / `colab download` so headless Colab sessions never trigger manual OAuth popups or FUSE mount timeouts.
-- **L4 Primary -> T4 16GB Zero-Downgrade Fallback**: Staged VRAM offloading keeps peak VRAM under 8 GB with 100% identical quality on both L4 and T4.
-- **Production Safeguards**: Single-instance `flock`, startup orphan session cleanup, `SIGTERM`/`SIGINT` shutdown hooks, `--timeout 3600` + heartbeat logs, 2-failure per-episode circuit breaker, 503 exponential backoff, and dynamic zero-hardcode support for any future episode.
+## What Makes Plan B v4 Different
+
+Most AI naked-eye 3D videos bake borders into the video generator prompt, causing warped bars, flickering fur, and blurry compression. Plan B v4 strictly separates **clean borderless 10s generation (Block A)** from **lossless 4-model GPU 3D compositing (Block B)**:
+
+1. **4 Official GitHub High-Star / CVPR Models**:
+   - **Super-Resolution**: [xinntao/Real-ESRGAN](https://github.com/xinntao/real-esrgan) (`RealESRGAN_x2plus` FP16) -> crisp `1080x1920`
+   - **First-Frame Anchor**: [ZhengPeng7/BiRefNet](https://github.com/zhengpeng7/birefnet) (`1024x1024` FP16) -> automatic mask with zero manual clicks
+   - **Temporal Video Matting**: [pq-yang/MatAnyone2](https://github.com/pq-yang/MatAnyone2) (CVPR 2026 Highlight, auto-fallback to [pq-yang/MatAnyone](https://github.com/pq-yang/MatAnyone)) -> zero fur/whisker flicker
+   - **Consistent Video Depth**: [DepthAnything/Video-Depth-Anything](https://github.com/DepthAnything/Video-Depth-Anything) (`Small` FP16) -> true progressive 3D pop-out
+2. **Auto-Calibrated Depth Plane**: Measures subject depth at start vs. close-up peak (`z_frame = 0.62 * z_start + 0.38 * z_end`) so every new clip pops out smoothly at the exact mid-close transition with zero manual threshold tuning.
+3. **Depth-Responsive Dynamic 3D Shadow**: Casts a realistic soft contact shadow onto the virtual frame whose offset and softness scale naturally with depth emergence.
+4. **L4 Primary -> T4 16GB Zero-Downgrade**: Staged VRAM offloading frees GPU memory between all 4 AI stages (peak VRAM <= 8 GB), running 100% identically on Colab L4 (24GB) and Colab T4 (16GB).
+5. **Automated Machine QC + 3 Cover Candidates**: Every render automatically outputs `ffprobe` verification, `ebur128` True Peak audio audit (<= `-1.0 dBTP`), a `2fps` 20-frame QC contact sheet, and the **3 sharpest 3:4 cover candidates** scored by Laplacian sharpness and pop-out area.
+6. **Zero-Hardcode Dynamic Episodes**: Auto-discovers any `{ep}-*` folder and parses the 3D technique (`A / B / C / D / E / F1 / F2`) from `planb_config.json` or the episode prompt `.md`.
 
 ## Repository Structure
 
 ```text
 naked-eye-3d-pipeline/
-├── SKILL.md                                   # Agent skill definition
-├── README.md                                  # Quick start & architecture
-└── scripts/
-    ├── gcp_uswest_watcher_nodrivemount.py     # Hardened 24/7 GCP watcher (L4->T4, zero drivemount)
-    └── plan_b_render_nodrivemount.py          # Staged-VRAM dynamic Plan B 3D renderer
+├── SKILL.md                                  # Agent skill specification (v4)
+├── README.md                                 # Project overview & quick start
+├── LICENSE                                   # MIT License
+├── requirements.txt                          # Core Python dependencies
+├── notebooks/
+│   └── PlanB_Colab_Runner.ipynb              # One-click official Colab Web batch runner
+├── scripts/
+│   └── plan_b_render_v4.py                   # Staged-VRAM Plan B v4 renderer + auto-QC
+└── experimental/
+    └── gcp_uswest_watcher_nodrivemount.py    # Optional headless watcher (archived)
 ```
 
-## Quick Start (GCP US-West -> Colab GPU)
+## Quick Start (Recommended: Official Colab Web Notebook)
 
-```bash
-mkdir -p ~/xiaohongshu-planb
-cp scripts/gcp_uswest_watcher_nodrivemount.py ~/xiaohongshu-planb/
-cp scripts/plan_b_render_nodrivemount.py ~/xiaohongshu-planb/
-python3 ~/xiaohongshu-planb/gcp_uswest_watcher_nodrivemount.py
-```
+1. Click the **Open in Colab** badge above (or open `notebooks/PlanB_Colab_Runner.ipynb` in Google Colab).
+2. Select **Runtime -> Change runtime type -> L4 GPU** (or **T4 GPU** if L4 is at capacity; 100% identical quality).
+3. Enter the episode IDs you want to batch render (e.g., `3D-07` or `3D-06 3D-07 3D-08 3D-09 3D-10`) and run all cells.
+4. When finished, verify the inline `2fps` QC contact sheet and `3-in-1` cover candidates, then click **Disconnect and delete runtime** so zero compute units are wasted.
 
-Set `COLAB_GPU_PRIORITY=L4,T4` (default) to prefer L4 and fall back automatically to T4 on 503 capacity errors.
+## Supported 3D Framing Techniques
+
+| Code | Technique | Visual Effect |
+| --- | --- | --- |
+| `A` | Top/Bottom `#000000` 21.8% Letterbox | Cinema widescreen dual pop-out (ears over top bar, paws over bottom bar) |
+| `B` | Split-Depth Dual White Vertical Lines | High-contrast depth slicing as the cat crosses the white lines |
+| `C` | Photographic Out-of-Focus Dark Frame | Realistic blurred architectural window / moon-gate frame |
+| `D` | Matte Off-White Polaroid Frame | Tactile paper frame with dynamic contact shadow |
+| `E` | Natural Optical Foreground Bokeh | Pure real-camera foreground foliage occlusion pass-through |
+| `F1` | Minimalist Text-Free Rounded Phone Bezel | "Live wallpaper" cat stepping out of a clean phone screen |
+| `F2` | Minimalist Text-Free 4-Corner Viewfinder | Candid street-camera frame break with subtle outer vignette |
