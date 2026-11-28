@@ -1,5 +1,21 @@
 #!/usr/bin/env python3
 """
+Plan B v4.3.0 Maximum-Quality Naked-Eye 3D Renderer
+
+v4.3.0 fixes for "pop-out flickers / jumps" and "pop-out edges look dark and blurry":
+  - Lossless matte: MatAnyone is asked for per-frame PNGs (save_image=True) instead of reading its lossy
+    imageio MP4 (quality=7, macroblock-padded to 1088px), which blurred and block-quantised fur edges.
+  - Foreground colour decontamination (Forte & Pitie blur-fusion) before compositing onto bars / frames:
+    edge pixels no longer drag the old background colour onto black bars (dark halo).
+    Pixels inside the open window are left untouched.
+  - Gentle matte refinement (refine_alpha): no (alpha-0.10)/0.62 stretch that cut whiskers and amplified
+    edge noise; only the interior core is made solid; small paw / tail components are kept when they were kept
+    in the previous frame (temporal hysteresis); feathered keep mask. Static matte pixels are EMA-stabilised.
+  - Pop-out hysteresis state machine (pop / retreat thresholds, min dwell, retreat hold, eased ramp) instead of
+    the 0.07-wide depth ramp, or a deterministic `pop_t` from planb_config.json. Hard QC on pop transitions.
+  - Super-resolution shimmer control: native 1080p sources skip Real-ESRGAN; otherwise Real-ESRGAN is blended
+    with bicubic (`sr_strength`, default 0.7). Near-lossless (CRF 6) intermediate.
+
 Plan B v4.1.2 Maximum-Quality Naked-Eye 3D Renderer (L4 Primary -> A100 Fallback after 2x L4 check; T4 Banned)
 Upgrades in v4.1.x (addressing P0-1 .. P1-5, Colab torchvision >= 0.24 compat, and T4 RAM OOM guard):
   - P0-1: Align MatAnyone/MatAnyone2 ImageIO macroblock-padded masks (e.g. 1088x1920 -> 1080x1920)
@@ -33,7 +49,16 @@ from fractions import Fraction
 import cv2
 import numpy as np
 
-PIPELINE_VERSION = "4.2.0"
+PIPELINE_VERSION = "4.3.0"
+
+# v4.3 render tunables (overridable per episode in planb_config.json where noted)
+DEFAULT_SR_STRENGTH = 0.70        # planb_config `sr_strength`: 0 = bicubic only, 1 = raw Real-ESRGAN
+POP_ON_MARGIN = 0.02              # pop out when subject depth >= z_frame + margin
+POP_OFF_MARGIN = 0.05             # retreat only when depth <= z_frame - margin ...
+POP_RETREAT_HOLD_SEC = 1.0        # ... for at least this long
+POP_MIN_DWELL_SEC = 0.5           # minimum time between two state changes
+POP_RAMP_SEC = 0.33               # planb_config `pop_ramp_sec`: eased transition length (~8 frames at 24 fps)
+MAX_POP_TRANSITIONS = 2           # hard QC: pop out once, optionally retreat once
 
 DEFAULT_BASE_DIR = "/content/drive/MyDrive/小红书视频工作流/裸眼3D大系列-第一批25条"
 DEFAULT_BGM_DIR = "/content/drive/MyDrive/小红书视频工作流/_BGM库"
@@ -477,6 +502,11 @@ def resolve_episode_spec(ep, fdir, cli_source_override=None):
         "source_video": source_video,
         "source_reason": source_reason,
         "source_candidates": source_candidates,
+        # v4.3 pop-out timing / super-resolution controls
+        "pop_t": float(cfg["pop_t"]) if cfg.get("pop_t") is not None else None,
+        "pop_end_t": float(cfg["pop_end_t"]) if cfg.get("pop_end_t") is not None else None,
+        "pop_ramp_sec": float(cfg.get("pop_ramp_sec", POP_RAMP_SEC)),
+        "sr_strength": float(cfg.get("sr_strength", DEFAULT_SR_STRENGTH)),
     }
 
 
@@ -502,31 +532,118 @@ def align_alpha_frame(alpha_gray, target_w=TARGET_W, target_h=TARGET_H):
     return aligned, True
 
 
-def clean_cat_alpha(alpha_u8):
+def refine_alpha(alpha_f, prev_keep=None):
     """
-    v4.2 Connected-Component Noise Removal + Solid Core Tightening:
-      1. Keeps primary subject and any connected component >= 8% of primary area (min 400px),
-         eliminating floating isolated fur/leaf speckles on black bars.
-      2. Tightens core opacity (alpha > 0.72 -> 1.0) to eliminate semi-transparent ghost paws/ears,
-         while keeping soft 2px fur anti-aliasing on the silhouette edge.
+    v4.3 gentle matte refinement. alpha_f: float32 [0,1]. Returns (alpha_refined, keep_mask_u8).
+      - Keeps the main body and any component >= 8% of it, PLUS any component touching last frame's keep mask,
+        so a paw / tail tip never blinks out when it gets small or detaches for a frame.
+      - Feathered keep mask (no binary cut through fur).
+      - Solid interior core only; the soft silhouette edge (fur / whiskers) is left untouched
+        (v4.2 stretched alpha by (a-0.10)/0.62, cutting whiskers and amplifying edge noise 1.6x).
     """
-    if alpha_u8.ndim == 3:
-        alpha_u8 = cv2.cvtColor(alpha_u8, cv2.COLOR_BGR2GRAY)
-    bin_mask = (alpha_u8 > 55).astype(np.uint8)
+    alpha_f = alpha_f.astype(np.float32)
+    bin_mask = (alpha_f > 0.20).astype(np.uint8)
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(bin_mask, connectivity=8)
+    keep = np.zeros_like(bin_mask)
     if num_labels > 1:
         areas = stats[1:, cv2.CC_STAT_AREA]
-        max_area = int(areas.max()) if areas.size > 0 else 0
-        keep_mask = np.zeros_like(bin_mask)
-        min_keep = max(400, int(max_area * 0.08))
-        for lbl in range(1, num_labels):
-            if stats[lbl, cv2.CC_STAT_AREA] >= min_keep:
-                keep_mask[labels == lbl] = 1
-        keep_mask = cv2.dilate(keep_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
-        alpha_f = (alpha_u8.astype(np.float32) / 255.0) * keep_mask.astype(np.float32)
-    else:
-        alpha_f = alpha_u8.astype(np.float32) / 255.0
-    return np.clip((alpha_f - 0.10) / 0.62, 0.0, 1.0)
+        min_keep = max(400, int(int(areas.max()) * 0.08))
+        keep_lbl = np.zeros(num_labels, dtype=bool)
+        keep_lbl[1:] = areas >= min_keep
+        if prev_keep is not None:
+            prev_d = cv2.dilate(prev_keep, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (31, 31)))
+            touched = np.unique(labels[prev_d > 0])
+            touched = touched[touched > 0]
+            keep_lbl[touched] |= stats[touched, cv2.CC_STAT_AREA] >= 40
+        keep = keep_lbl[labels].astype(np.uint8)
+    keep_soft = cv2.GaussianBlur(
+        cv2.dilate(keep, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))).astype(np.float32), (0, 0), 4.0)
+    a = alpha_f * np.clip(keep_soft, 0.0, 1.0)
+    core = cv2.erode((a > 0.85).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+    core_soft = cv2.GaussianBlur(core.astype(np.float32), (0, 0), 1.5)
+    a = np.maximum(a, core_soft * (a > 0.5))
+    a[a < 0.02] = 0.0
+    return np.clip(a, 0.0, 1.0).astype(np.float32), keep
+
+
+def clean_cat_alpha(alpha_u8):
+    """Backward-compatible wrapper (single frame, no temporal history)."""
+    if alpha_u8.ndim == 3:
+        alpha_u8 = cv2.cvtColor(alpha_u8, cv2.COLOR_BGR2GRAY)
+    return refine_alpha(alpha_u8.astype(np.float32) / 255.0)[0]
+
+
+def stabilize_alpha(alpha, prev_alpha, gray, prev_gray, static_luma=6.0, max_jump=0.20, weight_prev=0.45):
+    """Causal EMA on pixels where the picture did not move: removes residual matte shimmer without motion lag."""
+    if prev_alpha is None or prev_gray is None:
+        return alpha
+    static = (np.abs(gray.astype(np.float32) - prev_gray.astype(np.float32)) < static_luma) & \
+             (np.abs(alpha - prev_alpha) < max_jump)
+    out = alpha.copy()
+    out[static] = alpha[static] * (1.0 - weight_prev) + prev_alpha[static] * weight_prev
+    return out
+
+
+def _blur_fusion_step(image, F, B, alpha, r):
+    a3 = alpha[:, :, None]
+    blurred_alpha = cv2.blur(alpha, (r, r))[:, :, None]
+    blurred_F = cv2.blur(F * a3, (r, r)) / (blurred_alpha + 1e-5)
+    blurred_B = cv2.blur(B * (1.0 - a3), (r, r)) / ((1.0 - blurred_alpha) + 1e-5)
+    F = blurred_F + a3 * (image - a3 * blurred_F - (1.0 - a3) * blurred_B)
+    return np.clip(F, 0.0, 1.0), blurred_B
+
+
+def estimate_foreground(image_bgr_u8, alpha):
+    """Forte & Pitie (2021) approximate fast foreground colour estimation (two-pass blur fusion). Returns float 0..255."""
+    img = image_bgr_u8.astype(np.float32) / 255.0
+    a = alpha.astype(np.float32)
+    F, B = _blur_fusion_step(img, img, img, a, 90)
+    F, _ = _blur_fusion_step(img, F, B, a, 6)
+    return F * 255.0
+
+
+def list_matte_pngs(mat_out_dir, n_frames):
+    """Lossless per-frame matte written by MatAnyone with save_image=True: <mat_out>/<video>/pha/00000.png..."""
+    for d in sorted(glob.glob(os.path.join(mat_out_dir, "*", "pha"))):
+        items = []
+        for p in glob.glob(os.path.join(d, "*.png")):
+            try:
+                items.append((int(os.path.splitext(os.path.basename(p))[0]), p))
+            except ValueError:
+                continue
+        frames = [p for _, p in sorted(items)]
+        if len(frames) == n_frames:
+            return frames
+        if frames:
+            print(f"[WARN] PNG matte count {len(frames)} != {n_frames} frames in {d}; ignoring PNG sequence.", flush=True)
+    return None
+
+
+class MatteSource:
+    """Iterable alpha source (float32 [0,1], 1080x1920): lossless PNG sequence, or the MatAnyone MP4 as fallback."""
+
+    def __init__(self, n_frames, png_paths=None, mp4_path=None):
+        assert png_paths or mp4_path, "No matte source available"
+        self.n_frames = n_frames
+        self.png_paths = png_paths
+        self.mp4_path = mp4_path
+        self.kind = "png_sequence" if png_paths else "mp4_fallback"
+
+    def __iter__(self):
+        if self.png_paths:
+            for p in self.png_paths:
+                g = cv2.imread(p, cv2.IMREAD_GRAYSCALE)
+                yield align_alpha_frame(g, TARGET_W, TARGET_H)[0].astype(np.float32) / 255.0
+            return
+        cap = cv2.VideoCapture(self.mp4_path)
+        try:
+            for _ in range(self.n_frames):
+                ret, fr = cap.read()
+                if not ret:
+                    break
+                yield align_alpha_frame(fr, TARGET_W, TARGET_H)[0].astype(np.float32) / 255.0
+        finally:
+            cap.release()
 
 
 def validate_matte_and_depth(pha_path, expected_frames, depths_norm):
@@ -653,11 +770,15 @@ def get_frame_border_mask(tech, window_rgba=None):
     return None
 
 
-def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_rgba, border_mask=None, obj_pop_weight=None):
+def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_rgba, border_mask=None, obj_pop_weight=None,
+                       decontaminate=True):
     """
     Composite 3D pop-out with dynamic contact shadow.
     When obj_pop_weight (v4.2 object-level smooth depth gate) is provided, the whole subject emerges
     solidly without per-pixel chest slicing or semi-transparent ghost paws.
+    v4.3: pixels inside the open window are returned untouched; on the virtual frame / bars the decontaminated
+    foreground colour is composited (no dark halo from the old background), and the contact shadow is cast on the
+    frame only (not on the scene behind the cat).
     Returns (out_bgr, border_overlap_ratio, eff_a).
     """
     assert frame_bgr.shape == (TARGET_H, TARGET_W, 3), f"Unexpected frame shape: {frame_bgr.shape}"
@@ -715,12 +836,28 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
         255,
     ).astype(np.uint8)
 
+    # v4.3: soft weight of "this pixel belongs to the virtual frame"; everything else keeps the original pixel.
+    if tech == "C":
+        wb = window_rgba[:, :, 3].astype(np.float32) / 255.0
+    elif border_mask is not None:
+        wb = cv2.GaussianBlur(border_mask.astype(np.float32), (0, 0), 0.8)
+    else:
+        wb = np.ones((TARGET_H, TARGET_W), dtype=np.float32)
+
+    fg = frame_bgr.astype(np.float32)
+    hit = (eff_a > 0.002) & (wb > 0.002)
+    if decontaminate and np.any(hit):
+        # Only where the subject overlaps the frame (+ blur context): fast.
+        ys, xs = np.where(hit)
+        pad = 120
+        y0, y1 = max(0, ys.min() - pad), min(TARGET_H, ys.max() + pad + 1)
+        x0, x1 = max(0, xs.min() - pad), min(TARGET_W, xs.max() + pad + 1)
+        fg[y0:y1, x0:x1] = estimate_foreground(frame_bgr[y0:y1, x0:x1], alpha_f32[y0:y1, x0:x1])
+
     ea3 = eff_a[:, :, None]
-    out = np.clip(
-        frame_bgr.astype(np.float32) * ea3 + framed.astype(np.float32) * (1.0 - ea3) + 0.5,
-        0,
-        255,
-    ).astype(np.uint8)
+    over = fg * ea3 + framed.astype(np.float32) * (1.0 - ea3)
+    w3 = wb[:, :, None]
+    out = np.clip(frame_bgr.astype(np.float32) * (1.0 - w3) + over * w3 + 0.5, 0, 255).astype(np.uint8)
     return out, border_overlap_ratio, eff_a
 
 
@@ -808,6 +945,7 @@ def evaluate_qc_metrics(
     expected_frames=None,
     matte_frames=None,
     tech="A",
+    pop_transitions=None,
 ):
     """
     P0-2: Pure-function hard QC evaluator (easy to unit-test with synthetic ffprobe dicts).
@@ -846,6 +984,9 @@ def evaluate_qc_metrics(
         if matte_frames != expected_frames:
             failures.append(f"matte_frame_mismatch:{matte_frames}!={expected_frames}")
 
+    if pop_transitions is not None and pop_transitions > MAX_POP_TRANSITIONS:
+        failures.append(f"pop_flicker:{pop_transitions}_transitions>{MAX_POP_TRANSITIONS}")
+
     audio_sr = astream.get("sample_rate") if astream else None
     audio_ch = astream.get("channels") if astream else None
     if require_audio:
@@ -876,6 +1017,8 @@ def evaluate_qc_metrics(
         "expected_duration_sec": expected_duration_sec,
         "expected_fps": expected_fps,
         "max_true_peak_dbtp": max_true_peak_dbtp,
+        "pop_transitions": pop_transitions,
+        "max_pop_transitions": MAX_POP_TRANSITIONS,
     }
 
 
@@ -900,6 +1043,8 @@ def run_automated_qc(
     expected_frames=None,
     matte_frames=None,
     tech="A",
+    pop_transitions=None,
+    extra_metrics=None,
 ):
     """P0-2: Hard machine QC on staged output BEFORE promoting to final Drive path."""
     probe_raw = subprocess.check_output([
@@ -928,12 +1073,16 @@ def run_automated_qc(
         expected_frames=expected_frames,
         matte_frames=matte_frames,
         tech=tech,
+        pop_transitions=pop_transitions,
     )
+    if extra_metrics:
+        qc_report.update(extra_metrics)
 
     print(
         f"[PROOF][QC] {ep}: passed={qc_report['passed']} | {qc_report['width']}x{qc_report['height']} "
         f"@ {qc_report['fps']}fps | dur={qc_report['duration_sec']}s | audio={qc_report['has_audio']} "
-        f"| TruePeak={qc_report['true_peak_dbtp']} dBTP | failures={qc_report['failures']}",
+        f"| TruePeak={qc_report['true_peak_dbtp']} dBTP | pop_transitions={qc_report['pop_transitions']} "
+        f"| failures={qc_report['failures']}",
         flush=True,
     )
     print(f"[PROOF][FFPROBE] {probe_raw.strip()}", flush=True)
@@ -977,27 +1126,57 @@ def pick_bgm_track(bgm_dir, ep, ep_seed):
     return tracks[ep_seed % len(tracks)] if tracks else None
 
 
-def stage1_realesrgan_upscale(in_mp4, out_1080_mp4):
-    import spandrel
+def cover_crop_resize(img, w=TARGET_W, h=TARGET_H):
+    ih, iw = img.shape[:2]
+    scale = max(w / iw, h / ih)
+    nw, nh = int(round(iw * scale)), int(round(ih * scale))
+    if (nw, nh) != (iw, ih):
+        img = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
+    y0, x0 = (nh - h) // 2, (nw - w) // 2
+    return img[y0:y0 + h, x0:x0 + w]
+
+
+def needs_super_resolution(src_w, src_h):
+    """Native ~1080p (or larger) sources skip Real-ESRGAN: per-frame SR there only adds fur shimmer."""
+    return not (src_w >= TARGET_W * 0.92 and src_h >= TARGET_H * 0.92)
+
+
+def blend_sr_with_bicubic(sr, bic, strength):
+    s = float(np.clip(strength, 0.0, 1.0))
+    return sr * s + bic * (1.0 - s)
+
+
+def stage1_realesrgan_upscale(in_mp4, out_1080_mp4, sr_strength=DEFAULT_SR_STRENGTH):
+    """Returns (fps, frames, first_bgr, sr_info)."""
     import torch
     import torch.nn.functional as F
-
-    if not os.path.exists(ESRGAN_PATH):
-        urllib.request.urlretrieve(PINNED_DEPS["esrgan_url"], ESRGAN_PATH)
-    sr_model = spandrel.ModelLoader(device=DEVICE).load_from_file(ESRGAN_PATH)
-    sr_model.eval()
-    sr_model.model.half()
-    print("[PROOF][STAGE1] RealESRGAN_x2plus FP16 loaded.", flush=True)
 
     cap = cv2.VideoCapture(in_mp4)
     fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    src_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    src_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    use_sr = needs_super_resolution(src_w, src_h)
+
+    sr_model = None
+    if use_sr:
+        import spandrel
+        if not os.path.exists(ESRGAN_PATH):
+            urllib.request.urlretrieve(PINNED_DEPS["esrgan_url"], ESRGAN_PATH)
+        sr_model = spandrel.ModelLoader(device=DEVICE).load_from_file(ESRGAN_PATH)
+        sr_model.eval()
+        sr_model.model.half()
+        print(f"[PROOF][STAGE1] {src_w}x{src_h} -> RealESRGAN_x2plus FP16 blended with bicubic (strength={sr_strength:.2f}).", flush=True)
+    else:
+        print(f"[PROOF][STAGE1] Native {src_w}x{src_h} source -> Real-ESRGAN skipped (no per-frame fur shimmer).", flush=True)
+
+    # Near-lossless intermediate so matting / depth / compositing see no extra compression loss.
     ff = subprocess.Popen([
         "ffmpeg", "-y", "-v", "warning",
         "-f", "rawvideo", "-vcodec", "rawvideo",
         "-s", f"{TARGET_W}x{TARGET_H}", "-pix_fmt", "bgr24", "-r", f"{fps:.6f}",
         "-i", "-",
-        "-c:v", "libx264", "-crf", "12", "-preset", "fast", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-crf", "6", "-preset", "fast", "-pix_fmt", "yuv420p",
         out_1080_mp4,
     ], stdin=subprocess.PIPE)
     first_bgr, idx = None, 0
@@ -1006,19 +1185,24 @@ def stage1_realesrgan_upscale(in_mp4, out_1080_mp4):
             ret, frame = cap.read()
             if not ret:
                 break
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            t = torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).half().to(DEVICE) / 255.0
-            out = sr_model(t).float().clamp(0, 1)
-            _, _, oh, ow = out.shape
-            scale = max(TARGET_W / ow, TARGET_H / oh)
-            nw, nh = int(round(ow * scale)), int(round(oh * scale))
-            out = F.interpolate(out, size=(nh, nw), mode="bicubic", align_corners=False).clamp(0, 1)
-            y0, x0 = (nh - TARGET_H) // 2, (nw - TARGET_W) // 2
-            out = out[:, :, y0:y0 + TARGET_H, x0:x0 + TARGET_W]
-            bgr = cv2.cvtColor((out.squeeze(0).permute(1, 2, 0).cpu().numpy() * 255.0 + 0.5).astype(np.uint8), cv2.COLOR_RGB2BGR)
+            if use_sr:
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                t = torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).half().to(DEVICE) / 255.0
+                sr = sr_model(t).float().clamp(0, 1)
+                _, _, oh, ow = sr.shape
+                scale = max(TARGET_W / ow, TARGET_H / oh)
+                nw, nh = int(round(ow * scale)), int(round(oh * scale))
+                sr = F.interpolate(sr, size=(nh, nw), mode="bicubic", align_corners=False)
+                bic = F.interpolate(t.float(), size=(nh, nw), mode="bicubic", align_corners=False)
+                out = blend_sr_with_bicubic(sr, bic, sr_strength).clamp(0, 1)
+                y0, x0 = (nh - TARGET_H) // 2, (nw - TARGET_W) // 2
+                out = out[:, :, y0:y0 + TARGET_H, x0:x0 + TARGET_W]
+                bgr = cv2.cvtColor((out.squeeze(0).permute(1, 2, 0).cpu().numpy() * 255.0 + 0.5).astype(np.uint8), cv2.COLOR_RGB2BGR)
+            else:
+                bgr = cover_crop_resize(frame)
             if first_bgr is None:
                 first_bgr = bgr.copy()
-            ff.stdin.write(bgr.tobytes())
+            ff.stdin.write(np.ascontiguousarray(bgr).tobytes())
             idx += 1
             if idx % 48 == 0:
                 print(f"  [HEARTBEAT][SR] {idx}/{total} frames...", flush=True)
@@ -1026,9 +1210,15 @@ def stage1_realesrgan_upscale(in_mp4, out_1080_mp4):
     ff.stdin.close()
     ff.wait()
     assert ff.returncode == 0, "ffmpeg failed during Stage 1 upscale"
-    del sr_model
+    if sr_model is not None:
+        del sr_model
     free_vram()
-    return fps, idx, first_bgr
+    sr_info = {
+        "mode": "realesrgan_x2_bicubic_blend" if use_sr else "skipped_native_1080p",
+        "strength": round(float(sr_strength), 3) if use_sr else 0.0,
+        "source_resolution": f"{src_w}x{src_h}",
+    }
+    return fps, idx, first_bgr, sr_info
 
 
 def stage2_birefnet_first_mask(first_bgr, mask_png_path):
@@ -1071,8 +1261,8 @@ def stage3_temporal_matting(up_1080_mp4, mask_png, mat_out, engine="matanyone2")
 
             model = MatAnyone2.from_pretrained(PINNED_DEPS["matanyone2_hf"])
             proc = InferenceCore2(model, device="cuda:0")
-            print("[PROOF][STAGE3] MatAnyone 2 (CVPR 2026 Highlight) loaded.", flush=True)
-            _, pha_path = proc.process_video(input_path=up_1080_mp4, mask_path=mask_png, output_path=mat_out)
+            print("[PROOF][STAGE3] MatAnyone 2 (CVPR 2026 Highlight) loaded; lossless PNG matte output.", flush=True)
+            _, pha_path = proc.process_video(input_path=up_1080_mp4, mask_path=mask_png, output_path=mat_out, save_image=True)
             del proc, model
             free_vram()
             return pha_path, "MatAnyone2", PINNED_DEPS["matanyone2_ref"], None
@@ -1084,8 +1274,8 @@ def stage3_temporal_matting(up_1080_mp4, mask_png, mat_out, engine="matanyone2")
     from matanyone import InferenceCore
 
     proc = InferenceCore(PINNED_DEPS["matanyone1_hf"])
-    print("[PROOF][STAGE3] MatAnyone (CVPR 2025) loaded.", flush=True)
-    _, pha_path = proc.process_video(input_path=up_1080_mp4, mask_path=mask_png, output_path=mat_out)
+    print("[PROOF][STAGE3] MatAnyone (CVPR 2025) loaded; lossless PNG matte output.", flush=True)
+    _, pha_path = proc.process_video(input_path=up_1080_mp4, mask_path=mask_png, output_path=mat_out, save_image=True)
     del proc
     free_vram()
     return pha_path, "MatAnyone1", PINNED_DEPS["matanyone1_ref"], fallback_reason
@@ -1109,94 +1299,130 @@ def stage4_video_depth_anything(in_1080_mp4, depth_out_dir):
     return np.clip((depths.astype(np.float32) - d_min) / max(1e-5, d_max - d_min), 0.0, 1.0)
 
 
-def calibrate_auto_depth(pha_path, depths_norm, fallback_z):
-    """Auto-calibrate virtual frame depth z_frame from subject median depth at start vs. close-up peak."""
-    cap = cv2.VideoCapture(pha_path)
-    n = len(depths_norm)
-    early_vals, late_vals = [], []
-    idx = 0
-    while True:
-        ret, fr = cap.read()
-        if not ret:
+def measure_subject_depth(matte_iter, depths_norm, n_frames):
+    """Per-frame whole-subject median depth (alpha > 0.55). Holds the last value when the subject is tiny."""
+    z = np.zeros(n_frames, dtype=np.float32)
+    last_val, count = 0.25, 0
+    for i, a in enumerate(matte_iter):
+        if i >= n_frames:
             break
-        if idx % 4 == 0:
-            ratio = idx / max(1, n - 1)
-            if ratio <= 0.15 or (0.72 <= ratio <= 0.94):
-                d = depths_norm[min(idx, n - 1)]
-                dh, dw = d.shape
-                aligned_gray, _ = align_alpha_frame(fr, TARGET_W, TARGET_H)
-                a_small = cv2.resize(aligned_gray, (dw, dh), interpolation=cv2.INTER_AREA)
-                fg = d[a_small > 140]
-                if fg.size > 100:
-                    med = float(np.median(fg))
-                    if ratio <= 0.15:
-                        early_vals.append(med)
-                    else:
-                        late_vals.append(med)
-        idx += 1
-    cap.release()
-    if early_vals and late_vals:
-        z_start = float(np.median(early_vals))
-        z_end = float(np.median(late_vals))
-        if z_end > z_start + 0.06:
-            z_auto = float(np.clip(0.62 * z_start + 0.38 * z_end, 0.35, 0.72))
-            print(f"[PROOF][AUTO-DEPTH] z_start={z_start:.3f}, z_end={z_end:.3f} -> z_frame={z_auto:.3f}", flush=True)
-            return z_auto
-    print(f"[PROOF][AUTO-DEPTH] Subtle depth range; using default z_frame={fallback_z:.3f}", flush=True)
-    return fallback_z
-
-
-def compute_object_pop_schedule(pha_path, depths_norm, n_frames, manual_z, default_z, auto_depth):
-    """
-    v4.2 Object-Level Smooth Depth Pop-Out Schedule:
-    Computes whole-cat median foreground depth z_cat[i] per frame -> 7-frame centered temporal smoothing ->
-    auto-calibrates z_frame -> computes scalar obj_pop[i] in [0, 1] with monotonic close-up hysteresis.
-    """
-    cap = cv2.VideoCapture(pha_path)
-    z_cat = np.zeros(n_frames, dtype=np.float32)
-    last_val = 0.25
-    for i in range(n_frames):
-        ret, fr = cap.read()
-        if not ret:
-            break
-        aligned_gray, _ = align_alpha_frame(fr, TARGET_W, TARGET_H)
         d = depths_norm[min(i, len(depths_norm) - 1)]
         dh, dw = d.shape
-        a_small = cv2.resize(aligned_gray, (dw, dh), interpolation=cv2.INTER_AREA)
-        fg = d[a_small > 140]
+        a_small = cv2.resize(a, (dw, dh), interpolation=cv2.INTER_AREA)
+        fg = d[a_small > 0.55]
         if fg.size > 100:
             last_val = float(np.median(fg))
-        z_cat[i] = last_val
-    cap.release()
+        z[i] = last_val
+        count += 1
+    assert count == n_frames, f"ABORT: Matte frame count mismatch (matte={count}, source={n_frames})."
+    return z
 
-    kernel = np.ones(7, dtype=np.float32) / 7.0
-    z_pad = np.pad(z_cat, (3, 3), mode="edge")
-    z_smooth = np.convolve(z_pad, kernel, mode="valid")
 
+def smooth_depth_curve(z, median_win=9, mean_win=7):
+    """Robust temporal smoothing: centred median (kills spikes from licks / head turns), then moving average."""
+    z = np.asarray(z, dtype=np.float32)
+    if len(z) == 0:
+        return z
+    hm, ha = median_win // 2, mean_win // 2
+    zm = np.median(np.lib.stride_tricks.sliding_window_view(np.pad(z, (hm, hm), mode="edge"), median_win), axis=1)
+    return np.convolve(np.pad(zm, (ha, ha), mode="edge"), np.ones(mean_win, dtype=np.float32) / mean_win,
+                       mode="valid").astype(np.float32)
+
+
+def calibrate_z_frame(z_smooth, manual_z, default_z, auto_depth):
+    """Returns (z_frame, mode). Auto: z_frame = 0.58 * z_start + 0.42 * z_end when the subject clearly approaches."""
+    n = len(z_smooth)
     if manual_z is not None:
-        z_frame = float(manual_z)
-    elif auto_depth:
-        early_end = max(3, int(n_frames * 0.16))
-        late_start = int(n_frames * 0.70)
-        late_end = max(late_start + 3, int(n_frames * 0.94))
-        z_start = float(np.median(z_smooth[:early_end]))
-        z_end = float(np.median(z_smooth[late_start:late_end]))
-        if z_end > z_start + 0.06:
-            z_frame = float(np.clip(0.58 * z_start + 0.42 * z_end, 0.35, 0.72))
-        else:
-            z_frame = float(default_z)
-        print(f"[PROOF][OBJ-DEPTH] z_start={z_start:.3f}, z_end={z_end:.3f} -> z_frame={z_frame:.3f}", flush=True)
-    else:
-        z_frame = float(default_z)
+        return float(manual_z), "manual"
+    if not auto_depth or n < 8:
+        return float(default_z), "default"
+    early_end = max(3, int(n * 0.16))
+    late_start = int(n * 0.70)
+    late_end = max(late_start + 3, int(n * 0.94))
+    z_start = float(np.median(z_smooth[:early_end]))
+    z_end = float(np.median(z_smooth[late_start:late_end]))
+    print(f"[PROOF][OBJ-DEPTH] z_start={z_start:.3f}, z_end={z_end:.3f}", flush=True)
+    if z_end > z_start + 0.06:
+        return float(np.clip(0.58 * z_start + 0.42 * z_end, 0.35, 0.72)), "auto"
+    return float(default_z), "default_flat_motion"
 
-    obj_pop = np.clip((z_smooth - (z_frame - 0.035)) / 0.07, 0.0, 1.0)
-    locked_out = False
-    for i in range(n_frames):
-        if obj_pop[i] >= 0.85:
-            locked_out = True
-        if locked_out and i >= int(n_frames * 0.35):
-            obj_pop[i] = max(obj_pop[i], 1.0)
-    return obj_pop, z_frame
+
+def schmitt_pop_target(z_smooth, fps, z_frame, on_margin=POP_ON_MARGIN, off_margin=POP_OFF_MARGIN,
+                       min_dwell_sec=POP_MIN_DWELL_SEC, retreat_hold_sec=POP_RETREAT_HOLD_SEC):
+    """Hysteresis: pop at depth >= z_frame+on; retreat only after depth <= z_frame-off for retreat_hold_sec."""
+    n = len(z_smooth)
+    dwell = int(round(min_dwell_sec * fps))
+    hold = int(round(retreat_hold_sec * fps))
+    target = np.zeros(n, dtype=np.int8)
+    state, last_change, below = 0, -10 ** 9, 0
+    for i in range(n):
+        z = z_smooth[i]
+        if state == 0:
+            if z >= z_frame + on_margin and i - last_change >= dwell:
+                state, last_change = 1, i
+        else:
+            below = below + 1 if z <= z_frame - off_margin else 0
+            if below >= hold and i - last_change >= dwell:
+                state, last_change, below = 0, i, 0
+        target[i] = state
+    return target
+
+
+def timed_pop_target(n_frames, fps, pop_t, pop_end_t=None):
+    t = np.arange(n_frames) / float(fps)
+    target = (t >= float(pop_t)).astype(np.int8)
+    if pop_end_t is not None:
+        target[t >= float(pop_end_t)] = 0
+    return target
+
+
+def target_to_eased_pop(target, fps, ramp_sec=POP_RAMP_SEC):
+    """0/1 pop-state sequence -> eased opacity ramp (smoothstep), never an instant jump."""
+    step = 1.0 / max(1.0, ramp_sec * fps)
+    p, lin = 0.0, np.zeros(len(target), dtype=np.float32)
+    for i, t in enumerate(target):
+        if t > p:
+            p = min(1.0, p + step)
+        elif t < p:
+            p = max(0.0, p - step)
+        lin[i] = p
+    return (lin * lin * (3.0 - 2.0 * lin)).astype(np.float32)
+
+
+def count_transitions(target):
+    t = np.asarray(target).astype(np.int8)
+    return int(np.sum(t[1:] != t[:-1])) if len(t) > 1 else 0
+
+
+def build_pop_schedule(z_cat, fps, manual_z, default_z, auto_depth, pop_t=None, pop_end_t=None, ramp_sec=POP_RAMP_SEC):
+    """Pure (unit-tested). Returns (obj_pop float32[N], z_frame, info dict)."""
+    n = len(z_cat)
+    z_smooth = smooth_depth_curve(z_cat)
+    z_frame, z_mode = calibrate_z_frame(z_smooth, manual_z, default_z, auto_depth)
+    if pop_t is not None:
+        target, mode = timed_pop_target(n, fps, pop_t, pop_end_t), "timed_pop_t"
+    else:
+        target, mode = schmitt_pop_target(z_smooth, fps, z_frame), "depth_hysteresis"
+    pop = target_to_eased_pop(target, fps, ramp_sec)
+    first = int(np.argmax(target > 0)) if np.any(target > 0) else None
+    info = {
+        "pop_mode": mode,
+        "z_frame": round(float(z_frame), 4),
+        "z_frame_mode": z_mode,
+        "pop_transitions": count_transitions(target),
+        "pop_start_sec": round(first / fps, 3) if first is not None else None,
+        "ramp_sec": ramp_sec,
+    }
+    print(f"[PROOF][POP] mode={mode} z_frame={z_frame:.3f} transitions={info['pop_transitions']} "
+          f"start={info['pop_start_sec']}s", flush=True)
+    return pop, z_frame, info
+
+
+def compute_object_pop_schedule(matte, depths_norm, n_frames, manual_z, default_z, auto_depth, fps=24.0,
+                                pop_t=None, pop_end_t=None, ramp_sec=POP_RAMP_SEC):
+    """v4.3 whole-subject pop-out schedule from a MatteSource. Returns (obj_pop, z_frame, pop_info)."""
+    z_cat = measure_subject_depth(iter(matte), depths_norm, n_frames)
+    return build_pop_schedule(z_cat, fps, manual_z, default_z, auto_depth, pop_t, pop_end_t, ramp_sec)
 
 
 def process_episode(spec, bgm_dir, window_rgba, matting_engine, auto_depth):
@@ -1237,10 +1463,11 @@ def process_episode(spec, bgm_dir, window_rgba, matting_engine, auto_depth):
     )
 
     up_1080_mp4 = os.path.join(ep_work, "up1080.mp4")
-    fps, n_frames, first_bgr = stage1_realesrgan_upscale(in_mp4, up_1080_mp4)
+    fps, n_frames, first_bgr, sr_info = stage1_realesrgan_upscale(in_mp4, up_1080_mp4, spec.get("sr_strength", DEFAULT_SR_STRENGTH))
     dur_sec = n_frames / fps
 
-    alpha_cap = None
+    matte = None
+    pop_info = {"pop_mode": "none(TechE)", "pop_transitions": 0}
     depths_norm = None
     used_matting = "None(TechE)"
     used_matting_ref = None
@@ -1257,10 +1484,14 @@ def process_episode(spec, bgm_dir, window_rgba, matting_engine, auto_depth):
         )
         depths_norm = stage4_video_depth_anything(up_1080_mp4, os.path.join(ep_work, "vda_out"))
         matte_alignment_info = validate_matte_and_depth(pha_path, n_frames, depths_norm)
-        obj_pop, z_thresh = compute_object_pop_schedule(
-            pha_path, depths_norm, n_frames, spec["manual_z"], spec["default_z"], auto_depth
+        png_paths = list_matte_pngs(os.path.join(ep_work, "mat_out"), n_frames)
+        matte = MatteSource(n_frames, png_paths=png_paths, mp4_path=pha_path)
+        matte_alignment_info["alpha_source"] = matte.kind
+        print(f"[PROOF][MATTE] alpha source = {matte.kind}", flush=True)
+        obj_pop, z_thresh, pop_info = compute_object_pop_schedule(
+            matte, depths_norm, n_frames, spec["manual_z"], spec["default_z"], auto_depth, fps=fps,
+            pop_t=spec.get("pop_t"), pop_end_t=spec.get("pop_end_t"), ramp_sec=spec.get("pop_ramp_sec", POP_RAMP_SEC),
         )
-        alpha_cap = cv2.VideoCapture(pha_path)
 
     bgm_path = pick_bgm_track(bgm_dir, ep, ep_seed)
     ff_cmd = [
@@ -1295,6 +1526,9 @@ def process_episode(spec, bgm_dir, window_rgba, matting_engine, auto_depth):
     y0 = 120 if tech == "A" else 160
 
     cap_up = cv2.VideoCapture(up_1080_mp4)
+    alpha_iter = iter(matte) if matte is not None else None
+    prev_keep, prev_alpha, prev_gray = None, None, None
+    edge_jitter = []
     proc = subprocess.Popen(ff_cmd, stdin=subprocess.PIPE)
 
     for i in range(n_frames):
@@ -1302,10 +1536,16 @@ def process_episode(spec, bgm_dir, window_rgba, matting_engine, auto_depth):
         if not ret:
             break
         if tech != "E":
-            ret_a, a_fr = alpha_cap.read()
-            assert ret_a and a_fr is not None, f"Matte stream ended early at frame {i}/{n_frames}"
-            aligned_gray, _ = align_alpha_frame(a_fr, TARGET_W, TARGET_H)
-            alpha_f32 = clean_cat_alpha(aligned_gray)
+            raw_a = next(alpha_iter, None)
+            assert raw_a is not None, f"Matte stream ended early at frame {i}/{n_frames}"
+            alpha_f32, prev_keep = refine_alpha(raw_a, prev_keep)
+            gray = cv2.GaussianBlur(cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY), (5, 5), 0)
+            alpha_f32 = stabilize_alpha(alpha_f32, prev_alpha, gray, prev_gray)
+            if prev_alpha is not None and obj_pop[i] > 0.5:
+                band = (alpha_f32 > 0.05) & (alpha_f32 < 0.95)
+                if band.any():
+                    edge_jitter.append(float(np.mean(np.abs(alpha_f32[band] - prev_alpha[band]))))
+            prev_alpha, prev_gray = alpha_f32, gray
             comp, border_overlap, _ = composite_depth_3d(
                 fr, alpha_f32, depths_norm[i], tech, z_thresh, window_rgba,
                 border_mask=border_mask, obj_pop_weight=obj_pop[i]
@@ -1313,7 +1553,7 @@ def process_episode(spec, bgm_dir, window_rgba, matting_engine, auto_depth):
         else:
             alpha_f32 = None
             comp, border_overlap = fr, 0.0
-        proc.stdin.write(comp.tobytes())
+        proc.stdin.write(np.ascontiguousarray(comp).tobytes())
 
         t_sec = i / fps
         for wi, (ta, tb) in enumerate(cover_windows):
@@ -1325,8 +1565,6 @@ def process_episode(spec, bgm_dir, window_rgba, matting_engine, auto_depth):
                     best_per_win[wi] = (sc, t_sec, crop_34.copy(), metrics)
 
     cap_up.release()
-    if alpha_cap:
-        alpha_cap.release()
     proc.stdin.close()
     proc.wait()
     assert proc.returncode == 0, f"ffmpeg failed on {ep}"
@@ -1364,6 +1602,11 @@ def process_episode(spec, bgm_dir, window_rgba, matting_engine, auto_depth):
         expected_frames=n_frames,
         matte_frames=matte_alignment_info["matte_frame_count"] if matte_alignment_info else None,
         tech=tech,
+        pop_transitions=pop_info.get("pop_transitions") if tech != "E" else None,
+        extra_metrics={
+            "edge_alpha_jitter_mean": round(float(np.mean(edge_jitter)), 5) if edge_jitter else 0.0,
+            "edge_alpha_jitter_p95": round(float(np.percentile(edge_jitter, 95)), 5) if edge_jitter else 0.0,
+        },
     )
 
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1396,7 +1639,7 @@ def process_episode(spec, bgm_dir, window_rgba, matting_engine, auto_depth):
         "config": {
             "config_source": spec["config_source"],
             "tech": tech,
-            "depth_mode": "object_level_smooth_hysteresis",
+            "depth_mode": pop_info.get("pop_mode"),
             "z_thresh": round(z_thresh, 4),
             "auto_depth_enabled": bool(auto_depth and spec["manual_z"] is None),
             "expected_duration_sec": spec["expected_duration_sec"],
@@ -1404,6 +1647,8 @@ def process_episode(spec, bgm_dir, window_rgba, matting_engine, auto_depth):
             "cover_t": spec["cover_t"],
             "cover_windows": cover_windows,
         },
+        "super_resolution": sr_info,
+        "pop": pop_info,
         "models": {
             "esrgan_url": PINNED_DEPS["esrgan_url"],
             "esrgan_sha256": sha256_file(ESRGAN_PATH) if os.path.exists(ESRGAN_PATH) else None,
@@ -1450,7 +1695,8 @@ def process_episode(spec, bgm_dir, window_rgba, matting_engine, auto_depth):
     ])
 
     print(
-        f"[PROOF][DONE] {ep} | GPU={GPU_NAME} | Matting={used_matting} | z_thresh={z_thresh:.3f} "
+        f"[PROOF][DONE] {ep} | v{PIPELINE_VERSION} | GPU={GPU_NAME} | Matting={used_matting} ({matte.kind if matte else '-'}) "
+        f"| pop={pop_info.get('pop_mode')} x{pop_info.get('pop_transitions')} | z_thresh={z_thresh:.3f} "
         f"| elapsed={time.time()-t0:.1f}s | manifest={os.path.basename(final_manifest_json)}",
         flush=True,
     )
@@ -1470,7 +1716,8 @@ def preflight_episodes(base_dir, episodes, cli_source_override=None):
         print(
             f"  - {ep}: folder='{os.path.basename(fdir)}' | source='{os.path.basename(spec['source_video'])}' "
             f"({spec['source_reason']}, candidates={spec['source_candidates']}) | tech={spec['tech']} "
-            f"| expected_dur={spec['expected_duration_sec']}s | cover_t={spec['cover_t']}s",
+            f"| expected_dur={spec['expected_duration_sec']}s | cover_t={spec['cover_t']}s "
+            f"| pop_t={spec['pop_t'] if spec['pop_t'] is not None else 'auto'} | sr_strength={spec['sr_strength']}",
             flush=True,
         )
         specs.append(spec)
