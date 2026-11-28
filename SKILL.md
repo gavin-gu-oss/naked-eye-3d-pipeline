@@ -1,6 +1,6 @@
 ---
 name: naked-eye-3d-pipeline
-description: End-to-end production pipeline for Xiaohongshu Naked-Eye 3D pet short videos (Plan B v4.1 maximum-quality architecture). Use when planning or revising Naked-Eye 3D episodes, generating borderless 9:16 first-frame images, writing 10-second or 20-second clean Block A video prompts, running on-demand batch rendering in Google Colab Web Notebook (L4 primary, T4 16GB fallback, pinned Real-ESRGAN/BiRefNet/MatAnyone 2/Video-Depth-Anything, 1088-to-1080 matte alignment, atomic hard QC + render-manifest.json, border-overlap cover scoring), mixing M16 instrumental BGM, running automated + 11-item visual QC, or designing high-CTR 3:4 Xiaohongshu covers.
+description: End-to-end production pipeline for Xiaohongshu Naked-Eye 3D pet short videos (Plan B v4.1.2 maximum-quality architecture). Use when planning or revising Naked-Eye 3D episodes, generating borderless 9:16 first-frame images, writing 10-second or 20-second clean Block A video prompts, running on-demand batch rendering in Google Colab Web Notebook (L4 primary, A100 fallback only after verifying L4 is unavailable twice, T4 banned due to RAM OOM, pinned Real-ESRGAN/BiRefNet/MatAnyone 2/Video-Depth-Anything, 1088-to-1080 matte alignment, atomic hard QC + render-manifest.json, border-overlap cover scoring), mixing M16 instrumental BGM, running automated + 11-item visual QC, or designing high-CTR 3:4 Xiaohongshu covers.
 ---
 # naked-eye-3d-pipeline
 
@@ -47,7 +47,7 @@ Write Block A in English as a single unbroken live-action continuous shot with e
 
 Run on-demand batches in the official Google Colab Web Notebook (`notebooks/PlanB_Colab_Runner.ipynb`) calling `scripts/plan_b_render_v4.py`. Never silently downgrade to CPU, Lanczos upscaling, `u2net`, `mp4v` intermediate compression, or 30fps frame duplication.
 
-- **GPU Priority and Staged VRAM Offloading**: Prefer Colab **L4 (24GB)**; if L4 has no capacity (503), switch to **T4 (16GB)**. `scripts/plan_b_render_v4.py` loads each AI stage sequentially and calls `gc.collect()` + `torch.cuda.empty_cache()` between stages so peak VRAM stays under 8 GB with 100% identical model weights and zero quality downgrade.
+- **GPU Priority Policy (Updated 2026-11-29)**: Prefer Colab **L4 (24GB VRAM, 53GB RAM)**. **Colab T4 is strictly banned** (12.7GB host RAM OOMs during temporal matting / depth). Fallback to **A100** is allowed **ONLY after verifying L4 is unavailable twice**. `scripts/plan_b_render_v4.py` enforces a hard guard rejecting T4 / <22 GB VRAM / <20 GB host RAM and still frees VRAM between stages (`gc.collect()` + `torch.cuda.empty_cache()`).
 - **4-Model Pinned Official GitHub Stack**:
   1. `xinntao/Real-ESRGAN` (`RealESRGAN_x2plus` `v0.2.1` FP16) for `1080x1920` super-resolution.
   2. `ZhengPeng7/BiRefNet` (`1024x1024` FP16) for automatic first-frame cat mask anchoring.

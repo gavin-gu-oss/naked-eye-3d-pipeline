@@ -16,7 +16,7 @@ Most AI naked-eye 3D videos bake borders into the video generator prompt, causin
    - **Consistent Video Depth**: [DepthAnything/Video-Depth-Anything](https://github.com/DepthAnything/Video-Depth-Anything) (`v1.3.1` Small FP16) -> true progressive 3D pop-out
 2. **Auto-Calibrated Depth Plane**: Measures subject depth at start vs. close-up peak (`z_frame = 0.62 * z_start + 0.38 * z_end`) so every new clip pops out smoothly at the exact mid-close transition with zero manual threshold tuning.
 3. **Depth-Responsive Dynamic 3D Shadow**: Casts a realistic soft contact shadow onto the virtual frame whose offset and softness scale naturally with depth emergence.
-4. **L4 Primary -> T4 16GB Zero-Downgrade**: Staged VRAM offloading frees GPU memory between all 4 AI stages (peak VRAM <= 8 GB), running 100% identically on Colab L4 (24GB) and Colab T4 (16GB).
+4. **GPU Policy (L4 Primary -> A100 Fallback; T4 Banned)**: Prefer **Colab L4 (24GB VRAM, 53GB RAM)**. **T4 is banned** (12.7GB host RAM OOMs during temporal matting/depth). Switch to **A100** ONLY after verifying L4 is unavailable twice. Staged VRAM offloading frees GPU memory between all 4 AI stages.
 5. **Hard Machine QC + Atomic Staging Delivery + Run Manifest**: Enforces hard assertions on `1080x1920`, `yuv420p`, native fps, expected duration (10s & 20s), stereo 48 kHz audio, `ebur128` True Peak (`<= -1.0 dBTP`), and matte frame count. Outputs are written to a staging directory and promoted atomically only after QC passes, accompanied by `{ep}-render-manifest.json`.
 6. **Approved Source Discovery & Border-Overlap Cover Scoring**: Resolves `planb_config.json` `source_video` or the highest approved revision (`-R5`, `-R2`, etc.) with a pre-load preflight check, and scores 3:4 cover candidates by true border-overlap pop-out area, foreground sharpness, and ear-intactness across dynamic `cover_t` / full-duration windows.
 
@@ -24,14 +24,14 @@ Most AI naked-eye 3D videos bake borders into the video generator prompt, causin
 
 ```text
 naked-eye-3d-pipeline/
-├── SKILL.md                                  # Agent skill specification (v4.1)
+├── SKILL.md                                  # Agent skill specification (v4.1.2)
 ├── README.md                                 # Project overview & quick start
 ├── LICENSE                                   # MIT License
 ├── requirements.txt                          # Pinned Python dependencies
 ├── notebooks/
 │   └── PlanB_Colab_Runner.ipynb              # One-click official Colab Web batch runner
 ├── scripts/
-│   └── plan_b_render_v4.py                   # Staged-VRAM Plan B v4.1 renderer + hard QC
+│   └── plan_b_render_v4.py                   # Staged-VRAM Plan B v4.1.2 renderer + hard QC
 └── tests/
     └── test_plan_b_v41.py                    # Offline regression tests for P0-1 .. P1-5
 ```
@@ -39,7 +39,7 @@ naked-eye-3d-pipeline/
 ## Quick Start (Recommended: Official Colab Web Notebook)
 
 1. Open `notebooks/PlanB_Colab_Runner.ipynb` in Google Colab.
-2. Select **Runtime -> Change runtime type -> L4 GPU** (or **T4 GPU** if L4 is at capacity; 100% identical quality).
+2. Select **Runtime -> Change runtime type -> L4 GPU** (**T4 is banned** due to host RAM OOM; switch to **A100** only after verifying L4 is unavailable twice).
 3. Enter the episode IDs you want to batch render (e.g., `3D-07 3D-03 3D-02` for the 3-episode regression) and run all cells.
 4. When finished, verify the inline QC contact sheet, `3-in-1` cover candidates, and `render-manifest.json`, then click **Disconnect and delete runtime** so zero compute units are wasted.
 
