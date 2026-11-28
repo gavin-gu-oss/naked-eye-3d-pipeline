@@ -1,17 +1,17 @@
 ---
 name: naked-eye-3d-pipeline
-description: End-to-end production pipeline for Xiaohongshu Naked-Eye 3D pet short videos (Plan B v4.1.2 maximum-quality architecture). Use when planning or revising Naked-Eye 3D episodes, generating borderless 9:16 first-frame images, writing 10-second or 20-second clean Block A video prompts, running on-demand batch rendering in Google Colab Web Notebook (L4 primary, A100 fallback only after verifying L4 is unavailable twice, T4 banned due to RAM OOM, pinned Real-ESRGAN/BiRefNet/MatAnyone 2/Video-Depth-Anything, 1088-to-1080 matte alignment, atomic hard QC + render-manifest.json, border-overlap cover scoring), mixing M16 instrumental BGM, running automated + 11-item visual QC, or designing high-CTR 3:4 Xiaohongshu covers.
+description: End-to-end production pipeline for Xiaohongshu Naked-Eye 3D pet short videos (Plan B v4.3.0 maximum-quality architecture). Use when planning or revising Naked-Eye 3D episodes, generating borderless 9:16 first-frame images, writing 10-second or 20-second clean Block A video prompts, running on-demand batch rendering in Google Colab Web Notebook (L4 primary, A100 fallback only after verifying L4 is unavailable twice, T4 banned due to RAM OOM, pinned Real-ESRGAN/BiRefNet/MatAnyone 2/Video-Depth-Anything, 1088-to-1080 matte alignment, atomic hard QC + render-manifest.json, border-overlap cover scoring), mixing M16 instrumental BGM, running automated + 11-item visual QC, or designing high-CTR 3:4 Xiaohongshu covers.
 ---
 # naked-eye-3d-pipeline
 
-Production standard for Xiaohongshu Naked-Eye 3D pet short videos using the Plan B v4.1 maximum-quality architecture: clean borderless AI video generation paired with on-demand Colab GPU super-resolution, temporal video matting, auto-calibrated depth pop-out compositing, hard atomic QC, reproducible manifests, and high-CTR 3:4 cover design.
+Production standard for Xiaohongshu Naked-Eye 3D pet short videos using the Plan B v4.3 maximum-quality architecture: clean borderless AI video generation paired with on-demand Colab GPU super-resolution, temporal video matting, auto-calibrated depth pop-out compositing, hard atomic QC, reproducible manifests, and high-CTR 3:4 cover design.
 
 ## When to Use
 
 Trigger this skill whenever the user asks to:
 
 - Plan, rewrite, or batch-produce Naked-Eye 3D pet video episodes (first-frame images, prompts, and Xiaohongshu copy).
-- Run or extend the Plan B v4.1 GPU post-production pipeline (`notebooks/PlanB_Colab_Runner.ipynb` and `scripts/plan_b_render_v4.py`).
+- Run or extend the Plan B v4.3 GPU post-production pipeline (`notebooks/PlanB_Colab_Runner.ipynb` and `scripts/plan_b_render_v4.py`).
 - Perform automated and 11-item visual QC on raw or composited Naked-Eye 3D video clips.
 - Design high-CTR 3:4 finished Xiaohongshu covers emphasizing cuteness, strong visual hooks, and unmistakable 3D pop-out depth.
 
@@ -43,19 +43,19 @@ Write Block A in English as a single unbroken live-action continuous shot with e
 - `7.6-10.0s`: Self-initiated solo kitten close-up ending action (licking nose tip, high-five paw tap, sniffing lens, gentle yawn, kneading, shaking off dew, or slow affectionate blink) without retreating. Never prompt human hands touching the cat.
 - **Audio Lock**: Authentic quiet real-world ambient sound and soft cat footsteps/sniffs/purrs only. Strictly prohibit background music and vocals in Block A.
 
-## Step 3: Block B Plan B v4.1 GPU Post-Production (Zero-Downgrade)
+## Step 3: Block B Plan B v4.3 GPU Post-Production (Zero-Downgrade)
 
 Run on-demand batches in the official Google Colab Web Notebook (`notebooks/PlanB_Colab_Runner.ipynb`) calling `scripts/plan_b_render_v4.py`. Never silently downgrade to CPU, Lanczos upscaling, `u2net`, `mp4v` intermediate compression, or 30fps frame duplication.
 
 - **GPU Priority Policy (Updated 2026-11-29)**: Prefer Colab **L4 (24GB VRAM, 53GB RAM)**. **Colab T4 is strictly banned** (12.7GB host RAM OOMs during temporal matting / depth). Fallback to **A100** is allowed **ONLY after verifying L4 is unavailable twice**. `scripts/plan_b_render_v4.py` enforces a hard guard rejecting T4 / <22 GB VRAM / <20 GB host RAM and still frees VRAM between stages (`gc.collect()` + `torch.cuda.empty_cache()`).
 - **4-Model Pinned Official GitHub Stack**:
-  1. `xinntao/Real-ESRGAN` (`RealESRGAN_x2plus` `v0.2.1` FP16) for `1080x1920` super-resolution.
+  1. `xinntao/Real-ESRGAN` (`RealESRGAN_x2plus` `v0.2.1` FP16) for `1080x1920` super-resolution. Skipped for native 1080p sources; otherwise blended with bicubic (`sr_strength`, default `0.7`) to stop per-frame fur shimmer.
   2. `ZhengPeng7/BiRefNet` (`1024x1024` FP16) for automatic first-frame cat mask anchoring.
-  3. `pq-yang/MatAnyone2` (`0079197`, CVPR 2026 Highlight, automatic fallback to `pq-yang/MatAnyone` `e5ddc53`) for temporal-memory video matting. Automatically aligns ImageIO's `1088x1920` macroblock-padded output back to `1080x1920` and validates matte + depth frame counts before compositing.
-  4. `DepthAnything/Video-Depth-Anything` (`v1.3.1` Small FP16) for temporally consistent depth maps with **auto-calibrated virtual frame depth** (`z_frame = 0.62 * z_start + 0.38 * z_end`), plus depth-responsive dynamic 3D contact shadows.
+  3. `pq-yang/MatAnyone2` (`0079197`, CVPR 2026 Highlight, automatic fallback to `pq-yang/MatAnyone` `e5ddc53`) for temporal-memory video matting. The matte is read as a **lossless PNG sequence** (`save_image=True`) instead of MatAnyone's lossy `quality=7` `_pha.mp4` (kept only as a fallback). Before compositing, foreground colours are decontaminated (blur-fusion estimator), soft fur/whiskers are preserved, small paw/tail components are kept with temporal hysteresis, and static matte pixels are stabilised.
+  4. `DepthAnything/Video-Depth-Anything` (`v1.3.1` Small) for a whole-subject depth curve with **auto-calibrated virtual frame depth** (`z_frame = 0.58 * z_start + 0.42 * z_end`) driving a **pop-out hysteresis state machine** (pop at `z_frame + 0.02`, retreat only after 1 s below `z_frame - 0.05`, 0.5 s minimum dwell, eased 0.33 s ramp). For a deterministic pop moment set `pop_t` (seconds, optionally `pop_end_t`) in `planb_config.json`. Depth-responsive contact shadows are cast on the virtual frame only.
 - **3D Techniques Supported Dynamically**: Technique A (top/bottom `#000000` 21.8% letterbox), B (dual white vertical lines), C (photographic dark out-of-focus architectural/cardboard frame), D (matte off-white Polaroid frame), E (natural optical foreground bokeh), F1 (text-free matte black rounded phone bezel), and F2 (text-free 4-corner white viewfinder brackets).
 - **Approved Source Discovery & Preflight**: Auto-discovers `{ep}-*`, prioritizes `planb_config.json` `source_video` (then highest revision `{ep}-初版成片-R*.mp4`, then `{ep}-初版成片.mp4`), and prints all selected raw clips and specs before loading any GPU model.
-- **Hard Atomic QC, Dynamic Cover Scoring & Manifest**: Pipe raw BGR24 frames to `ffmpeg` (`libx264 -crf 17 -preset slow`, native 24fps) into a staging directory while mixing 1 M16 track from `_BGM库/` at `-15 dB` (`0.5s` fade-out, `-1.2 dB` limiter). Enforce hard assertions on resolution (`1080x1920`), `yuv420p`, fps, expected duration (10s & 20s), stereo 48 kHz audio, `ebur128` True Peak (`<= -1.0 dBTP`), and matte frame count. Only promote staged outputs atomically after QC passes, write `{ep}-render-manifest.json`, export a 20-frame QC grid covering full duration, and score 3:4 cover candidates by **true border-overlap pop-out ratio**, foreground sharpness, and ear-intactness across dynamic `cover_t` / full-duration windows.
+- **Hard Atomic QC, Dynamic Cover Scoring & Manifest**: Pipe raw BGR24 frames to `ffmpeg` (`libx264 -crf 17 -preset slow`, native 24fps) into a staging directory while mixing 1 M16 track from `_BGM库/` at `-15 dB` (`0.5s` fade-out, `-1.2 dB` limiter). Enforce hard assertions on resolution (`1080x1920`), `yuv420p`, fps, expected duration (10s & 20s), stereo 48 kHz audio, `ebur128` True Peak (`<= -1.0 dBTP`), matte frame count, and pop-state transitions (`<= 2`, i.e. no pop-out flicker); edge-matte jitter is recorded in the manifest. Only promote staged outputs atomically after QC passes, write `{ep}-render-manifest.json`, export a 20-frame QC grid covering full duration, and score 3:4 cover candidates by **true border-overlap pop-out ratio**, foreground sharpness, and ear-intactness across dynamic `cover_t` / full-duration windows.
 
 ## Step 4: 11-Item Visual QC and High-CTR 3:4 Cover
 
@@ -77,4 +77,4 @@ Inspect `{ep}-render-manifest.json`, the automated QC contact sheet, and 3 cover
 
 - **Avoid Third-Party CLI WebSockets**: Do not rely on `google-colab-cli exec` for long GPU runs (its unofficial WebSocket connection frequently drops with `Connection was lost`). Run on-demand batches in the official Google Colab Web Notebook instead.
 - **Release Runtime Immediately**: Always disconnect and delete the Colab runtime as soon as the batch finishes uploading to Drive so zero compute units are wasted.
-- **3-Episode Regression First**: Before scaling to a full 25-episode batch, run `3D-07` (10s Tech A), `3D-03` R5 (10s Tech B), and `3D-02` R2 (20s Tech C) end-to-end and verify on a real phone.
+- **2-Episode Regression First**: Before scaling to a full 25-episode batch, run `3D-07` (10s Tech A) and `3D-03` R5 (10s Tech B) end-to-end and verify on a real phone (pop-out moment and fur edges over the bars/lines).
