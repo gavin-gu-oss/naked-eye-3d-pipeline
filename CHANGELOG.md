@@ -5,6 +5,31 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.7.0] - 2026-11-29
+
+### 1. 6 大核心模块解耦（`pipeline/`）+ 双质量档位配置（`profiles/`）
+- 将核心逻辑拆分为职责清晰的 6 个模块：`pipeline/config.py`（配置与档位）、`pipeline/overlays.py`（三层合成与破框区域）、`pipeline/matting.py`（BiRefNet 独立交叉复核 + SAM2 懒加载异常重定位）、`pipeline/qc.py`（RAFT/DIS 光流时序质检 + 12 维 S/A/B/C/D 评分卡 + 全帧复核表）、`pipeline/repair.py`（连续异常区间合并 + 自动修复规划 + 回滚守卫 + 审计日志）、`pipeline/delivery.py`（`-16 LUFS` 音频与 3:4 封面/原子投递）；`scripts/plan_b_render_v4.py` 保持 100% 向后兼容的统一 CLI 与导出门面。
+- 新增 `profiles/standard.json`（10 秒普通版，最多 3 轮自动修复）与 `profiles/premium.json`（20 秒精品版，最多 5 轮自动修复，启用懒加载 SAM2），所有 12 维权重、等级阈值与一票否决红线均外置可调。
+
+### 2. 生产模型与复核模型分离（Stage 3.5 BiRefNet 全帧独立交叉复核）
+- 在 Stage 3（MatAnyone2 连续时序抠图）之后新增独立子进程阶段 **Stage 3.5（`--birefnet-verify` / `--no-birefnet-verify`）**，使用 BiRefNet 1024×1024 FP16 批量推理（`batch=8`，0 新增依赖）对全部帧逐帧比对 `core_iou`、`recall`、上半区耳/头 `upper_recall`、`fp_ratio` 与 `border_iou`，专治 MatAnyone2 连续多帧稳定漏抠耳朵/爪子或稳定误抠背景却不触发时序跳变的盲区；仅对差异帧落盘参考蒙版 `ref_pha/`。
+
+### 3. 稠密光流运动补偿时序质检（`OpticalFlowEngine`）
+- CUDA GPU 环境优先使用 PyTorch/torchvision 原生内置 **`raft_small` FP16**（0 新增 pip 依赖），离线 CPU / `--patch-frames` 自动切换为 OpenCV `DISOpticalFlow`；将上一帧 Alpha 沿光流 warp 对齐到当前帧再计算 `flow_warp_mae`，精准区分“猫咪高速运动”与“真实抠图闪烁”。
+
+### 4. 十二维可解释评分卡（S / A / B / C / D）+ 一票否决红线（Veto-First）
+- `score_frame_12d` 基于全部真实测量值计算 12 维评分（主体完整性 15%、帧间一致性 15%、背景误抠 10%、主体漏抠 10%、边缘精度 10%、毛发细节 10%、破框准确性 10%、空间遮挡 5%、原片保真度 5%、清晰度 4%、光影自然度 3%、合成自然度 3%），并强制执行 **Veto-First 一票否决**（严重漏抠/误抠/闪断/鬼影直接判 `D / FAIL`，绝不被高均分掩盖）；等级徽章直接印在 100% 编号复核接触表上。
+
+### 5. `--auto-repair` 多轮自动修复闭环 + 劣化自动回滚 + SAM2 懒加载异常重定位
+- 新增 `--auto-repair`、`--max-repair-rounds`、`--enable-sam2`：自动将相邻异常帧合并为连续区间（`merge_anomaly_spans`），按轮次递增修复强度（Round 1 插值/收边/填洞/参考蒙版融合 → Round 2 BiRefNet 重抠 → Round 3+ SAM2 懒加载重定位，不可用时显式告警并干净回退 BiRefNet）。
+- 严格执行**修复前后 + 相邻帧不劣化验收**（`evaluate_repair_acceptance`），不达标自动回滚原 Alpha；每轮每次决策永久写入 `{ep}-repair-history.jsonl`；有采纳修复时自动重编码终版 MP4 并刷新复核表与封面。
+
+### 6. 按需跳过深度估计 + 局部破框区域（`pop_region`）
+- 当配置 `pop_t`、`pop_frame_start` 或 `pop_trigger="border_touch"` 时，`should_skip_depth_stage` 自动跳过 Stage 4 Video-Depth-Anything（省约 30% GPU 耗时）。
+- `planb_config.json` 新增 `pop_frame_start` / `pop_frame_end`（按帧区间破框）及 `pop_region`（`all` | `top_only` | `bottom_only`，支持顶部单独破框/底部保留边框）。
+
+---
+
 ## [4.6.0] - 2026-11-29
 
 ### 1. 手法收敛与 25 集重排（仅保留 A 与 F）

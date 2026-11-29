@@ -14,6 +14,29 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-11-29 17:30] v4.7.0 工程质量架构升级：6 模块拆分 + BiRefNet 独立交叉复核 + RAFT 光流 + 12 维 S/A/B/C/D 评分 + 自动修复闭环
+- **更新时间**：2026-11-29 17:30（UTC+8）
+- **更新人**：Gemini（按顾朋审定方案设计与实施）
+- **版本 / Commit**：`v4.7.0`（基于 `9a7ffc8` 提交并推送至 `main`）
+- **更新内容**：
+  1. **6 大核心模块解耦与双质量档位配置**：新建 `pipeline/`（`config.py`、`overlays.py`、`matting.py`、`qc.py`、`repair.py`、`delivery.py`）与 `profiles/standard.json`（10s/3 轮修复）、`profiles/premium.json`（20s/5 轮修复+懒加载 SAM2），保留 `scripts/plan_b_render_v4.py` 作为 100% 向后兼容 CLI 与导出门面。
+  2. **Stage 3.5 BiRefNet 全帧独立交叉复核**：严格分离生产模型（MatAnyone2）与复核模型（BiRefNet 1024 FP16 批量推理，0 新增依赖），逐帧比对核心 IoU、召回率、耳/头上区召回率与背景误抠率，差异帧自动落盘参考蒙版。
+  3. **光流运动补偿时序质检**：GPU 优先启用 `torchvision.models.optical_flow.raft_small` FP16（0 新增依赖），CPU 自动切换 OpenCV `DISOpticalFlow`，通过光流 warp MAE 区分猫咪快速运动与真实抠图闪烁。
+  4. **12 维 S/A/B/C/D 评分卡 + Veto-First 一票否决**：逐帧输出 12 维得分与等级（`S/A/B/C/D`），严重缺陷一票否决强制判 `D/FAIL`，等级印在 100% 编号复核接触表上。
+  5. **`--auto-repair` 多轮自动修复闭环 + 回滚守卫 + 懒加载 SAM2**：合并连续异常区间、按轮递增策略、修复前后及相邻帧不劣化自动回滚、永久写入 `{ep}-repair-history.jsonl`，并在重度持续漏抠时支持懒加载 SAM2 重定位（不可用时显式告警并干净回退 BiRefNet）。
+  6. **按需跳过深度估计 + 局部破框区域**：`pop_t` / `pop_frame_start` / `border_touch` 自动跳过 Stage 4 深度估计；新增 `pop_region`（`all` | `top_only` | `bottom_only`）。
+  7. **Notebook 与全套离线回归测试**：更新 `notebooks/PlanB_Colab_Runner.ipynb` 接入 v4.7.0 全部参数与 12 维评分展示；新增 `tests/test_plan_b_v47.py` 并挂载到 `tests/test_plan_b_v44.py` 供 CI 自动执行。
+- **更新原因**：
+  1. 吸收第三方 v4.6 工程化方案中的高价值设计（生产/复核分离、光流运动补偿、12 维分级+一票否决、连续区间自动修复闭环与回滚、模块化配置、按需深度与局部破框），在不引入脆弱依赖、不牺牲稳定性的前提下大幅提升工程质量与自动化成片率；
+  2. 解决单模型自查无法发现稳定漏抠耳朵/误抠背景的盲区，以及单文件过长不利维护的问题。
+- **变更文件**：
+  - 新增：`profiles/standard.json`、`profiles/premium.json`、`pipeline/__init__.py`、`pipeline/config.py`、`pipeline/overlays.py`、`pipeline/matting.py`、`pipeline/qc.py`、`pipeline/repair.py`、`pipeline/delivery.py`、`tests/test_plan_b_v47.py`
+  - 更新：`scripts/plan_b_render_v4.py`、`notebooks/PlanB_Colab_Runner.ipynb`、`tests/test_plan_b_v41.py`、`tests/test_plan_b_v44.py`、`CHANGELOG.md`、`README.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：核心管线升级至 `v4.7.0`（100% 向后兼容 `v4.1`–`v4.6` CLI 与测试接口，不影响云盘已成片）；回滚点 `9a7ffc8`（v4.6.0 基线）。
+- **验收状态**：本机 `py_compile` 全量模块/脚本/测试及 Notebook 编译通过；推送后由 GitHub Actions `cpu-regression` 自动执行全套 5 份离线回归测试（`v41/v44/v45/v46/v47`），随后在 Colab L4 对 `3D-07` 实跑验收。
+
+---
+
 ### [2026-11-29 16:40] v4.6.0 完整代码落地：手法收敛 A/F + 全帧 100% 复核 + 按帧序号修复 + `-16 LUFS` 响度规范化
 - **更新时间**：2026-11-29 16:40（UTC+8）
 - **更新人**：Gemini（按顾朋拍板设计与完整实施）
