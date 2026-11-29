@@ -14,6 +14,18 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-11-29 21:35] v4.8.0 新增 Kaggle T4 临时渲染通道文档并递增小版本
+- **更新时间**：2026-11-29 21:35（UTC+8）
+- **更新人**：Muse 2 号（按顾朋指令记录并推送）
+- **版本 / Commit**：`v4.8.0`（基于 `26ede37` 提交并推送至 `main`）
+- **更新内容**：
+  1. 新增 `docs/kaggle-temp-render-channel.md`，把 Kaggle Tesla T4 确立为 Colab L4 无空位时的临时并行渲染通道，写清启用原因（Colab 10 轮抢不到 L4、Colab 无「只接受指定 GPU」开关、3D-04 在 Kaggle T4 上 17.6 分钟跑通）与 10 项注意点（2 并发上限、中文文件名被剥、数据集挂载路径、VRAM 闸门只动 Kaggle 侧副本、BGM 待补、排队拥堵、额度与 1 号共享、不顺则凌晨回 Colab、归档质检不变）。
+  2. 递增版本号至 `4.8.0`，同步更新 `pipeline/__init__.py`、`scripts/plan_b_render_v4.py`、`notebooks/PlanB_Colab_Runner.ipynb`、`tests/test_plan_b_v41.py`、`tests/test_plan_b_v47.py`、`CHANGELOG.md`、`README.md` 与本留痕台账。
+- **更新原因**：Colab L4 当晚 10 轮（20:29–21:28）一次都没分到，五集批量无法开始；用户 20:48 特批 Kaggle 用 T4（T4 禁令只管 Colab）、21:27 令停 Colab 重试改走 Kaggle，并令把 Kaggle 作为临时方案写进项目流程、升一个小版本、线上线下都推。3D-04 已在 Kaggle T4 上跑通，证明该通道可行，需以版本化文档沉淀下来。
+- **变更文件**：新增 `docs/kaggle-temp-render-channel.md`；更新 `pipeline/__init__.py`、`scripts/plan_b_render_v4.py`、`notebooks/PlanB_Colab_Runner.ipynb`、`tests/test_plan_b_v41.py`、`tests/test_plan_b_v47.py`、`CHANGELOG.md`、`README.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：仅版本号标识与文档新增；管线渲染逻辑未改动（`scripts/plan_b_render_v4.py` 的 VRAM 闸门与「T4 禁止」口径保持不变，仅指 Colab）；不影响云盘已成片、Notebook 执行逻辑与 CI；回滚点 `26ede37`（v4.7.6 文档同步）。
+- **验收状态**：本机全量 `py_compile` 通过；版本断言已同步至 4.8.0；推送后由 GitHub Actions `cpu-regression` 自动复验。Kaggle 通道本身已由 3D-04 实跑验证（T4、17.6 分钟、PASSED、无 OOM）。
+
 ### [2026-11-29 20:10] 文档同步：更新 SKILL.md、README.md 与云盘《视频制作全流程.md》至 Plan B v4.7.6
 - **更新时间**：2026-11-29 20:10（UTC+8）
 - **更新人**：Gemini（按顾朋指令同步视频流程文档）

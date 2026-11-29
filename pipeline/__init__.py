@@ -1,5 +1,5 @@
 """
-Naked-Eye 3D Plan B v4.7.6 modular pipeline package.
+Naked-Eye 3D Plan B v4.8.0 modular pipeline package.
 
 Six high-cohesion modules:
   - config:   constants, unified model_lock.json loader, profiles (standard/premium), 25-episode A/F presets,
@@ -13,4 +13,4 @@ Six high-cohesion modules:
   - delivery: -16 LUFS audio filter graph, 3:4 cover scoring, final hard QC, quality-summary.json & atomic promotion
 """
 
-PIPELINE_VERSION = "4.7.6"
+PIPELINE_VERSION = "4.8.0"
