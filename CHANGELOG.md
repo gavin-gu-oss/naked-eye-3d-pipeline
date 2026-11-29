@@ -5,6 +5,15 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.8.0] - 2026-11-29
+
+### Added
+- **Kaggle T4 临时渲染通道（Temporary Render Channel）**：新增 `docs/kaggle-temp-render-channel.md`，把 Kaggle Tesla T4 确立为 Colab L4 无空位时的临时并行渲染通道。Colab 仍是主通道；Kaggle 仅在 Colab L4 持续无空位时启用。
+  - **为什么**：2026-11-29 晚 Colab 重试循环 10 轮一次 L4 都没分到（4 次无后端、6 次分到 T4 按铁律终止），五集批量（3D-03~07）从未开始渲染；Colab 没有「只接受指定 GPU」的开关，选了 L4 没空位时会静默降级给 T4。用户 20:48 拍板 Kaggle 用 T4 是当次授权的特殊情况（T4 禁令只管 Colab），21:27 再令停 Colab 重试、改走 Kaggle。
+  - **实测依据**：3D-04 在 Kaggle T4 上 17.6 分钟完整跑通（Stage 1–5 全过，无 OOM，QC 通过，1080×1920/24fps/10.0s），证明 T4（14.6 GB 显存）跑 Plan B 可行。
+  - **注意点（见文档全文）**：Kaggle 并发上限 2 个 GPU 任务；Kaggle 会剥掉数据集文件名的中文字符（暂存后须重命名回 `3D-XX-初版成片[-R*].mp4`）；数据集挂在 `/kaggle/input/datasets/<用户>/<slug>/`（须递归 glob）；VRAM 闸门绕过只动 Kaggle 侧副本、仓库本体不动；测试版不带 BGM、正式交付须补；Kaggle GPU 排队可能拥堵；Kaggle GPU 额度（每周 30 小时）与 1 号竞赛共享；不顺则凌晨恢复抢 Colab。
+  - **版本说明**：管线渲染逻辑未改动（仅版本号递增至 4.8.0 以标记工作流新增）；仓库本体「T4 禁止」口径保持不变（仅指 Colab），Kaggle T4 是用户特批的临时例外。
+
 ## [4.7.6] - 2026-11-29
 
 ### Fixed
