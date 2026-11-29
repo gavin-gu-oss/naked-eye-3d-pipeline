@@ -29,8 +29,7 @@ class TestPlanBv41AuditFixes(unittest.TestCase):
 
         frame = np.full((1920, 1080, 3), 120, dtype=np.uint8)
         depth = np.full((192, 108), 0.9, dtype=np.float32)
-        win = r.make_photographic_window_frame()
-        out, overlap, _ = r.composite_depth_3d(frame, padded_alpha.astype(np.float32) / 255.0, depth, "A", 0.50, win)
+        out, overlap, _ = r.composite_depth_3d(frame, padded_alpha.astype(np.float32) / 255.0, depth, "A", 0.50)
         self.assertEqual(out.shape, (1920, 1080, 3))
         self.assertGreater(overlap, 0.0)
 
@@ -64,7 +63,7 @@ class TestPlanBv41AuditFixes(unittest.TestCase):
         }
         rep_good = r.evaluate_qc_metrics(
             good_probe, true_peak_dbtp=-1.2, expected_duration_sec=20.0,
-            expected_fps=24.0, expected_frames=480, matte_frames=480, tech="C",
+            expected_fps=24.0, expected_frames=480, matte_frames=480, tech="F1",
         )
         self.assertTrue(rep_good["passed"], rep_good["failures"])
 
@@ -89,11 +88,11 @@ class TestPlanBv41AuditFixes(unittest.TestCase):
                     f.write(b"dummy")
             spec = r.resolve_episode_spec("3D-03", ep_dir)
             self.assertEqual(os.path.basename(spec["source_video"]), "3D-03-初版成片-R5.mp4")
-            self.assertEqual(spec["tech"], "B")
+            self.assertEqual(spec["tech"], "A")
 
             # Explicit planb_config.json overrides auto selection
             with open(os.path.join(ep_dir, "planb_config.json"), "w", encoding="utf-8") as f:
-                json.dump({"source_video": "3D-03-初版成片-R2.mp4", "tech": "B", "expected_duration_sec": 10.0, "cover_t": 8.4}, f)
+                json.dump({"source_video": "3D-03-初版成片-R2.mp4", "tech": "F1", "expected_duration_sec": 10.0, "cover_t": 8.4}, f)
             spec2 = r.resolve_episode_spec("3D-03", ep_dir)
             self.assertEqual(os.path.basename(spec2["source_video"]), "3D-03-初版成片-R2.mp4")
             self.assertEqual(spec2["cover_t"], 8.4)
@@ -101,17 +100,16 @@ class TestPlanBv41AuditFixes(unittest.TestCase):
     def test_p1_4_border_overlap_is_zero_inside_frame_and_dynamic_20s_windows(self):
         frame = np.full((1920, 1080, 3), 140, dtype=np.uint8)
         depth = np.full((192, 108), 0.95, dtype=np.float32)
-        win = r.make_photographic_window_frame()
         # Cat completely inside Tech A open window (Y=500..1400, strictly inside 419..1501)
         alpha_inside = np.zeros((1920, 1080), dtype=np.float32)
         alpha_inside[500:1400, 200:880] = 1.0
-        _, ov_inside, _ = r.composite_depth_3d(frame, alpha_inside, depth, "A", 0.50, win)
+        _, ov_inside, _ = r.composite_depth_3d(frame, alpha_inside, depth, "A", 0.50)
         self.assertEqual(ov_inside, 0.0)
 
         # Cat breaking over top black bar (Y=250..1400)
         alpha_pop = np.zeros((1920, 1080), dtype=np.float32)
         alpha_pop[250:1400, 200:880] = 1.0
-        _, ov_pop, _ = r.composite_depth_3d(frame, alpha_pop, depth, "A", 0.50, win)
+        _, ov_pop, _ = r.composite_depth_3d(frame, alpha_pop, depth, "A", 0.50)
         self.assertGreater(ov_pop, 0.05)
 
         # 20s cover_t=16.5 must sample in the second half (14.0..19.0), NOT 7..9.5s
@@ -120,7 +118,7 @@ class TestPlanBv41AuditFixes(unittest.TestCase):
         self.assertGreaterEqual(wins_20[-1][1], 18.5)
 
     def test_p1_5_pinned_refs_and_notebook_json_valid(self):
-        self.assertEqual(r.PIPELINE_VERSION, "4.5.0")
+        self.assertEqual(r.PIPELINE_VERSION, "4.6.0")
         self.assertNotEqual(r.PINNED_DEPS["matanyone2_ref"], "main")
         self.assertNotEqual(r.PINNED_DEPS["matanyone1_ref"], "main")
         self.assertEqual(r.PINNED_DEPS["vda_ref"], "v1.3.1")

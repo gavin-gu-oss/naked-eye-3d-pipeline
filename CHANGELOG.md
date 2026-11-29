@@ -1,6 +1,29 @@
 # Changelog
 
 All notable changes to `naked-eye-3d-pipeline` (Plan B GPU post-production pipeline) are documented here.
+For per-push audit records (time, author, reason, files, scope & rollback), see [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md).
+
+---
+
+## [4.6.0] - 2026-11-29
+
+### 1. 手法收敛与 25 集重排（仅保留 A 与 F）
+- **仅保留 `A`（上下纯黑边）与 `F`（`F1` 手机圆角框 + `F2` 四角取景框）**，彻底移除 `B` / `C` / `D` / `E` 手法、相关辅助函数（`make_photographic_window_frame`、`make_polaroid_overlay`、`D_WINDOW` 等）以及全管线 `tech != "E"` 死分支。
+- **25 集重排表落地**：`B → A`、`C → F1`、`D → F1`、`E → A`（合计 **A 13 集、F1 11 集、F2 1 集**；`z` 统一对齐目标手法默认值 `A/F1 = 0.50`、`F2 = 0.52`）。
+
+### 2. 全帧 100% 复核 + 按问题帧序号直接修复（替代原 2fps 抽样与每 2 秒分组）
+- **全量 0..N-1 帧程序化硬扫（`{ep}-frame-qc.json`）**：Stage 5 逐帧计算相邻帧遮罩 IoU 跳变（`alpha_flicker`）、前景面积突变（`fg_area_jump`）、边框半透明鬼影（`border_ghosting`，专治黑框版 A 边缘发虚/渗色）、边框孤立碎块（`floating_blob`）与破框回缩（`pop_drop`），自动生成按严重度排序的 `suspect_frames` 清单。
+- **100% 全帧编号视觉复核包（`{ep}-全帧复核/`）**：输出 6 张 `8×5`（40 帧/张，240 帧全覆盖）高清编号接触表（每帧醒目标注 `#000`–`#239`，异常帧红框标 `!`、已修帧绿框标 `*FIX`），并对标红帧额外导出原分辨率 `[Raw | Alpha | Composited]` 三联诊断图（`suspects/suspect_XXXX.jpg`）。
+- **按问题帧序号定点修复（`frame_fixes.json` + `--patch-frames`）**：支持按单帧或区间（如 `[142, 143]`、`"150-152"`）执行 7 种定点修复动作：`interpolate_alpha`、`tighten_edge`、`fill_holes`、`override_pop`、`re_segment_birefnet`、`replace_alpha`、`replace_frame`。好帧一像素不动；纯 CPU 修复（不含 `re_segment_birefnet` 时）跳过 GPU 检查与依赖安装，数秒完成重合成与硬 QC。
+- **持久化修图缓存（`--export-review-cache`）**：将 Stage 1–4 底材（`stage1` 视频、`pha.tar`、`stage4_depth.json`）暂存到单集 `_review_cache/`，Colab 断开重连后运行 `--patch-frames` 自动恢复并跳过 Stage 1–4。
+
+### 3. 音频响度统一规范化（解决 `3D-07` 音量偏热）
+- `build_audio_args` 默认启用 `-16 LUFS` 响度规范化（`loudnorm=I=-16.0:TP=-2.0:LRA=11.0`，可通过 `planb_config.json` 的 `loudnorm_enabled` / `target_lufs` 覆盖），随后接 `-3 dB` 硬限幅器，拉平 25 集听感音量并确保 AAC 后 True Peak `<= -1.0 dBTP`。
+
+### 4. 测试、Notebook 与留痕规范
+- 更新 `tests/test_plan_b_v41.py`、`v44.py`、`v45.py` 适配 A/F，新增 `tests/test_plan_b_v46.py` 并全部接入 `.github/workflows/cpu-regression.yml`。
+- 更新 `notebooks/PlanB_Colab_Runner.ipynb` 新增 `EXPORT_REVIEW_CACHE` / `PATCH_FRAMES` 开关与全帧复核展示。
+- 新建 `docs/UPDATE_LOG.md` 确立每次 GitHub 更新的 8 项标准留痕台账。
 
 ---
 

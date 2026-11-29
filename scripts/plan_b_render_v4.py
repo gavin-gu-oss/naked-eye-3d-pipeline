@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """
-Plan B v4.5.0 Maximum-Quality Naked-Eye 3D Renderer (NVIDIA L4 minimum; A100 fallback; T4 banned)
+Plan B v4.6.0 Maximum-Quality Naked-Eye 3D Renderer (NVIDIA L4 minimum; A100 fallback; T4 banned)
 
+v4.6.0 = Technique consolidation (A / F1 / F2 only) + 100% all-frame QC & numbered review sheets + frame-indexed
+         targeted repair (frame_fixes.json / --patch-frames / --export-review-cache) + -16 LUFS audio loudnorm.
 v4.5.0 = Stage-isolated subprocess architecture + streaming disk-cached matte + Colab Python 3.13 root-cause fixes:
   1. Colab Python 3.13 dependency fixes (real root cause of v4.4.0 Stage 3 failures):
      - ensure_dependencies checks packages via importlib.util.find_spec (no premature __import__ into sys.modules)
@@ -45,6 +47,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import traceback
@@ -54,7 +57,7 @@ from fractions import Fraction
 import cv2
 import numpy as np
 
-PIPELINE_VERSION = "4.5.0"
+PIPELINE_VERSION = "4.6.0"
 
 DEFAULT_BASE_DIR = "/content/drive/MyDrive/小红书视频工作流/裸眼3D大系列-第一批25条"
 DEFAULT_BGM_DIR = "/content/drive/MyDrive/小红书视频工作流/_BGM库"
@@ -84,8 +87,28 @@ QC_POP_FRAME_PX = 1500            # [qc_min_pop_frame_px] subject pixels over th
 QC_MIN_POP_PEAK_PX = 4000         # [qc_min_pop_px] peak visible pop-out area
 QC_MIN_POP_SEC = 0.5              # [qc_min_pop_sec] longest continuous visible pop-out
 BGM_GAIN_DB = -15.0
+TARGET_LUFS = -16.0               # v4.6.0 unified integrated loudness target across all episodes
+TARGET_LRA = 11.0
+TARGET_TP_DB = -2.0
 LIMITER_DB = -3.0                 # sample-peak ceiling before AAC (measured: -3 dB -> <= -2.0 dBTP after AAC on worst case)
 MAX_TRUE_PEAK_DBTP = -1.0
+
+# v4.6.0 full-frame programmatic audit thresholds (all 0..N-1 frames checked; zero blindspot)
+FRAME_QC_THRESHOLDS = {
+    "min_alpha_iou": 0.88,
+    "max_fg_area_jump": 0.18,
+    "max_border_semi_alpha_ratio": 0.35,
+    "min_border_active_px": 400,
+    "max_floating_blob_px": 120,
+    "max_pop_drop_ratio": 0.35,
+    "min_pop_prev_px": 3000,
+}
+REVIEW_SHEET_COLS = 8
+REVIEW_SHEET_ROWS = 5
+REVIEW_THUMB_W = 216
+REVIEW_THUMB_H = 384
+MAX_SUSPECT_TRIPTYCHS = 30
+REVIEW_CACHE_DIRNAME = "_review_cache"
 N_WARMUP = 10                     # MatAnyone defaults (process_video): n_warmup, r_erode, r_dilate
 R_ERODE = 10
 R_DILATE = 10
@@ -129,37 +152,37 @@ PINNED_PIP_PKGS = [
 ]
 
 ESRGAN_PATH = os.path.join(WEIGHTS_DIR, "RealESRGAN_x2plus.pth")
-DEFAULT_Z_BY_TECH = {"A": 0.50, "B": 0.52, "C": 0.54, "D": 0.50, "E": 0.50, "F1": 0.50, "F2": 0.52}
-VALID_TECHS = ("A", "B", "C", "D", "E", "F1", "F2")
+DEFAULT_Z_BY_TECH = {"A": 0.50, "F1": 0.50, "F2": 0.52}
+VALID_TECHS = ("A", "F1", "F2")
 
-# (tech, default_z, cover_t, nominal_duration_sec) — tech / z / cover defaults only; the real duration always
-# comes from the source clip (or an explicit planb_config.json value that must match it).
+# (tech, default_z, cover_t, nominal_duration_sec) — v4.6.0 25-episode remap (A: 13, F1: 11, F2: 1).
+# Real duration always comes from the source clip (or an explicit planb_config.json value that must match it).
 KNOWN_PRESETS = {
     "3D-01": ("A", 0.50, 7.5, 9.0),
-    "3D-02": ("C", 0.54, 16.5, 20.0),
-    "3D-03": ("B", 0.52, 8.2, 10.0),
-    "3D-04": ("D", 0.50, 8.2, 10.0),
-    "3D-05": ("E", 0.50, 8.2, 10.0),
-    "3D-06": ("B", 0.52, 7.2, 10.0),
+    "3D-02": ("F1", 0.50, 16.5, 20.0),
+    "3D-03": ("A", 0.50, 8.2, 10.0),
+    "3D-04": ("F1", 0.50, 8.2, 10.0),
+    "3D-05": ("A", 0.50, 8.2, 10.0),
+    "3D-06": ("A", 0.50, 7.2, 10.0),
     "3D-07": ("A", 0.50, 8.2, 10.0),
-    "3D-08": ("C", 0.54, 8.0, 10.0),
-    "3D-09": ("D", 0.50, 7.2, 10.0),
-    "3D-10": ("E", 0.50, 8.5, 10.0),
+    "3D-08": ("F1", 0.50, 8.0, 10.0),
+    "3D-09": ("F1", 0.50, 7.2, 10.0),
+    "3D-10": ("A", 0.50, 8.5, 10.0),
     "3D-11": ("A", 0.50, 8.2, 10.0),
-    "3D-12": ("B", 0.52, 8.0, 10.0),
+    "3D-12": ("A", 0.50, 8.0, 10.0),
     "3D-13": ("F1", 0.50, 8.2, 10.0),
-    "3D-14": ("C", 0.54, 8.2, 10.0),
+    "3D-14": ("F1", 0.50, 8.2, 10.0),
     "3D-15": ("A", 0.50, 8.2, 10.0),
-    "3D-16": ("D", 0.50, 8.0, 10.0),
+    "3D-16": ("F1", 0.50, 8.0, 10.0),
     "3D-17": ("F2", 0.52, 8.2, 10.0),
-    "3D-18": ("E", 0.50, 8.2, 10.0),
-    "3D-19": ("C", 0.54, 8.2, 10.0),
+    "3D-18": ("A", 0.50, 8.2, 10.0),
+    "3D-19": ("F1", 0.50, 8.2, 10.0),
     "3D-20": ("F1", 0.50, 8.2, 10.0),
     "3D-21": ("A", 0.50, 8.2, 10.0),
-    "3D-22": ("C", 0.54, 8.2, 10.0),
-    "3D-23": ("E", 0.50, 8.2, 10.0),
-    "3D-24": ("B", 0.52, 8.2, 10.0),
-    "3D-25": ("D", 0.50, 8.2, 10.0),
+    "3D-22": ("F1", 0.50, 8.2, 10.0),
+    "3D-23": ("A", 0.50, 8.2, 10.0),
+    "3D-24": ("A", 0.50, 8.2, 10.0),
+    "3D-25": ("F1", 0.50, 8.2, 10.0),
 }
 
 GPU_NAME = "UNINITIALIZED"
@@ -820,7 +843,7 @@ def resolve_source_video(ep, fdir, cfg=None, cli_source_override=None):
 
 
 def _doc_tech_hint(fdir):
-    """Reads production notes ONLY to warn about conflicts; never used as a render parameter."""
+    """Reads production notes ONLY to warn about conflicts among active v4.6.0 techs (A/F1/F2)."""
     for doc_p in sorted(glob.glob(os.path.join(fdir, "*.md")) + glob.glob(os.path.join(fdir, "*.txt"))):
         try:
             with open(doc_p, "r", encoding="utf-8", errors="ignore") as f:
@@ -828,9 +851,7 @@ def _doc_tech_hint(fdir):
         except Exception:
             continue
         for pat, tech in ((r"手法\s*F2|四角取景框", "F2"), (r"手法\s*F1|手法\s*F\b|手机圆角框", "F1"),
-                          (r"手法\s*A\b|上下纯黑", "A"), (r"手法\s*B\b|双白竖线", "B"),
-                          (r"手法\s*C\b|木窗框|月洞门框|飘窗框|纸箱框", "C"), (r"手法\s*D\b|拍立得", "D"),
-                          (r"手法\s*E\b|前景.*遮挡|龟背竹", "E")):
+                          (r"手法\s*A\b|上下纯黑", "A")):
             if re.search(pat, txt):
                 return tech, os.path.basename(doc_p)
     return None, None
@@ -893,6 +914,8 @@ def resolve_episode_spec(ep, fdir, cli_source_override=None):
         "qc_min_pop_px": int(cfg.get("qc_min_pop_px", QC_MIN_POP_PEAK_PX)),
         "qc_min_pop_frame_px": int(cfg.get("qc_min_pop_frame_px", QC_POP_FRAME_PX)),
         "qc_min_pop_sec": float(cfg.get("qc_min_pop_sec", QC_MIN_POP_SEC)),
+        "loudnorm_enabled": bool(cfg.get("loudnorm_enabled", True)),
+        "target_lufs": float(cfg.get("target_lufs", TARGET_LUFS)),
         "warnings": warnings,
     }
 
@@ -1151,18 +1174,6 @@ def estimate_foreground(image_bgr_u8, alpha):
 # =========================================================================================================
 # Virtual frames as ONE RGBA overlay layer (drawing == compositing)
 # =========================================================================================================
-def make_photographic_window_frame():
-    rgba = np.zeros((TARGET_H, TARGET_W, 4), dtype=np.uint8)
-    rgba[:, :, :3] = (24, 26, 30)
-    mask = np.zeros((TARGET_H, TARGET_W), dtype=np.uint8)
-    mask[:148, :] = 255
-    mask[1748:, :] = 255
-    mask[:, :54] = 255
-    mask[:, TARGET_W - 54:] = 255
-    rgba[:, :, 3] = cv2.GaussianBlur(mask, (25, 25), 7.0)
-    return rgba
-
-
 def _fill_rounded_rect(m, xa, ya, xb, yb, rad, color=255, line_type=cv2.LINE_8):
     cv2.rectangle(m, (xa + rad, ya), (xb - rad, yb), color, -1)
     cv2.rectangle(m, (xa, ya + rad), (xb, yb - rad), color, -1)
@@ -1177,51 +1188,15 @@ def _aa_rounded_mask(xa, ya, xb, yb, rad, ss=4):
     return cv2.resize(m, (TARGET_W, TARGET_H), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
 
 
-# Window (open area) rectangles per tech, used by overlays, masks and tests.
-D_WINDOW = (142, 211, 938, 1495)     # x1, y1, x2, y2 (exclusive)
+# Window (open area) rectangles for active v4.6.0 techs (A, F1, F2).
 F1_SCREEN = (92, 152, 988, 1768, 72)
 F2_WINDOW = (118, 210, 962, 1710)
 
 
-def _polaroid_static():
-    """Static part of tech D: white card, inner stroke, and the coverage map. Returns dict."""
-    card = np.zeros((TARGET_H, TARGET_W), dtype=np.uint8)
-    cv2.rectangle(card, (86, 155), (994, 1765), 255, -1)
-    x1, y1, x2, y2 = D_WINDOW
-    stroke = np.zeros((TARGET_H, TARGET_W), dtype=np.uint8)
-    cv2.rectangle(stroke, (x1, y1), (x2, y2), 255, 2)
-    window = np.zeros((TARGET_H, TARGET_W), dtype=bool)
-    window[y1:y2, x1:x2] = True
-    fa = np.where(window, 0.0, 1.0).astype(np.float32)
-    fa[stroke > 0] = 1.0
-    return {"card": card > 0, "stroke": stroke > 0, "fa": fa}
-
-
-def _polaroid_colors(frame_bgr, static):
-    """Per-frame Polaroid colour: blurred, darkened scene + soft drop shadow (quarter-resolution blurs)."""
-    small = cv2.resize(frame_bgr, (TARGET_W // 4, TARGET_H // 4), interpolation=cv2.INTER_AREA).astype(np.float32)
-    bg = cv2.GaussianBlur(small, (0, 0), 28.0 / 4)
-    bg = bg * 0.28 + np.array([40, 36, 33], dtype=np.float32) * 0.72
-    cv2.rectangle(bg, (94 // 4, 165 // 4), (1002 // 4, 1775 // 4), (12, 12, 12), -1)
-    bg = cv2.GaussianBlur(bg, (0, 0), 10.0 / 4)
-    O = cv2.resize(bg, (TARGET_W, TARGET_H), interpolation=cv2.INTER_LINEAR)
-    O[static["card"]] = (235, 242, 245)
-    O[static["stroke"]] = (195, 200, 205)
-    return O
-
-
-def make_polaroid_overlay(frame_bgr):
-    """Legacy helper: full Polaroid-framed picture (scene inside the window)."""
-    st = _polaroid_static()
-    O = _polaroid_colors(frame_bgr, st)
-    fa = st["fa"][:, :, None]
-    return np.clip(frame_bgr.astype(np.float32) * (1 - fa) + O * fa + 0.5, 0, 255).astype(np.uint8)
-
-
 def build_static_overlay(tech, window_rgba=None):
     """
-    Returns dict {O: float32 HxWx3 colour (None for D: per-frame), Fa: float32 HxW opacity, dynamic: bool}.
-    Fa is the exact opacity used when drawing the frame AND when compositing the popped subject.
+    Returns dict {O: float32 HxWx3 colour, Fa: float32 HxW opacity, dynamic: False}.
+    v4.6.0 supports only A (black letterbox bars), F1 (rounded phone bezel), and F2 (4-corner viewfinder).
     """
     H, W = TARGET_H, TARGET_W
     O = np.zeros((H, W, 3), dtype=np.float32)
@@ -1229,18 +1204,6 @@ def build_static_overlay(tech, window_rgba=None):
     if tech == "A":
         Fa[:419, :] = 1.0
         Fa[1501:, :] = 1.0
-    elif tech == "B":
-        O[:] = 255.0
-        Fa[:, 313:333] = 1.0
-        Fa[:, 747:767] = 1.0
-    elif tech == "C":
-        if window_rgba is None:
-            window_rgba = make_photographic_window_frame()
-        O[:] = window_rgba[:, :, :3].astype(np.float32)
-        Fa = window_rgba[:, :, 3].astype(np.float32) / 255.0
-    elif tech == "D":
-        st = _polaroid_static()
-        return {"O": None, "Fa": st["fa"], "dynamic": True, "static": st}
     elif tech == "F1":
         x1, y1, x2, y2, r = F1_SCREEN
         screen = _aa_rounded_mask(x1, y1, x2, y2, r)
@@ -1261,17 +1224,13 @@ def build_static_overlay(tech, window_rgba=None):
         ab = br.astype(np.float32) / 255.0
         Fa = ab + dim * (1.0 - ab)
         O = (255.0 * ab / np.maximum(Fa, 1e-6))[:, :, None].repeat(3, axis=2)
-    elif tech == "E":
-        pass
     else:
-        raise ValueError(f"Unknown tech {tech}")
+        raise ValueError(f"Unsupported tech '{tech}' in v{PIPELINE_VERSION} (valid: {VALID_TECHS})")
     return {"O": O, "Fa": Fa, "dynamic": False}
 
 
 def overlay_for_frame(tech, frame_bgr, overlay):
-    """Returns (O, Fa) for this frame (Polaroid colour depends on the frame)."""
-    if overlay["dynamic"]:
-        return _polaroid_colors(frame_bgr, overlay["static"]), overlay["Fa"]
+    """Returns (O, Fa) for this frame."""
     return overlay["O"], overlay["Fa"]
 
 
@@ -1288,24 +1247,11 @@ def make_viewfinder_overlay(frame_bgr):
 
 
 def get_frame_border_mask(tech, window_rgba=None):
-    """Boolean mask of the virtual frame / border pixels (pop-out is measured only here). None for tech E."""
+    """Boolean mask of the virtual frame / border pixels (pop-out is measured only here)."""
     mask = np.zeros((TARGET_H, TARGET_W), dtype=bool)
     if tech == "A":
         mask[:419, :] = True
         mask[1501:, :] = True
-        return mask
-    if tech == "B":
-        mask[:, 313:333] = True
-        mask[:, 747:767] = True
-        return mask
-    if tech == "C":
-        if window_rgba is None:
-            window_rgba = make_photographic_window_frame()
-        return window_rgba[:, :, 3] > 20
-    if tech == "D":
-        x1, y1, x2, y2 = D_WINDOW
-        mask[:, :] = True
-        mask[y1:y2, x1:x2] = False
         return mask
     if tech == "F1":
         x1, y1, x2, y2, r = F1_SCREEN
@@ -1317,7 +1263,7 @@ def get_frame_border_mask(tech, window_rgba=None):
         mask[:, :] = True
         mask[y1:y2, x1:x2] = False
         return mask
-    return None
+    raise ValueError(f"Unsupported tech '{tech}' in v{PIPELINE_VERSION} (valid: {VALID_TECHS})")
 
 
 _SRGB_LUT = None
@@ -1333,25 +1279,24 @@ def _to_srgb(x):
     return np.where(x <= 0.0031308, x * 12.92, 1.055 * np.power(x, 1 / 2.4) - 0.055) * 255.0
 
 
-def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_rgba, border_mask=None, obj_pop_weight=None,
+def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_rgba=None, border_mask=None, obj_pop_weight=None,
                        decontaminate=True, overlay=None, linear=False, return_overlap_px=False):
     """
     Layer model:  scene  <  frame overlay (colour O, opacity Fa)  <  popped subject (decontaminated colour, eff_a).
         out = scene                                              where Fa == 0  (inside the open window: untouched)
         out = fg*eff_a + (1-eff_a) * (scene*(1-Fa) + O'*Fa)      where Fa  > 0
     O' is the overlay colour with the contact shadow cast on it (shadow never darkens the scene).
-    Fa is applied exactly once (C soft edge), A/B edges stay sharp, D stroke / F2 brackets / F1 AA corners kept.
+    A edges stay sharp, F2 brackets / F1 AA corners preserved.
     eff_a = alpha * obj_pop_weight (object-level gate) or alpha * per-pixel depth gate (legacy path).
     Returns (out_bgr, border_overlap_ratio, eff_a[, overlap_px]).
     """
     assert frame_bgr.shape == (TARGET_H, TARGET_W, 3), f"Unexpected frame shape: {frame_bgr.shape}"
-    zero = np.zeros((TARGET_H, TARGET_W), dtype=np.float32)
-    if tech == "E":
-        return (frame_bgr, 0.0, zero, 0) if return_overlap_px else (frame_bgr, 0.0, zero)
+    if tech not in VALID_TECHS:
+        raise ValueError(f"Unsupported tech '{tech}' in v{PIPELINE_VERSION} (valid: {VALID_TECHS})")
     if alpha_f32.shape != (TARGET_H, TARGET_W):
         alpha_f32 = cv2.resize(alpha_f32.astype(np.float32), (TARGET_W, TARGET_H), interpolation=cv2.INTER_LINEAR)
     if overlay is None:
-        overlay = build_static_overlay(tech, window_rgba)
+        overlay = build_static_overlay(tech)
     O, Fa = overlay_for_frame(tech, frame_bgr, overlay)
 
     if obj_pop_weight is not None:
@@ -1361,9 +1306,9 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
         eff_a = np.clip(alpha_f32 * np.clip((depth_1080 - (z_thresh - 0.04)) / 0.08, 0.0, 1.0), 0.0, 1.0).astype(np.float32)
 
     if border_mask is None:
-        border_mask = get_frame_border_mask(tech, window_rgba)
-    overlap_px = int(np.sum((eff_a > 0.5) & border_mask)) if border_mask is not None else 0
-    border_px = int(border_mask.sum()) if border_mask is not None else 0
+        border_mask = get_frame_border_mask(tech)
+    overlap_px = int(np.sum((eff_a > 0.5) & border_mask))
+    border_px = int(border_mask.sum())
     border_overlap_ratio = overlap_px / float(border_px) if border_px else 0.0
 
     region = Fa > 1e-3
@@ -1375,8 +1320,7 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
         M = np.float32([[1, 0, 6 + 10 * pop_drive], [0, 1, 8 + 14 * pop_drive]])
         sigma = 9.0 + 5.0 * pop_drive
         sh = cv2.GaussianBlur(cv2.warpAffine(eff_a, M, (TARGET_W, TARGET_H)), (0, 0), sigma)
-        strength = 0.34 if tech in ("B", "D", "F1", "F2") else 0.24
-        O = O * (1.0 - np.clip(sh * strength, 0.0, 0.45))[:, :, None]
+        O = O * (1.0 - np.clip(sh * 0.34, 0.0, 0.45))[:, :, None]
 
     fg = scene
     hit = (eff_a > 0.002) & region
@@ -1440,7 +1384,7 @@ def score_cover_crops(comp_bgr, alpha_f, eff_a, border_mask, tech, s=4):
     lap = cv2.Laplacian(gray, cv2.CV_64F)
     a = cv2.resize(alpha_f.astype(np.float32), (ws, hs), interpolation=cv2.INTER_AREA) if alpha_f is not None else None
     pop = None
-    if tech != "E" and eff_a is not None and border_mask is not None:
+    if eff_a is not None and border_mask is not None:
         pop = (cv2.resize(eff_a, (ws, hs), interpolation=cv2.INTER_AREA) > 0.5) & \
               (cv2.resize(border_mask.astype(np.uint8), (ws, hs), interpolation=cv2.INTER_NEAREST) > 0)
     ch = COVER_H // s
@@ -1462,7 +1406,7 @@ def score_cover_crops(comp_bgr, alpha_f, eff_a, border_mask, tech, s=4):
         vis_pop = float(pop[ys:ys + ch].sum() * s * s) if pop is not None else 0.0
         ear = max(0.30, 1.0 - 4.0 * cut_top)
         body = max(0.5, 1.0 - cut_bottom_frac)
-        pop_mult = 1.0 if tech == "E" else 0.25 + 6.0 * min(1.0, vis_pop / 60000.0)
+        pop_mult = 0.25 + 6.0 * min(1.0, vis_pop / 60000.0)
         score = sharp * pop_mult * ear * body
         if best is None or score > best[0]:
             best = (score, y, {"score": round(score, 3), "crop_y": y, "eye_sharpness": round(sharp, 3),
@@ -1529,11 +1473,11 @@ def evaluate_qc_metrics(
         failures.append(f"wrong_duration:{duration_sec}s (expected {expected_duration_sec:.3f}+/-{tol}s)")
     if expected_frames is not None and video_frames is not None and int(video_frames) != int(expected_frames):
         failures.append(f"video_frame_count_mismatch:{video_frames}!={expected_frames}")
-    if tech != "E" and expected_frames is not None and matte_frames is not None and matte_frames != expected_frames:
+    if expected_frames is not None and matte_frames is not None and matte_frames != expected_frames:
         failures.append(f"matte_frame_mismatch:{matte_frames}!={expected_frames}")
     if pop_transitions is not None and pop_transitions > MAX_POP_TRANSITIONS:
         failures.append(f"pop_flicker:{pop_transitions}_transitions>{MAX_POP_TRANSITIONS}")
-    if tech != "E" and pop_visibility is not None:
+    if pop_visibility is not None:
         if pop_visibility["peak_pop_px"] < min_pop_px:
             failures.append(f"no_real_pop_out:peak={pop_visibility['peak_pop_px']}px<{min_pop_px}px")
         if pop_visibility["longest_visible_sec"] < min_pop_sec:
@@ -1673,15 +1617,20 @@ def pick_bgm_track(bgm_dir, ep, ep_seed):
     return tracks[ep_seed % len(tracks)] if tracks else None
 
 
-def build_audio_args(source_path, has_source_audio, bgm_path, dur_sec):
+def build_audio_args(source_path, has_source_audio, bgm_path, dur_sec, loudnorm=True, target_lufs=TARGET_LUFS):
     """
     Pure (unit-tested). Returns (extra_input_args, filter_args, map_args). Video is input 0 (raw pipe).
-    Every path ends in exactly dur_sec of stereo 48 kHz audio limited to LIMITER_DB with auto-level OFF.
+    v4.6.0: normalizes non-silent audio to target_lufs (default -16 LUFS) before the hard -3 dB limiter,
+    eliminating episode-to-episode loudness drift (e.g. 3D-07 hot TruePeak) while keeping True Peak <= -1.0 dBTP.
     """
     D = f"{dur_sec:.6f}"
     fmt = "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
     fit = f"apad,atrim=0:{D},asetpts=PTS-STARTPTS"
-    lim = f"alimiter=limit={LIMITER_DB}dB:level=disabled,{fit}"
+    if loudnorm:
+        ln = f"loudnorm=I={float(target_lufs):.1f}:TP={TARGET_TP_DB:.1f}:LRA={TARGET_LRA:.1f},{fmt}"
+        lim = f"{ln},alimiter=limit={LIMITER_DB}dB:level=disabled,{fit}"
+    else:
+        lim = f"alimiter=limit={LIMITER_DB}dB:level=disabled,{fit}"
     inputs, chains, idx = [], [], 1
     src_lbl = bgm_lbl = None
     if has_source_audio:
@@ -1701,6 +1650,399 @@ def build_audio_args(source_path, has_source_audio, bgm_path, dur_sec):
     else:
         chains.append(f"anullsrc=r=48000:cl=stereo,atrim=0:{D},asetpts=PTS-STARTPTS[aout]")
     return inputs, ["-filter_complex", ";".join(chains)], ["-map", "0:v:0", "-map", "[aout]"]
+
+
+# =========================================================================================================
+# v4.6.0 Full-Frame Programmatic Audit, 100% Numbered Review Sheets & Frame-Indexed Targeted Repair
+# =========================================================================================================
+VALID_FIX_ACTIONS = (
+    "interpolate_alpha",
+    "tighten_edge",
+    "fill_holes",
+    "override_pop",
+    "re_segment_birefnet",
+    "replace_alpha",
+    "replace_frame",
+)
+
+
+def parse_frame_spec(spec, n_frames):
+    """Parse int, list of ints, or range string (e.g. '142', '142-145', '142,145-147') into sorted unique indices."""
+    indices = set()
+    items = spec if isinstance(spec, (list, tuple)) else [spec]
+    for item in items:
+        if isinstance(item, (int, np.integer)) and not isinstance(item, bool):
+            indices.add(int(item))
+        elif isinstance(item, str):
+            for tok in item.split(","):
+                tok = tok.strip()
+                if not tok:
+                    continue
+                if "-" in tok:
+                    parts = tok.split("-", 1)
+                    a, b = int(parts[0].strip()), int(parts[1].strip())
+                    if b < a:
+                        raise ValueError(f"Invalid descending frame range: {tok!r}")
+                    indices.update(range(a, b + 1))
+                else:
+                    indices.add(int(tok))
+        else:
+            raise ValueError(f"Unsupported frame spec entry: {item!r}")
+    bad = [idx for idx in sorted(indices) if idx < 0 or idx >= n_frames]
+    if bad:
+        raise ValueError(f"Frame indices out of bounds [0..{n_frames - 1}]: {bad}")
+    return sorted(indices)
+
+
+def load_frame_fixes(fdir, n_frames, explicit_path=None):
+    """
+    Load frame-indexed repair instructions from frame_fixes.json (or explicit_path).
+    Returns (fixes_by_frame: dict[int, list[dict]], meta: dict).
+    """
+    path = explicit_path or os.path.join(fdir, "frame_fixes.json")
+    if not path or not os.path.isfile(path):
+        return {}, {"path": None, "sha256": None, "fixed_frames": [], "rule_count": 0, "needs_gpu": False}
+    with open(path, "r", encoding="utf-8") as f:
+        raw = json.load(f)
+    rules = raw.get("fixes", raw) if isinstance(raw, dict) else raw
+    if not isinstance(rules, list):
+        raise ValueError(f"frame_fixes.json must contain a 'fixes' list: {path}")
+    by_frame = {}
+    needs_gpu = False
+    for rule in rules:
+        action = str(rule.get("action", "")).strip()
+        if action not in VALID_FIX_ACTIONS:
+            raise ValueError(f"Unknown frame fix action '{action}' (valid: {VALID_FIX_ACTIONS})")
+        if action == "re_segment_birefnet":
+            needs_gpu = True
+        idxs = parse_frame_spec(rule.get("frames", []), n_frames)
+        if not idxs:
+            continue
+        run_start, run_end = idxs[0], idxs[-1]
+        for idx in idxs:
+            entry = dict(rule)
+            entry["_run_start"] = run_start
+            entry["_run_end"] = run_end
+            by_frame.setdefault(idx, []).append(entry)
+    return by_frame, {
+        "path": path,
+        "sha256": sha256_file(path),
+        "fixed_frames": sorted(by_frame.keys()),
+        "rule_count": len(rules),
+        "needs_gpu": needs_gpu,
+    }
+
+
+def _segment_single_frame_birefnet(frame_bgr, cache_holder):
+    """Lazily loads BiRefNet FP16 once per process when a frame_fixes.json rule requests re_segment_birefnet."""
+    import torch
+    import torch.nn.functional as F
+    from PIL import Image
+    from torchvision import transforms
+    from transformers import AutoModelForImageSegmentation
+
+    if "model" not in cache_holder:
+        verify_gpu_runtime()
+        cache_holder["tf"] = transforms.Compose([
+            transforms.Resize((1024, 1024)),
+            transforms.ToTensor(),
+            transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
+        ])
+        cache_holder["model"] = AutoModelForImageSegmentation.from_pretrained(
+            PINNED_DEPS["birefnet_repo"], revision=PINNED_DEPS["birefnet_rev"], trust_remote_code=True,
+        ).to(DEVICE).eval().half()
+    rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+    with torch.no_grad():
+        inp = cache_holder["tf"](Image.fromarray(rgb)).unsqueeze(0).half().to(DEVICE)
+        pred = cache_holder["model"](inp)[-1].sigmoid().float()
+        pred = F.interpolate(pred, size=(TARGET_H, TARGET_W), mode="bilinear", align_corners=False)
+        return pred[0, 0].cpu().numpy().astype(np.float32)
+
+
+def apply_frame_alpha_fixes(idx, alpha_f32, frame_bgr, rules, matte, fdir, n_frames, biref_cache=None):
+    """
+    Apply alpha-domain fixes for frame `idx` only. Returns (new_alpha_f32, pop_override_or_None, applied_actions).
+    """
+    a = alpha_f32.astype(np.float32)
+    pop_override = None
+    applied = []
+    for rule in rules:
+        act = rule["action"]
+        if act == "interpolate_alpha":
+            f_from = int(rule["from"]) if rule.get("from") is not None else max(0, rule["_run_start"] - 1)
+            f_to = int(rule["to"]) if rule.get("to") is not None else min(n_frames - 1, rule["_run_end"] + 1)
+            if f_from == f_to:
+                a = matte.alpha(f_from)
+            else:
+                w = float(np.clip((idx - f_from) / float(f_to - f_from), 0.0, 1.0))
+                a = matte.alpha(f_from) * (1.0 - w) + matte.alpha(f_to) * w
+            applied.append(f"interpolate_alpha({f_from}->{f_to})")
+        elif act == "tighten_edge":
+            low = float(rule.get("low", 0.25))
+            high = float(rule.get("high", 0.80))
+            a = np.clip((a - low) / max(1e-4, high - low), 0.0, 1.0).astype(np.float32)
+            erode_px = int(rule.get("erode_px", 0))
+            if erode_px > 0:
+                k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * erode_px + 1, 2 * erode_px + 1))
+                a = cv2.erode(a, k)
+            applied.append(f"tighten_edge({low:.2f}..{high:.2f},erode={erode_px})")
+        elif act == "fill_holes":
+            max_frac = float(rule.get("max_hole_frac", 0.02))
+            close_px = int(rule.get("close_px", 0))
+            if close_px > 0:
+                k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * close_px + 1, 2 * close_px + 1))
+                a = np.maximum(a, cv2.morphologyEx(a, cv2.MORPH_CLOSE, k))
+            a = fill_small_holes(a, max_hole_frac=max_frac)
+            applied.append(f"fill_holes(frac={max_frac})")
+        elif act == "override_pop":
+            pop_override = float(np.clip(rule.get("value", 1.0), 0.0, 1.0))
+            applied.append(f"override_pop({pop_override:.2f})")
+        elif act == "re_segment_birefnet":
+            blend = float(np.clip(rule.get("blend", 1.0), 0.0, 1.0))
+            seg = _segment_single_frame_birefnet(frame_bgr, biref_cache if biref_cache is not None else {})
+            a = np.clip(seg * blend + a * (1.0 - blend), 0.0, 1.0).astype(np.float32)
+            applied.append(f"re_segment_birefnet(blend={blend:.2f})")
+        elif act == "replace_alpha":
+            rel = rule.get("path")
+            assert rel, f"replace_alpha on frame {idx} requires 'path'"
+            p = rel if os.path.isabs(rel) else os.path.join(fdir, rel)
+            g = cv2.imread(p, cv2.IMREAD_GRAYSCALE)
+            if g is None:
+                raise FileNotFoundError(f"replace_alpha image not readable for frame {idx}: {p}")
+            aligned, _ = align_alpha_frame(g)
+            a = aligned.astype(np.float32) / 255.0
+            applied.append(f"replace_alpha({os.path.basename(p)})")
+    return np.clip(a, 0.0, 1.0).astype(np.float32), pop_override, applied
+
+
+def apply_frame_comp_fixes(idx, comp_bgr, rules, fdir):
+    """Apply post-composite direct frame replacement if requested for frame `idx`."""
+    out = comp_bgr
+    applied = []
+    for rule in rules:
+        if rule["action"] == "replace_frame":
+            rel = rule.get("path")
+            assert rel, f"replace_frame on frame {idx} requires 'path'"
+            p = rel if os.path.isabs(rel) else os.path.join(fdir, rel)
+            img = cv2.imread(p, cv2.IMREAD_COLOR)
+            if img is None:
+                raise FileNotFoundError(f"replace_frame image not readable for frame {idx}: {p}")
+            if img.shape[:2] != (TARGET_H, TARGET_W):
+                img = cv2.resize(img, (TARGET_W, TARGET_H), interpolation=cv2.INTER_LINEAR)
+            out = img
+            applied.append(f"replace_frame({os.path.basename(p)})")
+    return out, applied
+
+
+def analyze_frame_qc(idx, fps, alpha_f32, prev_alpha_f32, eff_a, border_mask, ov_px, prev_ov_px, obj_pop_w):
+    """Compute deterministic per-frame QC metrics for frame `idx` (all 0..N-1 frames, zero blindspot)."""
+    cur_bin = alpha_f32 > 0.5
+    fg_area = int(cur_bin.sum())
+    iou_prev = 1.0
+    area_jump = 0.0
+    if prev_alpha_f32 is not None:
+        prev_bin = prev_alpha_f32 > 0.5
+        prev_area = int(prev_bin.sum())
+        if fg_area >= 500 or prev_area >= 500:
+            inter = int((cur_bin & prev_bin).sum())
+            union = int((cur_bin | prev_bin).sum())
+            iou_prev = inter / float(max(1, union))
+        if prev_area >= 500:
+            area_jump = abs(fg_area - prev_area) / float(prev_area)
+
+    border_active = border_mask & (eff_a > 0.05)
+    border_active_px = int(border_active.sum())
+    if border_active_px >= 200:
+        semi = border_mask & (eff_a > 0.15) & (eff_a < 0.85)
+        border_semi_ratio = float(semi.sum()) / float(border_active_px)
+    else:
+        border_semi_ratio = 0.0
+
+    # Floating disconnected specks on the virtual border
+    floating_blob_px = 0
+    border_fg = (border_mask & (eff_a > 0.30)).astype(np.uint8)
+    if border_fg.any():
+        n_cc, _, stats, _ = cv2.connectedComponentsWithStats(border_fg, connectivity=8)
+        if n_cc > 1:
+            cc_areas = stats[1:, cv2.CC_STAT_AREA]
+            floating_blob_px = int(cc_areas[cc_areas < 400].sum())
+
+    pop_drop = 0.0
+    if obj_pop_w > 0.9 and prev_ov_px is not None and prev_ov_px >= FRAME_QC_THRESHOLDS["min_pop_prev_px"]:
+        pop_drop = max(0.0, (prev_ov_px - ov_px) / float(prev_ov_px))
+
+    return {
+        "frame": int(idx),
+        "time_sec": round(idx / float(fps), 3),
+        "fg_area_px": fg_area,
+        "alpha_iou_prev": round(float(iou_prev), 4),
+        "fg_area_jump": round(float(area_jump), 4),
+        "border_active_px": border_active_px,
+        "border_semi_alpha_ratio": round(float(border_semi_ratio), 4),
+        "floating_blob_px": floating_blob_px,
+        "pop_overlap_px": int(ov_px),
+        "pop_drop_ratio": round(float(pop_drop), 4),
+        "pop_weight": round(float(obj_pop_w), 4),
+    }
+
+
+def summarize_frame_qc(ep, frame_records, thresholds=None):
+    """Flag all suspect frames across the full 0..N-1 timeline and rank them by severity."""
+    th = dict(FRAME_QC_THRESHOLDS)
+    if thresholds:
+        th.update(thresholds)
+    suspects = []
+    for rec in frame_records:
+        reasons = []
+        sev = 0.0
+        if rec["frame"] > 0 and rec["alpha_iou_prev"] < th["min_alpha_iou"]:
+            reasons.append("alpha_flicker")
+            sev += (th["min_alpha_iou"] - rec["alpha_iou_prev"]) * 2.0
+        if rec["frame"] > 0 and rec["fg_area_jump"] > th["max_fg_area_jump"]:
+            reasons.append("fg_area_jump")
+            sev += rec["fg_area_jump"] - th["max_fg_area_jump"]
+        if rec["border_active_px"] >= th["min_border_active_px"] and rec["border_semi_alpha_ratio"] > th["max_border_semi_alpha_ratio"]:
+            reasons.append("border_ghosting")
+            sev += (rec["border_semi_alpha_ratio"] - th["max_border_semi_alpha_ratio"]) * 1.5
+        if rec["floating_blob_px"] >= th["max_floating_blob_px"]:
+            reasons.append("floating_blob")
+            sev += min(1.0, rec["floating_blob_px"] / 1000.0)
+        if rec["pop_drop_ratio"] > th["max_pop_drop_ratio"]:
+            reasons.append("pop_drop")
+            sev += rec["pop_drop_ratio"] - th["max_pop_drop_ratio"]
+        if reasons:
+            suspects.append({
+                "frame": rec["frame"],
+                "time_sec": rec["time_sec"],
+                "reasons": reasons,
+                "severity": round(float(sev), 4),
+                "metrics": rec,
+            })
+    suspects_sorted = sorted(suspects, key=lambda x: (-x["severity"], x["frame"]))
+    return {
+        "episode": ep,
+        "total_frames": len(frame_records),
+        "suspect_count": len(suspects),
+        "suspect_frames": sorted(s["frame"] for s in suspects),
+        "suspect_details": suspects_sorted,
+        "thresholds": th,
+        "frames": frame_records,
+    }
+
+
+def build_all_frame_review_sheets(thumbs_bgr, out_dir, suspect_set=None, fixed_set=None,
+                                  cols=REVIEW_SHEET_COLS, rows=REVIEW_SHEET_ROWS):
+    """
+    Render 100% of frames (0..N-1) into numbered contact sheets (default 8x5 = 40 frames/sheet -> 6 sheets for 240f).
+    Each tile is stamped with '#000'..'#239' so AI & human reviewers inspect EVERY frame with zero sampling error.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    suspect_set = set(suspect_set or ())
+    fixed_set = set(fixed_set or ())
+    per_sheet = cols * rows
+    n = len(thumbs_bgr)
+    sheet_paths = []
+    if n == 0:
+        return sheet_paths
+    th, tw = thumbs_bgr[0].shape[:2]
+    for s_idx, start in enumerate(range(0, n, per_sheet), 1):
+        end = min(n, start + per_sheet)
+        canvas = np.full((rows * th, cols * tw, 3), (18, 18, 20), dtype=np.uint8)
+        for offset, f_idx in enumerate(range(start, end)):
+            rr, cc = divmod(offset, cols)
+            tile = thumbs_bgr[f_idx].copy()
+            is_sus = f_idx in suspect_set
+            is_fix = f_idx in fixed_set
+            badge_bg = (20, 20, 210) if is_sus else ((20, 150, 40) if is_fix else (20, 20, 24))
+            label = f"#{f_idx:03d}" + (" !" if is_sus else (" *FIX" if is_fix else ""))
+            cv2.rectangle(tile, (4, 4), (4 + len(label) * 14 + 10, 32), badge_bg, -1)
+            cv2.putText(tile, label, (9, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (255, 255, 255), 2, cv2.LINE_AA)
+            if is_sus:
+                cv2.rectangle(tile, (1, 1), (tw - 2, th - 2), (30, 30, 240), 3)
+            elif is_fix:
+                cv2.rectangle(tile, (1, 1), (tw - 2, th - 2), (40, 210, 60), 2)
+            canvas[rr * th:(rr + 1) * th, cc * tw:(cc + 1) * tw] = tile
+        p = os.path.join(out_dir, f"sheet_{s_idx:02d}_f{start:03d}-{end - 1:03d}.jpg")
+        cv2.imwrite(p, canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+        sheet_paths.append(p)
+    return sheet_paths
+
+
+def export_suspect_triptych(frame_idx, raw_bgr, alpha_f32, comp_bgr, reasons, out_dir):
+    """Export a side-by-side [Raw | Alpha | Composited] high-res diagnostic image for one suspect frame."""
+    os.makedirs(out_dir, exist_ok=True)
+    pw, ph = 540, 960
+    p_raw = cv2.resize(raw_bgr, (pw, ph), interpolation=cv2.INTER_AREA)
+    a_u8 = np.clip(alpha_f32 * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    p_alp = cv2.cvtColor(cv2.resize(a_u8, (pw, ph), interpolation=cv2.INTER_AREA), cv2.COLOR_GRAY2BGR)
+    p_cmp = cv2.resize(comp_bgr, (pw, ph), interpolation=cv2.INTER_AREA)
+    banner = np.full((52, pw * 3, 3), (24, 24, 28), dtype=np.uint8)
+    hdr = f"Frame #{frame_idx:03d} | Suspect: {', '.join(reasons)}   [Left: Raw | Center: Alpha | Right: Composited]"
+    cv2.putText(banner, hdr, (16, 34), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (255, 255, 255), 2, cv2.LINE_AA)
+    tri = np.vstack([banner, np.hstack([p_raw, p_alp, p_cmp])])
+    p = os.path.join(out_dir, f"suspect_{frame_idx:04d}.jpg")
+    cv2.imwrite(p, tri, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+    return p
+
+
+def export_review_cache(cache_dir, dst_dir):
+    """Persist Stage 1-4 artifacts (stage1 video, pha.tar, stage4_depth.json, done manifests) for fast --patch-frames."""
+    os.makedirs(dst_dir, exist_ok=True)
+    copied = []
+    for name in ("stage1.done.json", "stage2.done.json", "stage3.done.json", "stage4.done.json",
+                 "stage4_depth.json", "first_frame.png", "first_mask.png", "stage1_1080.mp4", "source_reuse.mp4"):
+        src = os.path.join(cache_dir, name)
+        if os.path.isfile(src):
+            shutil.copy2(src, os.path.join(dst_dir, name))
+            copied.append(name)
+    pha_dir = os.path.join(cache_dir, "pha")
+    if os.path.isdir(pha_dir):
+        tar_p = os.path.join(dst_dir, "pha.tar")
+        tmp_tar = tar_p + f".tmp.{os.getpid()}"
+        with tarfile.open(tmp_tar, "w") as tf:
+            for fn in sorted(os.listdir(pha_dir)):
+                if fn.endswith(".png"):
+                    tf.add(os.path.join(pha_dir, fn), arcname=fn)
+        os.replace(tmp_tar, tar_p)
+        copied.append("pha.tar")
+    return copied
+
+
+def restore_review_cache(src_dir, cache_dir):
+    """Restore persisted _review_cache into local cache_dir and rewrite internal paths for --patch-frames."""
+    if not os.path.isdir(src_dir):
+        raise FileNotFoundError(f"Review cache not found at {src_dir}. Run render with --export-review-cache first.")
+    os.makedirs(cache_dir, exist_ok=True)
+    for name in ("stage1.done.json", "stage2.done.json", "stage3.done.json", "stage4.done.json",
+                 "stage4_depth.json", "first_frame.png", "first_mask.png", "stage1_1080.mp4", "source_reuse.mp4"):
+        src = os.path.join(src_dir, name)
+        if os.path.isfile(src):
+            shutil.copy2(src, os.path.join(cache_dir, name))
+    tar_p = os.path.join(src_dir, "pha.tar")
+    pha_dir = os.path.join(cache_dir, "pha")
+    if os.path.isfile(tar_p):
+        if os.path.exists(pha_dir):
+            shutil.rmtree(pha_dir)
+        os.makedirs(pha_dir, exist_ok=True)
+        with tarfile.open(tar_p, "r") as tf:
+            tf.extractall(pha_dir)
+    # Rebase cached file paths inside stage*.done.json to the restored local cache_dir
+    for sname, keys_to_rebase in (
+        ("stage1", ("work_video", "first_frame_png")),
+        ("stage2", ("mask_png",)),
+        ("stage3", ("pha_dir",)),
+        ("stage4", ("depth_json",)),
+    ):
+        dp = _done_path(cache_dir, sname)
+        if os.path.isfile(dp):
+            with open(dp, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            for k in keys_to_rebase:
+                if d.get(k):
+                    d[k] = os.path.join(cache_dir, os.path.basename(d[k]))
+            with open(dp, "w", encoding="utf-8") as f:
+                json.dump(d, f, ensure_ascii=False, indent=2)
+    return cache_dir
 
 
 # =========================================================================================================
@@ -2541,8 +2883,34 @@ def _exec_stage4(job, s1, s3, matte_src=None):
     return data, False
 
 
+def _export_suspect_triptychs_from_files(work_video, out_mp4, matte, suspect_details, out_dir,
+                                         max_triptychs=MAX_SUSPECT_TRIPTYCHS):
+    """Export full-res [Raw | Alpha | Composited] triptychs only for flagged suspect frame indices (O(1) RAM)."""
+    if not suspect_details:
+        return []
+    selected = suspect_details[:max_triptychs]
+    cap_raw = cv2.VideoCapture(work_video)
+    cap_cmp = cv2.VideoCapture(out_mp4)
+    paths = []
+    try:
+        for item in selected:
+            idx = int(item["frame"])
+            cap_raw.set(cv2.CAP_PROP_POS_FRAMES, idx)
+            cap_cmp.set(cv2.CAP_PROP_POS_FRAMES, idx)
+            ok_r, raw_fr = cap_raw.read()
+            ok_c, cmp_fr = cap_cmp.read()
+            if not ok_r or not ok_c:
+                continue
+            alp = matte.alpha(idx)
+            paths.append(export_suspect_triptych(idx, raw_fr, alp, cmp_fr, item["reasons"], out_dir))
+    finally:
+        cap_raw.release()
+        cap_cmp.release()
+    return paths
+
+
 def _exec_stage5(job, s1, s2, s3, s4, matte_src=None):
-    """Lightweight O(1)-RAM streaming 1080P compositing, audio mix, 3:4 cover scoring, hard QC, and atomic delivery."""
+    """Lightweight O(1)-RAM streaming 1080P compositing, full-frame 100% QC, frame-indexed fixes, audio loudnorm, cover & delivery."""
     t_stage5 = time.time()
     spec = job["spec"]
     ep, fdir, tech, in_mp4 = spec["episode"], spec["folder"], spec["tech"], spec["source_video"]
@@ -2558,11 +2926,13 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None):
     m_num = re.search(r"(\d+)$", ep)
     ep_seed = int(m_num.group(1)) if m_num else sum(ord(c) for c in ep)
     finals = deliverable_paths(fdir, ep, spec["expected_duration_sec"])
+    review_final_dir = os.path.join(fdir, f"{ep}-全帧复核")
     stage_dir = os.path.join(cache_dir, "stage")
     if os.path.exists(stage_dir):
         shutil.rmtree(stage_dir)
     os.makedirs(stage_dir, exist_ok=True)
     stage = {k: os.path.join(stage_dir, os.path.basename(v)) for k, v in finals.items()}
+    stage_review_dir = os.path.join(stage_dir, f"{ep}-全帧复核")
 
     work_video = s1["work_video"]
     fps = float(s1["fps"])
@@ -2570,72 +2940,95 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None):
     sr_info = s1["sr_info"]
     dur_sec = n_frames / fps
 
-    window_rgba = make_photographic_window_frame()
-    border_mask = get_frame_border_mask(tech, window_rgba)
-    pop_info = {"pop_mode": "none(TechE)", "pop_transitions": 0}
-    obj_pop = None
+    border_mask = get_frame_border_mask(tech)
     z_thresh = spec["manual_z"] if spec["manual_z"] is not None else spec["default_z"]
     matte = matte_src
     birefnet_rev = s2["birefnet_rev"] if s2 else None
     matting_info = s3["matting_info"] if s3 else None
 
-    if tech != "E":
-        if matte is None:
-            assert s3 and s3.get("pha_dir"), f"Missing cached PNG matte directory for {ep}"
-            matte = validate_png_matte_dir(s3["pha_dir"], n_frames, verify_decode=True)
-        overlap_pre = subject_border_overlap(matte, border_mask)
-        z_med = z_p90 = None
-        if spec["pop_t"] is None and s4 and os.path.isfile(s4.get("depth_json", "")):
-            with open(s4["depth_json"], "r", encoding="utf-8") as f:
-                curves = json.load(f)
-            z_med = np.asarray(curves["z_med"], dtype=np.float32)
-            z_p90 = np.asarray(curves["z_p90"], dtype=np.float32)
-        elif spec["pop_t"] is not None:
-            print(f"[PROOF][STAGE4] Manual pop_t={spec['pop_t']}s -> depth estimation skipped.", flush=True)
-        obj_pop, z_thresh, pop_info = build_pop_schedule(
-            z_med, fps, spec["manual_z"], spec["default_z"], auto_depth, pop_t=spec["pop_t"], pop_end_t=spec["pop_end_t"],
-            ramp_sec=spec["pop_ramp_sec"], allow_retreat=spec["pop_allow_retreat"], trigger=spec["pop_trigger"],
-            z_p90=z_p90, overlap_px=overlap_pre)
+    if matte is None:
+        assert s3 and s3.get("pha_dir"), f"Missing cached PNG matte directory for {ep}"
+        matte = validate_png_matte_dir(s3["pha_dir"], n_frames, verify_decode=True)
+    overlap_pre = subject_border_overlap(matte, border_mask)
+    z_med = z_p90 = None
+    if spec["pop_t"] is None and s4 and os.path.isfile(s4.get("depth_json", "")):
+        with open(s4["depth_json"], "r", encoding="utf-8") as f:
+            curves = json.load(f)
+        z_med = np.asarray(curves["z_med"], dtype=np.float32)
+        z_p90 = np.asarray(curves["z_p90"], dtype=np.float32)
+    elif spec["pop_t"] is not None:
+        print(f"[PROOF][STAGE4] Manual pop_t={spec['pop_t']}s -> depth estimation skipped.", flush=True)
+    obj_pop, z_thresh, pop_info = build_pop_schedule(
+        z_med, fps, spec["manual_z"], spec["default_z"], auto_depth, pop_t=spec["pop_t"], pop_end_t=spec["pop_end_t"],
+        ramp_sec=spec["pop_ramp_sec"], allow_retreat=spec["pop_allow_retreat"], trigger=spec["pop_trigger"],
+        z_p90=z_p90, overlap_px=overlap_pre)
+
+    fixes_by_frame, fixes_meta = load_frame_fixes(fdir, n_frames, explicit_path=job.get("frame_fixes_path"))
+    if fixes_meta["fixed_frames"]:
+        print(f"[PROOF][FRAME-FIXES] {ep}: loaded {fixes_meta['rule_count']} rule(s) covering "
+              f"{len(fixes_meta['fixed_frames'])} frame(s): {fixes_meta['fixed_frames'][:20]}", flush=True)
 
     # ---- encode graph ------------------------------------------------------------------------------------
     bgm_path = pick_bgm_track(bgm_dir, ep, ep_seed)
-    a_inputs, a_filter, a_map = build_audio_args(in_mp4, probe["has_audio"], bgm_path, dur_sec)
+    loudnorm_on = bool(spec.get("loudnorm_enabled", True))
+    target_lufs = float(spec.get("target_lufs", TARGET_LUFS))
+    a_inputs, a_filter, a_map = build_audio_args(
+        in_mp4, probe["has_audio"], bgm_path, dur_sec, loudnorm=loudnorm_on, target_lufs=target_lufs
+    )
     ff_cmd = ["ffmpeg", "-y", "-v", "warning", "-f", "rawvideo", "-vcodec", "rawvideo",
               "-s", f"{TARGET_W}x{TARGET_H}", "-pix_fmt", "bgr24", "-r", f"{fps:.6f}", "-i", "-"]
     ff_cmd += a_inputs + a_filter + a_map
     ff_cmd += ["-c:v", "libx264", "-crf", "17", "-preset", "slow", "-g", "48", "-keyint_min", "24", "-pix_fmt", "yuv420p",
                "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", stage["mp4"]]
 
-    overlay = build_static_overlay(tech, window_rgba) if tech != "E" else None
+    overlay = build_static_overlay(tech)
     cover_windows = build_cover_windows(dur_sec, cover_t=spec["cover_t"], custom_window=spec["cover_window"])
     best_per_win = [None, None, None]
 
     ts = time.time()
     cap_up = cv2.VideoCapture(work_video)
     proc = subprocess.Popen(ff_cmd, stdin=subprocess.PIPE)
-    prev_keep = prev_alpha = prev_sig = None
-    edge_jitter, overlap_px_frames = [], []
+    prev_keep = prev_alpha = prev_sig = prev_ov_px = None
+    edge_jitter, overlap_px_frames, frame_qc_records, thumbs_bgr = [], [], [], []
+    applied_fixes_log = {}
+    biref_cache = {}
     written = 0
     try:
         for i in range(n_frames):
             ret, fr = cap_up.read()
             assert ret, f"Working video ended early at frame {i}/{n_frames}"
-            alpha_f32 = eff_a = None
-            if tech != "E":
-                alpha_f32, prev_keep = refine_alpha(matte.alpha(i), prev_keep)
-                sig = motion_signature(fr)
-                alpha_f32 = stabilize_alpha(alpha_f32, prev_alpha, sig, prev_sig)
-                if prev_alpha is not None and obj_pop[i] > 0.5:
-                    band = (alpha_f32 > 0.05) & (alpha_f32 < 0.95)
-                    if band.any():
-                        edge_jitter.append(float(np.mean(np.abs(alpha_f32[band] - prev_alpha[band]))))
-                prev_alpha, prev_sig = alpha_f32, sig
-                comp, _, eff_a, ov_px = composite_depth_3d(
-                    fr, alpha_f32, None, tech, z_thresh, window_rgba, border_mask=border_mask,
-                    obj_pop_weight=obj_pop[i], overlay=overlay, linear=spec["composite_linear"], return_overlap_px=True)
-                overlap_px_frames.append(ov_px)
+            alpha_f32, prev_keep = refine_alpha(matte.alpha(i), prev_keep)
+            sig = motion_signature(fr)
+            frame_rules = fixes_by_frame.get(i)
+            pop_w = float(obj_pop[i])
+            applied_a = []
+            if frame_rules:
+                alpha_f32, pop_ovr, applied_a = apply_frame_alpha_fixes(
+                    i, alpha_f32, fr, frame_rules, matte, fdir, n_frames, biref_cache=biref_cache
+                )
+                if pop_ovr is not None:
+                    pop_w = pop_ovr
             else:
-                comp = fr
+                alpha_f32 = stabilize_alpha(alpha_f32, prev_alpha, sig, prev_sig)
+            if prev_alpha is not None and pop_w > 0.5:
+                band = (alpha_f32 > 0.05) & (alpha_f32 < 0.95)
+                if band.any():
+                    edge_jitter.append(float(np.mean(np.abs(alpha_f32[band] - prev_alpha[band]))))
+            comp, _, eff_a, ov_px = composite_depth_3d(
+                fr, alpha_f32, None, tech, z_thresh, border_mask=border_mask,
+                obj_pop_weight=pop_w, overlay=overlay, linear=spec["composite_linear"], return_overlap_px=True)
+            applied_c = []
+            if frame_rules:
+                comp, applied_c = apply_frame_comp_fixes(i, comp, frame_rules, fdir)
+            if applied_a or applied_c:
+                applied_fixes_log[str(i)] = applied_a + applied_c
+
+            rec = analyze_frame_qc(i, fps, alpha_f32, prev_alpha, eff_a, border_mask, ov_px, prev_ov_px, pop_w)
+            frame_qc_records.append(rec)
+            thumbs_bgr.append(cv2.resize(comp, (REVIEW_THUMB_W, REVIEW_THUMB_H), interpolation=cv2.INTER_AREA))
+            overlap_px_frames.append(ov_px)
+            prev_alpha, prev_sig, prev_ov_px = alpha_f32, sig, ov_px
+
             proc.stdin.write(np.ascontiguousarray(comp).tobytes())
             written += 1
 
@@ -2651,10 +3044,33 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None):
         cap_up.release()
         proc.stdin.close()
         proc.wait()
+        if biref_cache:
+            biref_cache.clear()
+            free_vram()
     assert proc.returncode == 0, f"ffmpeg failed on {ep}"
     assert written == n_frames, f"ABORT: wrote {written} frames, expected {n_frames}"
     timings["composite_sec"] = round(time.time() - ts, 1)
     timings["composite_ms_per_frame"] = round(1000 * timings["composite_sec"] / max(1, n_frames), 1)
+
+    # ---- v4.6.0 full-frame 100% QC report, numbered review sheets & suspect triptychs --------------------
+    frame_qc = summarize_frame_qc(ep, frame_qc_records)
+    sheet_paths = build_all_frame_review_sheets(
+        thumbs_bgr, stage_review_dir,
+        suspect_set=frame_qc["suspect_frames"],
+        fixed_set=fixes_meta["fixed_frames"],
+    )
+    del thumbs_bgr
+    triptych_paths = _export_suspect_triptychs_from_files(
+        work_video, stage["mp4"], matte, frame_qc["suspect_details"],
+        os.path.join(stage_review_dir, "suspects"),
+    )
+    frame_qc["review_sheets"] = [os.path.basename(p) for p in sheet_paths]
+    frame_qc["suspect_triptychs"] = [os.path.basename(p) for p in triptych_paths]
+    with open(stage["frame_qc"], "w", encoding="utf-8") as f:
+        json.dump(frame_qc, f, ensure_ascii=False, indent=2)
+    print(f"[PROOF][FRAME-QC] {ep}: audited {frame_qc['total_frames']}/{n_frames} frames (100%) | "
+          f"suspects={frame_qc['suspect_count']} {frame_qc['suspect_frames'][:15]} | "
+          f"sheets={len(sheet_paths)} | triptychs={len(triptych_paths)}", flush=True)
 
     valid_cands = [c for c in best_per_win if c is not None]
     cover_cand_meta = []
@@ -2670,17 +3086,24 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None):
             cover_cand_meta.append({"index": idx_c, "time_sec": round(ts_c, 3), **metrics})
         cv2.imwrite(stage["cover3"], np.hstack(tiles), [int(cv2.IMWRITE_JPEG_QUALITY), 92])
 
-    pop_vis = summarize_pop_visibility(overlap_px_frames, fps, spec["qc_min_pop_frame_px"]) if tech != "E" else None
+    pop_vis = summarize_pop_visibility(overlap_px_frames, fps, spec["qc_min_pop_frame_px"])
     qc_report = run_automated_qc(
         ep=ep, stage_mp4=stage["mp4"], stage_qc_grid_jpg=stage["grid"],
         expected_duration_sec=spec["expected_duration_sec"], expected_fps=spec["expected_fps"],
-        expected_frames=n_frames, matte_frames=len(matte) if matte is not None else None, tech=tech,
-        pop_transitions=pop_info.get("pop_transitions") if tech != "E" else None, pop_visibility=pop_vis,
+        expected_frames=n_frames, matte_frames=len(matte), tech=tech,
+        pop_transitions=pop_info.get("pop_transitions"), pop_visibility=pop_vis,
         min_pop_px=spec["qc_min_pop_px"], min_pop_sec=spec["qc_min_pop_sec"],
         extra_metrics={
             "edge_alpha_jitter_mean": round(float(np.mean(edge_jitter)), 5) if edge_jitter else 0.0,
             "edge_alpha_jitter_p95": round(float(np.percentile(edge_jitter, 95)), 5) if edge_jitter else 0.0,
-            "occlusion_rule": "natural_occlusion(TechE)" if tech == "E" else "virtual_frame_pop_out",
+            "occlusion_rule": "virtual_frame_pop_out",
+            "all_frame_audit": {
+                "total_frames": frame_qc["total_frames"],
+                "suspect_count": frame_qc["suspect_count"],
+                "suspect_frames": frame_qc["suspect_frames"],
+                "review_sheets": frame_qc["review_sheets"],
+                "suspect_triptychs": frame_qc["suspect_triptychs"],
+            },
         },
     )
 
@@ -2706,6 +3129,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None):
             "cache_dir": cache_dir,
             "stage_isolation": bool(job.get("stage_isolation", False)),
             "cache_hits": job.get("cache_hits", {}),
+            "patch_frames_mode": bool(job.get("patch_frames", False)),
         },
         "resources": env_meta.get("resources"),
         "input": {"episode": ep, "folder": os.path.basename(fdir), "source_video": os.path.basename(in_mp4),
@@ -2718,6 +3142,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None):
                    "cover_t": spec["cover_t"], "cover_windows": cover_windows, "composite_linear": spec["composite_linear"]},
         "super_resolution": sr_info,
         "pop": pop_info,
+        "frame_fixes": {**fixes_meta, "applied": applied_fixes_log},
         "models": {"esrgan_url": PINNED_DEPS["esrgan_url"],
                    "esrgan_sha256": sha256_file(ESRGAN_PATH) if sr_info["mode"].startswith("realesrgan") and os.path.exists(ESRGAN_PATH) else None,
                    "birefnet_repo": PINNED_DEPS["birefnet_repo"], "birefnet_rev": birefnet_rev,
@@ -2727,13 +3152,14 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None):
                    "vda_max_res": s4.get("vda_max_res") if s4 else None,
                    "vda_git_sha": s4.get("vda_git_sha") if s4 else None,
                    "vda_ckpt_sha256": s4.get("vda_ckpt_sha256") if s4 else None},
-        "matte": matte.info if matte is not None else None,
+        "matte": matte.info,
         "audio": {"source_audio": probe["has_audio"], "bgm": os.path.basename(bgm_path) if bgm_path else None,
                   "bgm_sha256": sha256_file(bgm_path) if bgm_path and os.path.exists(bgm_path) else None,
-                  "bgm_gain_db": BGM_GAIN_DB, "limiter_db": LIMITER_DB, "limiter_auto_level": False},
+                  "bgm_gain_db": BGM_GAIN_DB, "loudnorm_enabled": loudnorm_on, "target_lufs": target_lufs,
+                  "limiter_db": LIMITER_DB, "limiter_auto_level": False},
         "cover_candidates": cover_cand_meta,
         "qc": qc_report,
-        "outputs": {k: os.path.basename(v) for k, v in finals.items()},
+        "outputs": {**{k: os.path.basename(v) for k, v in finals.items()}, "review_dir": os.path.basename(review_final_dir)},
     }
     manifest["outputs"]["output_sha256"] = sha256_file(stage["mp4"]) if os.path.exists(stage["mp4"]) else None
     with open(stage["manifest"], "w", encoding="utf-8") as f:
@@ -2745,12 +3171,17 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None):
         raise RuntimeError(f"[QC-ABORT] {ep} failed hard QC ({qc_report['failures']}). Existing deliverables left "
                            f"UNTOUCHED. Diagnostic manifest: {failed_manifest}")
 
-    atomic_promote([(stage[k], finals[k]) for k in ("mp4", "cover", "cover3", "grid", "manifest")], require_all=True)
+    atomic_promote([(stage[k], finals[k]) for k in ("mp4", "cover", "cover3", "grid", "frame_qc", "manifest")], require_all=True)
+    if os.path.isdir(stage_review_dir):
+        if os.path.exists(review_final_dir):
+            shutil.rmtree(review_final_dir)
+        shutil.copytree(stage_review_dir, review_final_dir)
     stale = os.path.join(fdir, f"{ep}-render-manifest-FAILED.json")
     if os.path.exists(stale):
         os.remove(stale)
-    print(f"[PROOF][DONE] {ep} | v{PIPELINE_VERSION} | GPU={env_meta.get('gpu_name', GPU_NAME)} | matte={matte.kind if matte else '-'} | "
-          f"pop={pop_info.get('pop_mode')} x{pop_info.get('pop_transitions')} | elapsed={total_elapsed:.1f}s", flush=True)
+    print(f"[PROOF][DONE] {ep} | v{PIPELINE_VERSION} | GPU={env_meta.get('gpu_name', GPU_NAME)} | matte={matte.kind} | "
+          f"pop={pop_info.get('pop_mode')} x{pop_info.get('pop_transitions')} | suspects={frame_qc['suspect_count']} | "
+          f"fixed={len(fixes_meta['fixed_frames'])} | elapsed={total_elapsed:.1f}s", flush=True)
     _write_stage_done(cache_dir, "stage5", {"cache_key": render_key_value or "stage5", "manifest_path": finals["manifest"]})
     return manifest
 
@@ -2793,9 +3224,9 @@ def _run_stage_worker(stage_name, job_path):
     if stage_name == "stage5":
         s1 = _read_stage_done(cache_dir, "stage1", keys["stage1"])
         assert s1 is not None, "Stage 1 cache missing before Stage 5"
-        s2 = _read_stage_done(cache_dir, "stage2", keys["stage2"]) if spec["tech"] != "E" else None
-        s3 = _read_stage_done(cache_dir, "stage3", keys["stage3"]) if spec["tech"] != "E" else None
-        s4 = _read_stage_done(cache_dir, "stage4", keys["stage4"]) if (spec["tech"] != "E" and spec["pop_t"] is None) else None
+        s2 = _read_stage_done(cache_dir, "stage2", keys["stage2"])
+        s3 = _read_stage_done(cache_dir, "stage3", keys["stage3"])
+        s4 = _read_stage_done(cache_dir, "stage4", keys["stage4"]) if spec["pop_t"] is None else None
         _exec_stage5(job, s1, s2, s3, s4)
         return 0
     raise ValueError(f"Unknown stage: {stage_name}")
@@ -2832,13 +3263,20 @@ def _invoke_stage_subprocess(stage_name, job):
 # =========================================================================================================
 # Episode render
 # =========================================================================================================
-def render_key(spec, bgm_path, matting_engine, auto_depth, repo_sha):
+def render_key(spec, bgm_path, matting_engine, auto_depth, repo_sha, frame_fixes_sha256=None):
     """Identity of a render: same key + passed QC + complete deliverables => reusable."""
+    if frame_fixes_sha256 is None and spec.get("folder"):
+        ff_p = os.path.join(spec["folder"], "frame_fixes.json")
+        if os.path.isfile(ff_p):
+            frame_fixes_sha256 = sha256_file(ff_p)
     payload = {
         "pipeline_version": PIPELINE_VERSION, "repo_sha": repo_sha, "source_sha256": spec.get("source_sha256"),
         "config": spec.get("config"), "tech": spec["tech"], "bgm": os.path.basename(bgm_path) if bgm_path else None,
         "bgm_sha256": sha256_file(bgm_path) if bgm_path and os.path.exists(bgm_path) else None,
         "deps": PINNED_DEPS, "matting_engine": matting_engine, "auto_depth": auto_depth,
+        "loudnorm_enabled": bool(spec.get("loudnorm_enabled", True)),
+        "target_lufs": float(spec.get("target_lufs", TARGET_LUFS)),
+        "frame_fixes_sha256": frame_fixes_sha256,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
@@ -2850,6 +3288,7 @@ def deliverable_paths(fdir, ep, dur_sec):
         "cover": os.path.join(fdir, f"{ep}-封面底图-PlanB.jpg"),
         "cover3": os.path.join(fdir, f"{ep}-封面3选1-PlanB.jpg"),
         "grid": os.path.join(fdir, f"{ep}-质检拼图-{grid:g}fps.jpg"),
+        "frame_qc": os.path.join(fdir, f"{ep}-frame-qc.json"),
         "manifest": os.path.join(fdir, f"{ep}-render-manifest.json"),
     }
 
@@ -2870,9 +3309,9 @@ def is_reusable(spec, key):
 def process_episode(
     spec,
     bgm_dir,
-    window_rgba,
-    matting_engine,
-    auto_depth,
+    window_rgba=None,
+    matting_engine="matanyone2",
+    auto_depth=True,
     render_key_value=None,
     isolated_stages=True,
     cache_root=None,
@@ -2880,11 +3319,14 @@ def process_episode(
     clear_cache=False,
     monitor=None,
     allow_upstream_matting_fallback=False,
+    export_review_cache_flag=False,
+    patch_frames=False,
+    frame_fixes_path=None,
 ):
     t0 = time.time()
     ep, fdir, tech, in_mp4 = spec["episode"], spec["folder"], spec["tech"], spec["source_video"]
     cache_dir = episode_cache_dir(ep, cache_root=cache_root)
-    if clear_cache and os.path.exists(cache_dir):
+    if clear_cache and not patch_frames and os.path.exists(cache_dir):
         shutil.rmtree(cache_dir)
     os.makedirs(cache_dir, exist_ok=True)
 
@@ -2894,7 +3336,15 @@ def process_episode(
     timings = {}
     cache_hits = {}
 
-    print(f"\n================ [PLAN B v{PIPELINE_VERSION} | {GPU_NAME} | isolated={use_subproc}] {ep} "
+    if patch_frames:
+        s1_chk = _read_stage_done(cache_dir, "stage1", keys["stage1"])
+        s3_chk = _read_stage_done(cache_dir, "stage3", keys["stage3"])
+        if not (s1_chk and s3_chk and os.path.isdir(s3_chk.get("pha_dir", ""))):
+            review_cache_src = os.path.join(fdir, REVIEW_CACHE_DIRNAME)
+            print(f"[PROOF][PATCH-FRAMES] Restoring review cache from {review_cache_src} -> {cache_dir}", flush=True)
+            restore_review_cache(review_cache_src, cache_dir)
+
+    print(f"\n================ [PLAN B v{PIPELINE_VERSION} | {GPU_NAME} | isolated={use_subproc} | patch={patch_frames}] {ep} "
           f"({os.path.basename(fdir)}, Tech={tech}, Source={os.path.basename(in_mp4)}) ================", flush=True)
 
     job = {
@@ -2909,6 +3359,8 @@ def process_episode(
         "stage_isolation": use_subproc,
         "allow_upstream_matting_fallback": allow_upstream_matting_fallback,
         "install_log": dict(INSTALL_LOG),
+        "patch_frames": bool(patch_frames),
+        "frame_fixes_path": frame_fixes_path,
     }
 
     # ---- Stage 1 -----------------------------------------------------------------------------------------
@@ -2920,6 +3372,8 @@ def process_episode(
         cache_hits["stage1"] = True
         timings["stage1_sec"] = 0.0
     else:
+        if patch_frames:
+            raise FileNotFoundError(f"[PATCH-FRAMES] {ep} stage1 cache missing or stale in {cache_dir}.")
         cache_hits["stage1"] = False
         ts = time.time()
         if use_subproc:
@@ -2930,16 +3384,18 @@ def process_episode(
             s1, _ = _exec_stage1(job)
         timings["stage1_sec"] = round(time.time() - ts, 1)
 
-    s2 = s3 = s4 = None
     matte_src = None
-    if tech != "E":
-        # ---- Stage 2 (BiRefNet first-frame mask) ---------------------------------------------------------
-        if monitor:
-            monitor.set_stage(f"{ep}:stage2")
-        s2 = _read_stage_done(cache_dir, "stage2", keys["stage2"])
-        if s2 and os.path.isfile(s2.get("mask_png", "")):
-            print(f"[PROOF][CACHE-HIT] {ep} stage2 -> first_mask.png", flush=True)
-            cache_hits["stage2"] = True
+    # ---- Stage 2 (BiRefNet first-frame mask) -------------------------------------------------------------
+    if monitor:
+        monitor.set_stage(f"{ep}:stage2")
+    s2 = _read_stage_done(cache_dir, "stage2", keys["stage2"])
+    if s2 and os.path.isfile(s2.get("mask_png", "")):
+        print(f"[PROOF][CACHE-HIT] {ep} stage2 -> first_mask.png", flush=True)
+        cache_hits["stage2"] = True
+        timings["stage2_sec"] = 0.0
+    else:
+        if patch_frames:
+            cache_hits["stage2"] = "skipped_patch_frames"
             timings["stage2_sec"] = 0.0
         else:
             cache_hits["stage2"] = False
@@ -2952,56 +3408,61 @@ def process_episode(
                 s2, _ = _exec_stage2(job, s1)
             timings["stage2_sec"] = round(time.time() - ts, 1)
 
-        # ---- Stage 3 (MatAnyone2/1 full-clip continuous streaming -> lossless PNGs on disk) --------------
-        if monitor:
-            monitor.set_stage(f"{ep}:stage3")
-        s3 = _read_stage_done(cache_dir, "stage3", keys["stage3"])
-        s3_valid = False
-        if s3 and s3.get("pha_dir") and os.path.isdir(s3["pha_dir"]):
-            try:
-                validate_png_matte_dir(s3["pha_dir"], int(s1["n_frames"]), verify_decode=False)
-                s3_valid = True
-            except Exception:
-                s3_valid = False
-        if s3_valid:
-            print(f"[PROOF][CACHE-HIT] {ep} stage3 -> {s1['n_frames']} lossless PNGs in pha/", flush=True)
-            cache_hits["stage3"] = True
-            timings["matting_sec"] = 0.0
+    # ---- Stage 3 (MatAnyone2/1 full-clip continuous streaming -> lossless PNGs on disk) ------------------
+    if monitor:
+        monitor.set_stage(f"{ep}:stage3")
+    s3 = _read_stage_done(cache_dir, "stage3", keys["stage3"])
+    s3_valid = False
+    if s3 and s3.get("pha_dir") and os.path.isdir(s3["pha_dir"]):
+        try:
+            validate_png_matte_dir(s3["pha_dir"], int(s1["n_frames"]), verify_decode=False)
+            s3_valid = True
+        except Exception:
+            s3_valid = False
+    if s3_valid:
+        print(f"[PROOF][CACHE-HIT] {ep} stage3 -> {s1['n_frames']} lossless PNGs in pha/", flush=True)
+        cache_hits["stage3"] = True
+        timings["matting_sec"] = 0.0
+    else:
+        if patch_frames:
+            raise FileNotFoundError(f"[PATCH-FRAMES] {ep} stage3 matte PNG cache missing or stale in {cache_dir}.")
+        cache_hits["stage3"] = False
+        ts = time.time()
+        if use_subproc:
+            _invoke_stage_subprocess("stage3", job)
+            s3 = _read_stage_done(cache_dir, "stage3", keys["stage3"])
+            assert s3 is not None, f"Stage 3 subprocess did not write stage3.done.json for {ep}"
         else:
-            cache_hits["stage3"] = False
+            s3, matte_src, _ = _exec_stage3(job, s1, s2)
+        timings["matting_sec"] = round(time.time() - ts, 1)
+
+    # ---- Stage 4 (Video-Depth-Anything at max_res=960 -> compact stage4_depth.json) ----------------------
+    s4 = None
+    if spec["pop_t"] is None:
+        if monitor:
+            monitor.set_stage(f"{ep}:stage4")
+        s4 = _read_stage_done(cache_dir, "stage4", keys["stage4"])
+        if s4 and os.path.isfile(s4.get("depth_json", "")):
+            print(f"[PROOF][CACHE-HIT] {ep} stage4 -> stage4_depth.json", flush=True)
+            cache_hits["stage4"] = True
+            timings["depth_sec"] = 0.0
+        else:
+            if patch_frames:
+                raise FileNotFoundError(f"[PATCH-FRAMES] {ep} stage4 depth cache missing or stale in {cache_dir}.")
+            cache_hits["stage4"] = False
             ts = time.time()
             if use_subproc:
-                _invoke_stage_subprocess("stage3", job)
-                s3 = _read_stage_done(cache_dir, "stage3", keys["stage3"])
-                assert s3 is not None, f"Stage 3 subprocess did not write stage3.done.json for {ep}"
+                _invoke_stage_subprocess("stage4", job)
+                s4 = _read_stage_done(cache_dir, "stage4", keys["stage4"])
+                assert s4 is not None, f"Stage 4 subprocess did not write stage4.done.json for {ep}"
             else:
-                s3, matte_src, _ = _exec_stage3(job, s1, s2)
-            timings["matting_sec"] = round(time.time() - ts, 1)
+                s4, _ = _exec_stage4(job, s1, s3, matte_src=matte_src)
+            timings["depth_sec"] = round(time.time() - ts, 1)
+    else:
+        print(f"[PROOF][STAGE4] Manual pop_t={spec['pop_t']}s -> depth estimation skipped.", flush=True)
+        cache_hits["stage4"] = "skipped_manual_pop_t"
 
-        # ---- Stage 4 (Video-Depth-Anything at max_res=518 -> compact stage4_depth.json) ------------------
-        if spec["pop_t"] is None:
-            if monitor:
-                monitor.set_stage(f"{ep}:stage4")
-            s4 = _read_stage_done(cache_dir, "stage4", keys["stage4"])
-            if s4 and os.path.isfile(s4.get("depth_json", "")):
-                print(f"[PROOF][CACHE-HIT] {ep} stage4 -> stage4_depth.json", flush=True)
-                cache_hits["stage4"] = True
-                timings["depth_sec"] = 0.0
-            else:
-                cache_hits["stage4"] = False
-                ts = time.time()
-                if use_subproc:
-                    _invoke_stage_subprocess("stage4", job)
-                    s4 = _read_stage_done(cache_dir, "stage4", keys["stage4"])
-                    assert s4 is not None, f"Stage 4 subprocess did not write stage4.done.json for {ep}"
-                else:
-                    s4, _ = _exec_stage4(job, s1, s3, matte_src=matte_src)
-                timings["depth_sec"] = round(time.time() - ts, 1)
-        else:
-            print(f"[PROOF][STAGE4] Manual pop_t={spec['pop_t']}s -> depth estimation skipped.", flush=True)
-            cache_hits["stage4"] = "skipped_manual_pop_t"
-
-    # ---- Stage 5 (Lightweight 1-frame-at-a-time 1080P composite + audio + cover + hard QC + promote) -----
+    # ---- Stage 5 (Lightweight 1-frame-at-a-time 1080P composite + full-frame QC + fixes + promote) -------
     if monitor:
         monitor.set_stage(f"{ep}:stage5")
     job["timings"] = timings
@@ -3014,6 +3475,11 @@ def process_episode(
             manifest = json.load(f)
     else:
         manifest = _exec_stage5(job, s1, s2, s3, s4, matte_src=matte_src)
+
+    if export_review_cache_flag:
+        dst_rc = os.path.join(fdir, REVIEW_CACHE_DIRNAME)
+        copied = export_review_cache(cache_dir, dst_rc)
+        print(f"[PROOF][REVIEW-CACHE] Exported {len(copied)} item(s) -> {dst_rc}", flush=True)
 
     # On full success, clean up local episode cache unless --keep-cache was requested (on failure, cache is
     # deliberately preserved so --only-failed resumes without re-running completed GPU stages).
@@ -3057,7 +3523,7 @@ def preflight_episodes(base_dir, episodes, cli_source_override=None, probe_sourc
                   f"| {spec.get('probe', {}).get('width')}x{spec.get('probe', {}).get('height')} @ {spec['expected_fps']}fps "
                   f"| {spec.get('probe', {}).get('frames')} frames = {spec['expected_duration_sec']}s "
                   f"| audio={spec.get('probe', {}).get('has_audio')} | tech={spec['tech']} | trigger={spec['pop_trigger']} "
-                  f"| sr={spec['sr_strength']}", flush=True)
+                  f"| sr={spec['sr_strength']} | loudnorm={spec['loudnorm_enabled']}({spec['target_lufs']}LUFS)", flush=True)
             for w in spec["warnings"]:
                 print(f"      [WARN] {w}", flush=True)
             specs.append(spec)
@@ -3108,6 +3574,13 @@ def main():
                         help="Opt-in fallback to high-RAM upstream MatAnyone.process_video if streaming fails")
     parser.add_argument("--monitor-log", default=None, help="Write 5s RAM/VRAM/disk resource probe to this file")
     parser.add_argument("--monitor-interval", type=float, default=5.0, help="Resource probe interval in seconds (default 5.0)")
+    # v4.6 frame-indexed review & repair controls
+    parser.add_argument("--export-review-cache", action="store_true",
+                        help="Persist Stage 1-4 cache into {ep_folder}/_review_cache for future fast --patch-frames")
+    parser.add_argument("--patch-frames", action="store_true",
+                        help="Fast frame-indexed repair mode: restore _review_cache, apply frame_fixes.json, re-composite Stage 5 only (CPU-only unless re_segment_birefnet is used)")
+    parser.add_argument("--frame-fixes", default=None,
+                        help="Optional explicit path to frame_fixes.json (single-episode only)")
     # Internal worker dispatch for isolated stage subprocesses
     parser.add_argument("--run-stage", choices=["stage1", "stage2", "stage3", "stage4", "stage5"], default=None,
                         help=argparse.SUPPRESS)
@@ -3127,6 +3600,8 @@ def main():
     if not episodes:
         print("[PLAN] Nothing to render.", flush=True)
         return 0
+    if args.frame_fixes and len(episodes) > 1:
+        raise ValueError("--frame-fixes can only be used when rendering a single episode.")
 
     specs, failures = preflight_episodes(args.base_dir, episodes, cli_source_override=args.source_video)
     if args.preflight_only:
@@ -3134,16 +3609,27 @@ def main():
               f"(preflight-only, no GPU run).", flush=True)
         return 1 if failures else 0
 
+    # Determine if GPU is actually required (pure CPU --patch-frames skips GPU check & pip deps!)
+    needs_gpu = not args.patch_frames
+    if args.patch_frames:
+        for spec in specs:
+            _, fm = load_frame_fixes(spec["folder"], int(spec["probe"]["frames"]), explicit_path=args.frame_fixes)
+            if fm["needs_gpu"]:
+                needs_gpu = True
+                break
+
     monitor = ResourceMonitor(log_path=args.monitor_log, interval_sec=args.monitor_interval, work_dir=args.cache_dir or WORK_DIR)
     if args.monitor_log:
         monitor.start()
         print(f"[PROOF][MONITOR] Logging RAM/VRAM/Disk every {args.monitor_interval:g}s -> {args.monitor_log}", flush=True)
 
     try:
-        monitor.set_stage("gpu_check_and_deps")
-        verify_gpu_runtime()
-        ensure_dependencies(args.matting_engine)
-        window_rgba = make_photographic_window_frame()
+        if needs_gpu:
+            monitor.set_stage("gpu_check_and_deps")
+            verify_gpu_runtime()
+            ensure_dependencies(args.matting_engine)
+        else:
+            print("[PROOF][PATCH-FRAMES] Pure CPU frame-indexed repair mode (0 GPU required).", flush=True)
         repo_sha = get_git_head_sha(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
         if args.check_streaming_matting and specs:
@@ -3159,8 +3645,9 @@ def main():
         for spec in specs:
             ep = spec["episode"]
             bgm = pick_bgm_track(args.bgm_dir, ep, int(re.search(r"(\d+)$", ep).group(1)) if re.search(r"(\d+)$", ep) else sum(ord(c) for c in ep))
-            key = render_key(spec, bgm, args.matting_engine, not args.no_auto_depth, repo_sha)
-            if not args.force and is_reusable(spec, key):
+            ff_sha = sha256_file(args.frame_fixes) if (args.frame_fixes and os.path.isfile(args.frame_fixes)) else None
+            key = render_key(spec, bgm, args.matting_engine, not args.no_auto_depth, repo_sha, frame_fixes_sha256=ff_sha)
+            if not args.force and not args.patch_frames and is_reusable(spec, key):
                 print(f"[PLAN] {ep}: identical passed render already delivered -> reused (use --force to re-render).", flush=True)
                 results[ep] = {"status": "passed", "reused": True, "render_key": key}
                 continue
@@ -3168,7 +3655,7 @@ def main():
                 process_episode(
                     spec,
                     args.bgm_dir,
-                    window_rgba,
+                    None,
                     args.matting_engine,
                     not args.no_auto_depth,
                     render_key_value=key,
@@ -3178,6 +3665,9 @@ def main():
                     clear_cache=args.clear_cache,
                     monitor=monitor if args.monitor_log else None,
                     allow_upstream_matting_fallback=args.allow_upstream_matting_fallback,
+                    export_review_cache_flag=args.export_review_cache,
+                    patch_frames=args.patch_frames,
+                    frame_fixes_path=args.frame_fixes,
                 )
                 results[ep] = {"status": "passed", "render_key": key}
             except Exception as e:
