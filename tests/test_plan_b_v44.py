@@ -70,10 +70,10 @@ class TestPreflight(unittest.TestCase):
             os.makedirs(ep_dir)
             open(os.path.join(ep_dir, "3D-03-初版成片.mp4"), "wb").close()
             with open(os.path.join(ep_dir, "制作说明.md"), "w", encoding="utf-8") as f:
-                f.write("手法 A 上下纯黑；参考 20 秒 版本")
+                f.write("手法 F1 手机圆角框；参考 20 秒 版本")
             spec = r.resolve_episode_spec("3D-03", ep_dir)
             self.assertIsNone(spec["expected_duration_sec"])          # filled from the real clip at preflight
-            self.assertEqual(spec["tech"], "B")                       # preset, not the notes
+            self.assertEqual(spec["tech"], "A")                       # preset, not the notes
             self.assertTrue(any("notes_tech_conflict" in w for w in spec["warnings"]))
 
     def test_config_vs_source_conflicts(self):
@@ -135,8 +135,6 @@ class TestQC(unittest.TestCase):
         rep = r.evaluate_qc_metrics(GOOD_PROBE, -2.0, 10.0, 24.0, tech="A", pop_visibility=real,
                                     expected_frames=240, video_frames=240, pop_transitions=1)
         self.assertTrue(rep["passed"], rep["failures"])
-        rep = r.evaluate_qc_metrics(GOOD_PROBE, -2.0, 10.0, 24.0, tech="E", pop_visibility=none)
-        self.assertTrue(rep["passed"], rep["failures"])           # natural occlusion rule
 
     def test_pop_flicker_fails(self):
         rep = r.evaluate_qc_metrics(GOOD_PROBE, -2.0, 10.0, 24.0, pop_transitions=5)
@@ -244,27 +242,14 @@ class TestOverlays(unittest.TestCase):
 
     def _comp(self, tech, alpha=None, pop=1.0):
         return r.composite_depth_3d(self.scene, self.zero if alpha is None else alpha, None, tech, 0.5,
-                                    r.make_photographic_window_frame(), obj_pop_weight=pop)[0]
+                                    obj_pop_weight=pop)[0]
 
-    def test_c_soft_edge_applied_once(self):
-        win = r.make_photographic_window_frame()
-        a = win[:, :, 3] / 255.0
-        ys, xs = np.where(np.abs(a - 0.5) < 0.03)
-        y, x = ys[0], xs[0]
-        out = self._comp("C")
-        contribution = (128 - out[y, x, 0]) / (128 - float(win[y, x, 0]))
-        self.assertAlmostEqual(contribution, a[y, x], delta=0.02)
-
-    def test_a_b_edges_stay_sharp(self):
+    def test_a_edges_stay_sharp(self):
         out = self._comp("A")
         self.assertEqual(int(out[418, 500, 0]), 0)
         self.assertEqual(int(out[419, 500, 0]), 128)
-        out = self._comp("B")
-        self.assertEqual(int(out[900, 313, 0]), 255)
-        self.assertEqual(int(out[900, 312, 0]), 128)
 
-    def test_d_stroke_and_f2_brackets_survive(self):
-        self.assertEqual(tuple(self._comp("D")[212, 500]), (195, 200, 205))
+    def test_f2_brackets_survive(self):
         self.assertEqual(int(self._comp("F2")[212, 150, 0]), 255)
         self.assertEqual(int(self._comp("F2")[100, 500, 0]), int(round(128 * 0.85)))   # 15% dim outside
         self.assertEqual(int(self._comp("F2")[900, 500, 0]), 128)                       # window untouched
@@ -279,26 +264,13 @@ class TestOverlays(unittest.TestCase):
         alpha[150:260, 100:220] = 1.0
         scene = self.scene.copy()
         scene[150:260, 100:220] = (40, 140, 240)
-        out = r.composite_depth_3d(scene, alpha, None, "F2", 0.5, r.make_photographic_window_frame(), obj_pop_weight=1.0)[0]
+        out = r.composite_depth_3d(scene, alpha, None, "F2", 0.5, obj_pop_weight=1.0)[0]
         np.testing.assert_allclose(out[212, 150].astype(float), (40, 140, 240), atol=3)
-
-    def test_polaroid_quarter_res_blur_matches_full_res(self):
-        rng = np.random.default_rng(0)
-        frame = cv2.GaussianBlur(rng.integers(0, 255, (H, W, 3), dtype=np.uint8), (0, 0), 6)
-        bg = cv2.GaussianBlur(frame, (65, 65), 28)
-        bg = (bg.astype(np.float32) * 0.28 + np.array([40, 36, 33], dtype=np.float32) * 0.72).astype(np.uint8)
-        canvas = bg.copy()
-        cv2.rectangle(canvas, (94, 165), (1002, 1775), (12, 12, 12), -1)
-        legacy = cv2.GaussianBlur(canvas, (25, 25), 10).astype(np.float32)
-        st = r._polaroid_static()
-        new = r._polaroid_colors(frame, st)
-        outside = ~st["card"]
-        self.assertLess(np.abs(new - legacy)[outside].mean(), 3.0)
 
     def test_shadow_never_darkens_the_open_window(self):
         alpha = self.zero.copy()
         alpha[300:1400, 300:800] = 1.0
-        for tech in ("A", "B", "D", "F1", "F2"):
+        for tech in ("A", "F1", "F2"):
             out = self._comp(tech, alpha)
             np.testing.assert_array_equal(out[900:1000, 820:900], self.scene[900:1000, 820:900])
 
@@ -375,19 +347,18 @@ class TestMatteRefinement(unittest.TestCase):
         fg = np.zeros((H, W, 3), np.float32); fg[:] = fg_col
         bg = np.zeros((H, W, 3), np.float32); bg[:] = bg_col
         img = (fg * alpha[..., None] + bg * (1 - alpha[..., None])).astype(np.uint8)
-        win = r.make_photographic_window_frame()
-        out = r.composite_depth_3d(img, alpha, None, tech, 0.5, win, obj_pop_weight=1.0)[0]
-        ov = r.build_static_overlay(tech, win)
+        out = r.composite_depth_3d(img, alpha, None, tech, 0.5, obj_pop_weight=1.0)[0]
+        ov = r.build_static_overlay(tech)
         ideal = fg * alpha[..., None] + ov["O"] * (1 - alpha[..., None])
         legacy = img.astype(np.float32) * alpha[..., None] + ov["O"] * (1 - alpha[..., None])
         band = (alpha > 0.2) & (alpha < 0.8) & (ov["Fa"] > 0.99)
         band[region_rows:, :] = False
         return np.abs(out - ideal)[band].mean(), np.abs(legacy - ideal)[band].mean()
 
-    def test_white_fur_on_black_bar_and_dark_fur_on_white_line(self):
+    def test_white_fur_on_black_bar_and_f1_bezel(self):
         new, old = self._edge_error((235, 240, 245), (60, 200, 60), "A", 419)
         self.assertLess(new, old * 0.5)
-        new, old = self._edge_error((30, 30, 35), (200, 220, 230), "B", H)
+        new, old = self._edge_error((235, 240, 245), (60, 200, 60), "F1", 152)
         self.assertLess(new, old * 0.6)
 
     def test_soft_fur_survives_and_noise_removed(self):
@@ -556,7 +527,7 @@ class TestEndToEndCPU(unittest.TestCase):
             self.assertEqual(fails, {})
             spec = specs[0]
             key = r.render_key(spec, None, "matanyone2", True, "test")
-            m = r.process_episode(spec, None, r.make_photographic_window_frame(), "matanyone2", True, key)
+            m = r.process_episode(spec, None, None, "matanyone2", True, key)
             self.assertTrue(m["qc"]["passed"], m["qc"]["failures"])
             self.assertEqual(m["qc"]["video_frames"], n)
             self.assertEqual(m["super_resolution"]["mode"], "reuse_source")
@@ -576,7 +547,7 @@ class TestEndToEndCPU(unittest.TestCase):
             shutil.rmtree(td, ignore_errors=True)
 
 
-# Also include v4.5 regression tests so CI running test_plan_b_v44.py executes the full v4.5 suite automatically.
+# Also include v4.5 & v4.6 regression tests so CI running test_plan_b_v44.py executes the full suite automatically.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_plan_b_v45 import (  # noqa: E402, F401
     TestDependencyHygieneAndMonitor,
@@ -584,6 +555,12 @@ from test_plan_b_v45 import (  # noqa: E402, F401
     TestNotebookAndDocsV45,
     TestStageCacheKeys,
     TestSubprocessStageIsolationAndCacheResume,
+)
+from test_plan_b_v46 import (  # noqa: E402, F401
+    TestAllFrameAuditAndReviewSheets,
+    TestEndToEndReviewCacheAndPatchFrames,
+    TestFrameIndexedFixes,
+    TestTechConsolidationV46,
 )
 
 if __name__ == "__main__":

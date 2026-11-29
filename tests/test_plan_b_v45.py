@@ -84,7 +84,7 @@ class TestStageCacheKeys(unittest.TestCase):
         base_spec = {
             "source_sha256": "sha_src_1",
             "sr_strength": 0.7,
-            "tech": "B",
+            "tech": "F1",
             "pop_t": None,
             "probe": {"width": 1080, "height": 1920, "codec": "h264", "rotation": 0},
         }
@@ -201,7 +201,7 @@ class TestSubprocessStageIsolationAndCacheResume(unittest.TestCase):
             pha_dir = os.path.join(ep_cache, "pha")
             os.makedirs(pha_dir, exist_ok=True)
 
-            # Seed synthetic Stage 2 + Stage 3 disk PNG mattes (cat crossing Tech B left/right white lines at x=313..333, 747..767)
+            # Seed synthetic Stage 2 + Stage 3 disk PNG mattes (3D-03 is Tech A in v4.6.0: rises over top black bar < 419)
             mask_png = os.path.join(ep_cache, "first_mask.png")
             cv2.imwrite(mask_png, np.zeros((H, W), np.uint8))
             r._write_stage_done(ep_cache, "stage2", {
@@ -209,9 +209,8 @@ class TestSubprocessStageIsolationAndCacheResume(unittest.TestCase):
             })
             for i in range(n):
                 a = np.zeros((H, W), np.uint8)
-                # Grows wide across both Tech B vertical white lines (x=313..333 and x=747..767) in second half
-                half_w = int(120 + 360 * i / (n - 1))
-                a[500:1450, max(0, 540 - half_w):min(W, 540 + half_w)] = 255
+                top = int(900 - 700 * i / (n - 1))
+                a[top:top + 700, 340:740] = 255
                 cv2.imwrite(os.path.join(pha_dir, f"{i:05d}.png"), a, [int(cv2.IMWRITE_PNG_COMPRESSION), 1])
             r._write_stage_done(ep_cache, "stage3", {
                 "cache_key": keys["stage3"],
@@ -238,7 +237,7 @@ class TestSubprocessStageIsolationAndCacheResume(unittest.TestCase):
             mon = r.ResourceMonitor(log_path=mon_log, interval_sec=0.5, work_dir=td).start()
             try:
                 m = r.process_episode(
-                    spec, None, r.make_photographic_window_frame(), "matanyone2", True,
+                    spec, None, None, "matanyone2", True,
                     render_key_value=key, isolated_stages=True, cache_root=cache_root, keep_cache=True, monitor=mon,
                 )
             finally:
@@ -257,7 +256,7 @@ class TestSubprocessStageIsolationAndCacheResume(unittest.TestCase):
 
             # Second run with preserved cache must hit stage1 cache as well
             m2 = r.process_episode(
-                spec, None, r.make_photographic_window_frame(), "matanyone2", True,
+                spec, None, None, "matanyone2", True,
                 render_key_value=key, isolated_stages=True, cache_root=cache_root, keep_cache=False,
             )
             self.assertTrue(m2["qc"]["passed"], m2["qc"]["failures"])
