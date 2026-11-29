@@ -1,13 +1,16 @@
 """
-Plan B v4.7.0 Frame-Indexed Targeted Repair & Auto-Repair Closed Loop (with Rollback + repair_history.jsonl).
+Plan B v4.7.5 Frame-Indexed Targeted Repair & Auto-Repair Closed Loop (with Rollback + repair_history.jsonl).
 
 Capabilities:
+  - Strict CPU vs GPU isolation (`allow_gpu=False` NEVER triggers BiRefNet or SAM2)
   - Contiguous anomaly span merging (merge_anomaly_spans)
-  - Automatic multi-round repair planning & escalation (plan_auto_repair_actions):
-      * Round 1: interpolate_alpha / tighten_edge / fill_holes
-      * Round 2: re_segment_birefnet / ref_pha fusion
-      * Round 3+: sam2_relocate (if enabled, with explicit fallback to BiRefNet)
-  - Strict before/after comparison & automatic rollback (evaluate_repair_acceptance)
+  - Automatic multi-round staged repair planning & escalation (plan_auto_repair_actions):
+      * Round 1: non-destructive CPU fixes (flow_guided_interpolate / interpolate_alpha for short spans,
+                 tighten_edge, fill_holes, cached ref_pha blend)
+      * Round 2: GPU re_segment_birefnet (when allow_gpu=True) or stronger CPU tighten/fill
+      * Round 3+: GPU sam2_relocate (when allow_gpu=True & enable_sam2=True, with clean fallback to BiRefNet)
+  - Strict before/after comparison, BOTH prev & next neighbor non-degradation guard, anti-BiRefNet
+    self-verification bias check & automatic rollback (evaluate_repair_acceptance)
   - Permanent audit log in `{ep}-repair-history.jsonl`
   - Manual `frame_fixes.json` + `_review_cache` export/restore
 """
@@ -28,6 +31,7 @@ REVIEW_CACHE_DIRNAME = "_review_cache"
 
 VALID_FIX_ACTIONS = (
     "interpolate_alpha",
+    "flow_guided_interpolate",
     "tighten_edge",
     "fill_holes",
     "override_pop",
@@ -36,6 +40,8 @@ VALID_FIX_ACTIONS = (
     "replace_alpha",
     "replace_frame",
 )
+
+GPU_FIX_ACTIONS = ("re_segment_birefnet", "sam2_relocate")
 
 
 def _sha256_file(path, chunk_size=1024 * 1024):
@@ -107,14 +113,24 @@ def merge_anomaly_spans(frame_indices, max_gap=1, pad=0, n_frames=None):
     return spans
 
 
-def plan_auto_repair_actions(suspect_details, n_frames, round_idx=1, enable_sam2=False, ref_pha_dir=None):
+def plan_auto_repair_actions(suspect_details, n_frames, round_idx=1, enable_sam2=False,
+                             ref_pha_dir=None, allow_gpu=True, use_flow_interp=False):
     """
     Map suspect frames (grouped into contiguous spans) to deterministic repair rules for auto-repair round `round_idx`.
-    Escalates gently across rounds:
-      - Round 1: fast non-destructive fixes (interpolate_alpha for short flickers, tighten_edge for ghosting,
-                 fill_holes / cached ref_pha blend for BiRefNet misses)
-      - Round 2: re_segment_birefnet / stronger tighten_edge
-      - Round 3+: sam2_relocate (if enable_sam2) for persistent severe misses
+    v4.7.5 staged escalation:
+      - Round 1 (CPU / fast):
+          * 1-frame flicker/drop -> interpolate_alpha (or flow_guided_interpolate if enabled)
+          * 2-4 frame contiguous span -> flow_guided_interpolate (when enabled) or interpolate_alpha
+          * border_ghosting / floating_blob -> tighten_edge
+          * birefnet_miss / birefnet_fp -> cached ref_pha blend if available, else fill_holes
+          * fg_area_jump (short <=4 frames) -> interpolate_alpha (NEVER triggers GPU in Round 1!)
+      - Round 2 (Escalation):
+          * allow_gpu=True -> re_segment_birefnet + stronger tighten_edge
+          * allow_gpu=False -> stronger CPU tighten_edge / fill_holes / interpolate_alpha
+      - Round 3+ (Heavy Escalation):
+          * allow_gpu=True & enable_sam2 -> sam2_relocate
+          * allow_gpu=True -> high-blend re_segment_birefnet
+          * allow_gpu=False -> no further GPU strategy (returns empty if no CPU strategy left)
     """
     if not suspect_details:
         return {}
@@ -129,61 +145,115 @@ def plan_auto_repair_actions(suspect_details, n_frames, round_idx=1, enable_sam2
             reasons.update(by_frame_info.get(f_idx, {}).get("reasons", []))
 
         rules = []
-        if ("alpha_flicker" in reasons or "flow_flicker" in reasons or "pop_drop" in reasons) and span_len <= 4 and round_idx == 1:
-            rules.append({
-                "action": "interpolate_alpha",
-                "from": max(0, start - 1),
-                "to": min(n_frames - 1, end + 1),
-                "_run_start": start,
-                "_run_end": end,
-            })
-        if "border_ghosting" in reasons or "floating_blob" in reasons:
-            low = 0.25 if round_idx == 1 else 0.32
-            rules.append({
-                "action": "tighten_edge",
-                "low": low,
-                "high": 0.80,
-                "erode_px": 1 if round_idx >= 2 else 0,
-                "_run_start": start,
-                "_run_end": end,
-            })
-        if "birefnet_miss" in reasons or "birefnet_fp" in reasons or "fg_area_jump" in reasons:
-            if round_idx >= 3 and enable_sam2:
-                rules.append({"action": "sam2_relocate", "_run_start": start, "_run_end": end})
-            elif round_idx == 1 and ref_pha_dir:
-                # Use already-computed Stage 3.5 reference mask if saved on disk, else fill_holes
-                rules.append({"action": "fill_holes", "max_hole_frac": 0.025, "close_px": 3,
-                              "_run_start": start, "_run_end": end})
-            else:
-                rules.append({"action": "re_segment_birefnet", "blend": 0.75 if round_idx == 1 else 0.90,
-                              "_run_start": start, "_run_end": end})
+        temporal_issue = bool(reasons & {"alpha_flicker", "flow_flicker", "pop_drop", "fg_area_jump"})
+        biref_issue = bool(reasons & {"birefnet_miss", "birefnet_fp"})
+        edge_issue = bool(reasons & {"border_ghosting", "floating_blob"})
+
+        if round_idx == 1:
+            if temporal_issue and span_len <= 4:
+                act_interp = "flow_guided_interpolate" if (use_flow_interp and span_len >= 2) else "interpolate_alpha"
+                rules.append({
+                    "action": act_interp,
+                    "from": max(0, start - 1),
+                    "to": min(n_frames - 1, end + 1),
+                    "_run_start": start,
+                    "_run_end": end,
+                })
+            if edge_issue:
+                rules.append({
+                    "action": "tighten_edge",
+                    "low": 0.25,
+                    "high": 0.80,
+                    "erode_px": 0,
+                    "_run_start": start,
+                    "_run_end": end,
+                })
+            if biref_issue or (temporal_issue and span_len > 4):
+                rules.append({
+                    "action": "fill_holes",
+                    "max_hole_frac": 0.025,
+                    "close_px": 3,
+                    "_run_start": start,
+                    "_run_end": end,
+                })
+        elif round_idx == 2:
+            if edge_issue:
+                rules.append({
+                    "action": "tighten_edge",
+                    "low": 0.32,
+                    "high": 0.78,
+                    "erode_px": 1,
+                    "_run_start": start,
+                    "_run_end": end,
+                })
+            if allow_gpu:
+                rules.append({
+                    "action": "re_segment_birefnet",
+                    "blend": 0.80,
+                    "_run_start": start,
+                    "_run_end": end,
+                })
+            elif not rules:
+                rules.append({
+                    "action": "fill_holes",
+                    "max_hole_frac": 0.035,
+                    "close_px": 4,
+                    "_run_start": start,
+                    "_run_end": end,
+                })
+        else:
+            if allow_gpu and enable_sam2 and (biref_issue or temporal_issue):
+                rules.append({"action": "sam2_relocate", "blend": 0.85, "_run_start": start, "_run_end": end})
+            elif allow_gpu:
+                rules.append({"action": "re_segment_birefnet", "blend": 0.92, "_run_start": start, "_run_end": end})
+            elif span_len <= 6:
+                rules.append({
+                    "action": "interpolate_alpha",
+                    "from": max(0, start - 1),
+                    "to": min(n_frames - 1, end + 1),
+                    "_run_start": start,
+                    "_run_end": end,
+                })
+
         if not rules:
-            rules.append({"action": "fill_holes", "max_hole_frac": 0.02, "_run_start": start, "_run_end": end})
+            if round_idx == 1:
+                rules.append({"action": "fill_holes", "max_hole_frac": 0.02, "_run_start": start, "_run_end": end})
+            else:
+                continue
 
         for f_idx in range(start, end + 1):
-            # If a cached BiRefNet reference PNG exists on disk for round 1 birefnet_miss, blend it directly
             f_rules = list(rules)
-            if round_idx == 1 and ref_pha_dir and ("birefnet_miss" in reasons or "birefnet_fp" in reasons):
+            if round_idx == 1 and ref_pha_dir and biref_issue:
                 rp = os.path.join(ref_pha_dir, f"{f_idx:05d}.png")
                 if os.path.isfile(rp):
                     f_rules = [{"action": "replace_alpha", "path": rp, "blend": 0.75,
-                                "_run_start": start, "_run_end": end}]
+                                "_from_birefnet_ref": True, "_run_start": start, "_run_end": end}]
             plan[f_idx] = f_rules
     return plan
 
 
-def evaluate_repair_acceptance(before_score, after_score, before_vetoes, after_vetoes, neighbor_score_delta=0.0):
+def evaluate_repair_acceptance(before_score, after_score, before_vetoes, after_vetoes,
+                               neighbor_score_delta=0.0, prev_neighbor_delta=0.0,
+                               self_verify_biased=False, independent_evidence_ok=True):
     """
-    Rollback guard: accept a repaired frame ONLY if:
-      1. Veto count strictly decreased (e.g. 1 -> 0), OR
-      2. Veto count did not increase AND 12D score improved by > 0.05 AND neighbor frame didn't degrade > 0.35.
-    Otherwise reject & roll back to previous alpha.
+    v4.7.5 Rollback guard: accept a repaired frame ONLY if:
+      1. Both previous and next neighbor frames do NOT degrade beyond tolerance;
+      2. If `self_verify_biased` (BiRefNet repaired a frame verified by BiRefNet), independent edge/temporal
+         evidence (`independent_evidence_ok`) MUST confirm non-degradation;
+      3. Veto count strictly decreased (e.g. 1 -> 0), OR veto count did not increase AND 12D score improved > 0.05.
+    Otherwise reject & roll back candidate alpha (never blocks final MP4 delivery).
     """
-    if after_vetoes < before_vetoes and neighbor_score_delta >= -0.5:
-        return True, f"accepted(vetoes {before_vetoes}->{after_vetoes}, score {before_score:.2f}->{after_score:.2f})"
-    if after_vetoes <= before_vetoes and (after_score > before_score + 0.05) and neighbor_score_delta >= -0.35:
-        return True, f"accepted(score {before_score:.2f}->{after_score:.2f}, nbr_delta={neighbor_score_delta:+.2f})"
-    return False, f"rollback(vetoes {before_vetoes}->{after_vetoes}, score {before_score:.2f}->{after_score:.2f}, nbr_delta={neighbor_score_delta:+.2f})"
+    worst_nbr = min(float(neighbor_score_delta), float(prev_neighbor_delta))
+    if self_verify_biased and not independent_evidence_ok:
+        return False, (f"rollback(birefnet_self_verify_guard: independent edge/temporal degraded; "
+                       f"score {before_score:.2f}->{after_score:.2f})")
+    if after_vetoes < before_vetoes and worst_nbr >= -0.5:
+        return True, (f"accepted(vetoes {before_vetoes}->{after_vetoes}, score {before_score:.2f}->{after_score:.2f}, "
+                      f"nbr_min={worst_nbr:+.2f})")
+    if after_vetoes <= before_vetoes and (after_score > before_score + 0.05) and worst_nbr >= -0.35:
+        return True, (f"accepted(score {before_score:.2f}->{after_score:.2f}, nbr_min={worst_nbr:+.2f})")
+    return False, (f"rollback(vetoes {before_vetoes}->{after_vetoes}, score {before_score:.2f}->{after_score:.2f}, "
+                   f"nbr_min={worst_nbr:+.2f})")
 
 
 def append_repair_history(history_path, record):
@@ -209,7 +279,7 @@ def load_frame_fixes(fdir, n_frames, explicit_path=None):
         action = str(rule.get("action", "")).strip()
         if action not in VALID_FIX_ACTIONS:
             raise ValueError(f"Unknown frame fix action '{action}' (valid: {VALID_FIX_ACTIONS})")
-        if action in ("re_segment_birefnet", "sam2_relocate"):
+        if action in GPU_FIX_ACTIONS:
             needs_gpu = True
         idxs = parse_frame_spec(rule.get("frames", []), n_frames)
         if not idxs:
@@ -230,7 +300,9 @@ def load_frame_fixes(fdir, n_frames, explicit_path=None):
 
 
 def apply_frame_alpha_fixes(idx, alpha_f32, frame_bgr, rules, matte, fdir, n_frames,
-                            biref_cache=None, align_fn=None, fill_holes_fn=None, biref_fn=None):
+                            biref_cache=None, align_fn=None, fill_holes_fn=None, biref_fn=None,
+                            allow_gpu=True, sam2_repo=None, sam2_rev="main",
+                            flow_engine=None, frame_reader_fn=None):
     """Apply alpha-domain fixes for frame `idx` only. Returns (new_alpha_f32, pop_override_or_None, applied_actions)."""
     a = alpha_f32.astype(np.float32)
     pop_override = None
@@ -246,6 +318,23 @@ def apply_frame_alpha_fixes(idx, alpha_f32, frame_bgr, rules, matte, fdir, n_fra
                 w = float(np.clip((idx - f_from) / float(f_to - f_from), 0.0, 1.0))
                 a = matte.alpha(f_from) * (1.0 - w) + matte.alpha(f_to) * w
             applied.append(f"interpolate_alpha({f_from}->{f_to})")
+        elif act == "flow_guided_interpolate":
+            f_from = int(rule["from"]) if rule.get("from") is not None else max(0, rule["_run_start"] - 1)
+            f_to = int(rule["to"]) if rule.get("to") is not None else min(n_frames - 1, rule["_run_end"] + 1)
+            if f_from == f_to:
+                a = matte.alpha(f_from)
+                applied.append(f"flow_guided_interpolate({f_from})")
+            else:
+                w = float(np.clip((idx - f_from) / float(f_to - f_from), 0.0, 1.0))
+                p_fr = frame_reader_fn(f_from) if frame_reader_fn is not None else None
+                n_fr = frame_reader_fn(f_to) if frame_reader_fn is not None else None
+                if flow_engine is not None and p_fr is not None and n_fr is not None:
+                    a = flow_engine.flow_guided_interpolate(p_fr, frame_bgr, n_fr,
+                                                            matte.alpha(f_from), matte.alpha(f_to), weight=w)
+                    applied.append(f"flow_guided_interpolate({f_from}->{f_to})")
+                else:
+                    a = matte.alpha(f_from) * (1.0 - w) + matte.alpha(f_to) * w
+                    applied.append(f"interpolate_alpha_fallback({f_from}->{f_to})")
         elif act == "tighten_edge":
             low = float(rule.get("low", 0.25))
             high = float(rule.get("high", 0.80))
@@ -268,13 +357,20 @@ def apply_frame_alpha_fixes(idx, alpha_f32, frame_bgr, rules, matte, fdir, n_fra
             pop_override = float(np.clip(rule.get("value", 1.0), 0.0, 1.0))
             applied.append(f"override_pop({pop_override:.2f})")
         elif act == "re_segment_birefnet":
+            if not allow_gpu:
+                raise RuntimeError("CPU Patch mode forbids GPU action 're_segment_birefnet'. Use GPU Patch mode instead.")
             blend = float(np.clip(rule.get("blend", 1.0), 0.0, 1.0))
             assert biref_fn is not None, "biref_fn required for re_segment_birefnet"
             seg = biref_fn(frame_bgr, biref_cache if biref_cache is not None else {})
             a = np.clip(seg * blend + a * (1.0 - blend), 0.0, 1.0).astype(np.float32)
             applied.append(f"re_segment_birefnet(blend={blend:.2f})")
         elif act == "sam2_relocate":
-            seg, status = sam2_relocate_frame(frame_bgr, a, cache_holder=biref_cache)
+            if not allow_gpu:
+                raise RuntimeError("CPU Patch mode forbids GPU action 'sam2_relocate'. Use GPU Patch mode instead.")
+            kwargs = {"cache_holder": biref_cache, "revision": sam2_rev}
+            if sam2_repo:
+                kwargs["model_id"] = sam2_repo
+            seg, status = sam2_relocate_frame(frame_bgr, a, **kwargs)
             if seg is not None:
                 blend = float(np.clip(rule.get("blend", 0.85), 0.0, 1.0))
                 a = np.clip(seg * blend + a * (1.0 - blend), 0.0, 1.0).astype(np.float32)

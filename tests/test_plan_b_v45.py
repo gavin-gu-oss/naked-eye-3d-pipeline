@@ -89,9 +89,14 @@ class TestStageCacheKeys(unittest.TestCase):
             "probe": {"width": 1080, "height": 1920, "codec": "h264", "rotation": 0},
         }
         k1 = r.stage_cache_keys(base_spec, "matanyone2")
-        # Changing tech or pop_t must NOT invalidate stages 1..4 (instant stage-5 re-composite!)
+        # Changing tech or pop_t must NOT invalidate stages 1..4 (instant stage-5 re-composite!),
+        # while stage35 depends on border_mask(tech) so changing tech reasonably invalidates stage35 only.
+        k_pop_only = r.stage_cache_keys({**base_spec, "pop_t": 5.2}, "matanyone2")
+        self.assertEqual(k1, k_pop_only)
         k_tweak = r.stage_cache_keys({**base_spec, "tech": "A", "pop_t": 5.2}, "matanyone2")
-        self.assertEqual(k1, k_tweak)
+        for s in ("stage1", "stage2", "stage3", "stage4"):
+            self.assertEqual(k1[s], k_tweak[s])
+        self.assertNotEqual(k1["stage35"], k_tweak["stage35"])
 
         # Changing matting engine invalidates stages 3..4, preserves stages 1..2
         k_m1 = r.stage_cache_keys(base_spec, "matanyone1")
@@ -239,6 +244,7 @@ class TestSubprocessStageIsolationAndCacheResume(unittest.TestCase):
                 m = r.process_episode(
                     spec, None, None, "matanyone2", True,
                     render_key_value=key, isolated_stages=True, cache_root=cache_root, keep_cache=True, monitor=mon,
+                    birefnet_verify=False,
                 )
             finally:
                 mon.stop()
@@ -258,6 +264,7 @@ class TestSubprocessStageIsolationAndCacheResume(unittest.TestCase):
             m2 = r.process_episode(
                 spec, None, None, "matanyone2", True,
                 render_key_value=key, isolated_stages=True, cache_root=cache_root, keep_cache=False,
+                birefnet_verify=False,
             )
             self.assertTrue(m2["qc"]["passed"], m2["qc"]["failures"])
             self.assertTrue(m2["cache"]["cache_hits"]["stage1"])

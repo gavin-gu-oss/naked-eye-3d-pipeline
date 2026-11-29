@@ -190,8 +190,8 @@ class TestEndToEndReviewCacheAndPatchFrames(unittest.TestCase):
             cache_root = os.path.join(td, "cache")
             ep_dir = os.path.join(base, "3D-07-测试")
             os.makedirs(ep_dir)
-            make_clip(os.path.join(ep_dir, "3D-07-初版成片.mp4"), seconds=2.0, audio=(2.0, 0.9))
-            n = 48
+            make_clip(os.path.join(ep_dir, "3D-07-初版成片.mp4"), seconds=2.5, audio=(2.5, 0.9))
+            n = 60
 
             specs, fails = r.preflight_episodes(base, ["3D-07"])
             self.assertEqual(fails, {})
@@ -233,6 +233,7 @@ class TestEndToEndReviewCacheAndPatchFrames(unittest.TestCase):
             m1 = r.process_episode(
                 spec, None, None, "matanyone2", True, render_key_value=key1,
                 isolated_stages=True, cache_root=cache_root, keep_cache=False, export_review_cache_flag=True,
+                birefnet_verify=False,
             )
             self.assertTrue(m1["qc"]["passed"], m1["qc"]["failures"])
             self.assertIn(36, m1["qc"]["all_frame_audit"]["suspect_frames"])

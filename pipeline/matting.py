@@ -1,12 +1,13 @@
 """
-Plan B v4.7.0 Independent Matting Cross-Verification (BiRefNet Stage 3.5) & Lazy SAM2 Anomaly Relocator.
+Plan B v4.7.5 Independent Matting Cross-Verification (BiRefNet Stage 3.5) & Lazy SAM2 Anomaly Relocator.
 
 Core principle:
   - Production model (MatAnyone2) and independent verification model (BiRefNet) are strictly separated.
+  - All BiRefNet & SAM2 calls honor unified `models/model_lock.json` revisions and record resolved commit SHAs.
   - BiRefNet runs FP16 batched over all frames (0 new pip dependencies; ~20s for 240 frames on L4) to catch
     persistent missing ears/paws or persistent background false positives that temporal metrics alone miss.
   - SAM2 is NEVER loaded on healthy frames; it is lazily loaded only inside anomaly repair when enabled,
-    with explicit warning & clean fallback to BiRefNet if unavailable.
+    with explicit warning & clean fallback to BiRefNet if unavailable, and explicitly unloadable to cap VRAM.
 """
 import gc
 import json
@@ -87,8 +88,8 @@ def stage35_birefnet_verify(work_video, matte_src, out_json_path, ref_pha_dir=No
                             batch_size=BIREFNET_VERIFY_BATCH, save_ref_threshold=0.88):
     """
     Stage 3.5: Run BiRefNet 1024x1024 FP16 batched over ALL frames of work_video and cross-check against matte_src.
-    Saves compact per-frame metrics JSON to out_json_path and (optionally) saves reference PNG masks ONLY for
-    discrepancy frames (core_iou < save_ref_threshold) to keep disk overhead minimal.
+    Saves compact per-frame metrics JSON (including actual resolved model commit SHA) to out_json_path and
+    (optionally) saves reference PNG masks ONLY for discrepancy frames (core_iou < save_ref_threshold).
     """
     import torch
     import torch.nn.functional as F
@@ -106,9 +107,12 @@ def stage35_birefnet_verify(work_video, matte_src, out_json_path, ref_pha_dir=No
     model = AutoModelForImageSegmentation.from_pretrained(
         birefnet_repo, revision=birefnet_rev, trust_remote_code=True
     ).to(device).eval()
+    precision = "fp16" if device.type == "cuda" else "fp32"
     if device.type == "cuda":
         model = model.half()
-    print(f"[PROOF][STAGE3.5] BiRefNet independent full-frame verifier loaded (batch={batch_size}).", flush=True)
+    resolved_rev = getattr(getattr(model, "config", None), "_commit_hash", None) or birefnet_rev
+    print(f"[PROOF][STAGE3.5] BiRefNet independent full-frame verifier loaded "
+          f"(repo={birefnet_repo}, rev={resolved_rev}, batch={batch_size}, precision={precision}).", flush=True)
 
     if ref_pha_dir:
         os.makedirs(ref_pha_dir, exist_ok=True)
@@ -179,7 +183,13 @@ def stage35_birefnet_verify(work_video, matte_src, out_json_path, ref_pha_dir=No
 
     payload = {
         "verifier": "BiRefNet",
+        "verifier_repo": birefnet_repo,
+        "verifier_rev_requested": birefnet_rev,
+        "verifier_rev_resolved": resolved_rev,
+        "precision": precision,
+        "expected_frames": int(n_frames),
         "total_frames": len(metrics_per_frame),
+        "coverage_ratio": round(len(metrics_per_frame) / float(max(1, n_frames)), 4),
         "saved_ref_frames": saved_refs,
         "elapsed_sec": round(time.time() - t0, 1),
         "frames": metrics_per_frame,
@@ -192,10 +202,31 @@ def stage35_birefnet_verify(work_video, matte_src, out_json_path, ref_pha_dir=No
     return payload
 
 
-def sam2_relocate_frame(frame_bgr, hint_alpha_f32, cache_holder=None, model_id=SAM2_DEFAULT_MODEL):
+def unload_repair_models(cache_holder, keep_keys=()):
+    """Explicitly release lazily loaded GPU repair models (BiRefNet / SAM2) to prevent VRAM co-residency."""
+    if not cache_holder:
+        return
+    keep = set(keep_keys or ())
+    removed = False
+    for k in ("model", "tf", "sam2_model", "sam2_processor", "sam2_device"):
+        if k in cache_holder and k not in keep:
+            cache_holder.pop(k, None)
+            removed = True
+    if removed:
+        gc.collect()
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+                torch.cuda.ipc_collect()
+        except Exception:
+            pass
+
+
+def sam2_relocate_frame(frame_bgr, hint_alpha_f32, cache_holder=None, model_id=SAM2_DEFAULT_MODEL, revision="main"):
     """
     Lazy SAM2 anomaly relocator for severe missing-body / ear-loss frames only.
-    Derives a bounding box + positive center prompt from hint_alpha_f32 (e.g. BiRefNet or neighbor mask).
+    Unloads co-resident BiRefNet before loading SAM2 to prevent VRAM spikes.
     Returns (mask_f32_or_None, status_str). Never silently fakes SAM2; cleanly reports fallback if unavailable.
     """
     holder = cache_holder if cache_holder is not None else {}
@@ -203,12 +234,16 @@ def sam2_relocate_frame(frame_bgr, hint_alpha_f32, cache_holder=None, model_id=S
         import torch
         from PIL import Image
         if "sam2_model" not in holder:
+            # Release BiRefNet if currently resident in VRAM before loading SAM2
+            if "model" in holder:
+                unload_repair_models(holder, keep_keys=("birefnet_resolved_rev", "sam2_resolved_rev"))
             from transformers import Sam2Model, Sam2Processor
             device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
             holder["sam2_device"] = device
-            holder["sam2_processor"] = Sam2Processor.from_pretrained(model_id)
-            holder["sam2_model"] = Sam2Model.from_pretrained(model_id).to(device).eval()
-            print(f"[PROOF][SAM2] Lazy-loaded {model_id} on {device} for anomaly relocation.", flush=True)
+            holder["sam2_processor"] = Sam2Processor.from_pretrained(model_id, revision=revision)
+            holder["sam2_model"] = Sam2Model.from_pretrained(model_id, revision=revision).to(device).eval()
+            holder["sam2_resolved_rev"] = getattr(getattr(holder["sam2_model"], "config", None), "_commit_hash", None) or revision
+            print(f"[PROOF][SAM2] Lazy-loaded {model_id}@{holder['sam2_resolved_rev']} on {device} for anomaly relocation.", flush=True)
 
         ys, xs = np.where(hint_alpha_f32 > 0.5)
         if len(xs) < 50:
@@ -228,7 +263,6 @@ def sam2_relocate_frame(frame_bgr, hint_alpha_f32, cache_holder=None, model_id=S
         with torch.no_grad():
             outputs = model(**inputs)
         masks = proc.post_process_masks(outputs.pred_masks.cpu(), inputs["original_sizes"])[0]
-        # Pick highest-IoU mask
         scores = outputs.iou_scores.cpu().numpy().reshape(-1)
         best_idx = int(np.argmax(scores))
         best_mask = masks[0, best_idx].numpy().astype(np.float32)

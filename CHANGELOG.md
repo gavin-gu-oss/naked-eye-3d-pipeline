@@ -5,6 +5,16 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.7.5] - 2026-11-29
+
+### Fixed & Improved
+- **CI Regression & 3-Mode Isolation**: Fixed all 4 CI failures (`torch.nn` stub, Stage 3.5 unexpected GPU trigger in offline subprocess tests, `stage35` cache-key dependency assertion, and `v46` test clip length). Explicitly separated `full_render`, `cpu_patch`, and `gpu_patch` modes so `cpu_patch` never touches GPU models.
+- **Unified Model Version Lock (`models/model_lock.json`)**: Centralized version pins for MatAnyone2/1, BiRefNet, SAM2.1, Video-Depth-Anything, RAFT Small, and Real-ESRGAN (with optional SHA256 verification). Recorded resolved commits for Stage 3.5 & Stage 5 and added explicit VRAM unloading between repair models.
+- **On-Demand Forward-Backward Optical Flow**: Prevented fast cat motion, occlusions, and scene cuts from triggering false `alpha_flicker` vetoes without doubling normal-frame compute; added `flow_guided_interpolate` for motion-compensated span repair.
+- **Auto-Repair Closed-Loop Fixes**: Removed premature `round_accepted == 0` early break so Round 1->2->3 escalation always executes; unified `refine_alpha` baseline before/after repair; added dual-neighbor (prev + next) optical-flow non-degradation checks and anti-BiRefNet self-verification bias guard.
+- **Single Final MP4 Encoding**: When `--auto-repair` is enabled, the initial pass runs as a fast in-memory preview + 100% QC audit without launching `ffmpeg`, encoding the final MP4 only once after all repairs finish.
+- **Non-Blocking 12D Targets, 4 Coverage Metrics & Quality Summary**: Clarified `visual_score_blocks_delivery: false` in `profiles/*.json`, split 4 coverage metrics, and emitted `{ep}-quality-summary.json`.
+
 ## [4.7.0] - 2026-11-29
 
 ### 1. 6 大核心模块解耦（`pipeline/`）+ 双质量档位配置（`profiles/`）
