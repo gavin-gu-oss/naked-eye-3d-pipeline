@@ -3,7 +3,7 @@
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/gavin-gu-oss/naked-eye-3d-pipeline/blob/main/notebooks/PlanB_Colab_Runner.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-End-to-end **Naked-Eye 3D** pet short-video production skill and cinema-grade GPU post-production pipeline (**Plan B v4.7.5**). See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+End-to-end **Naked-Eye 3D** pet short-video production skill and cinema-grade GPU post-production pipeline (**Plan B v4.7.6**). See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
 
 ## What Makes Plan B v4.7 Different
 
@@ -77,9 +77,9 @@ naked-eye-3d-pipeline/
 │   ├── v4.5.0-usage-issues.md                # v4.5.0 run feedback log
 │   └── v4.6.0-requirements.md                # v4.6.0 spec & frame-indexed repair design
 ├── notebooks/
-│   └── PlanB_Colab_Runner.ipynb              # One-click Colab batch runner (v4.7.5 profiles, 12D QC & auto-repair)
+│   └── PlanB_Colab_Runner.ipynb              # One-click Colab batch runner (v4.7.6 profiles, 12D QC & auto-repair)
 ├── scripts/
-│   └── plan_b_render_v4.py                   # Plan B v4.7.5 unified CLI & backward-compatible facade
+│   └── plan_b_render_v4.py                   # Plan B v4.7.6 unified CLI & backward-compatible facade
 └── tests/
     ├── test_plan_b_v41.py                    # v4.1 API regression (P0-1 .. P1-5)
     ├── test_plan_b_v44.py                    # v4.4 audit regression + auto-imports v4.5/v4.6/v4.7 for CI

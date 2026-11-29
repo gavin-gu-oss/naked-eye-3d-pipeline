@@ -14,6 +14,21 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-11-29 19:30] v4.7.6 热修复：修复 Stage 5 RAFT 光流 FP16/FP32 grid_sample 类型冲突崩溃
+- **更新时间**：2026-11-29 19:30（UTC+8）
+- **更新人**：Gemini（按顾朋反馈的 Colab L4 第三轮实跑根因修复）
+- **版本 / Commit**：`v4.7.6`（基于 `27ccbe3` 提交并推送至 `main`）
+- **更新内容**：
+  1. `pipeline/qc.py` 中 `OpticalFlowEngine` 加载 `torchvision.models.optical_flow.raft_small` 时移除 `.half()`，模型权重与输入张量统一使用原生 **FP32**（`torchvision_raft_small_fp32`），避免与 RAFT 内部 FP32 采样坐标在 cuDNN `grid_sample` 中产生 `Half vs Float` 类型冲突崩溃。
+  2. `tests/test_plan_b_v47.py` 新增 `test_raft_small_uses_fp32_not_half` 回归守卫，防止后续误改回 `.half()`。
+  3. 递增版本号至 `4.7.6`，同步更新 `pipeline/__init__.py`、`scripts/plan_b_render_v4.py`、`notebooks/PlanB_Colab_Runner.ipynb`、`tests/test_plan_b_v41.py`、`CHANGELOG.md`、`README.md` 与本留痕台账。
+- **更新原因**：Colab L4 实跑 `v4.7.5` 时，Stage 5 首次调用 RAFT 光流质检即因 FP16 特征与内部 FP32 采样网格不匹配导致 cuDNN `grid_sample` 必现崩溃；`raft_small` 在 `272×480` 下 FP32 显存与耗时极低，改为原生 FP32 即可彻底根治。
+- **变更文件**：`pipeline/qc.py`、`pipeline/__init__.py`、`scripts/plan_b_render_v4.py`、`notebooks/PlanB_Colab_Runner.ipynb`、`tests/test_plan_b_v41.py`、`tests/test_plan_b_v47.py`、`CHANGELOG.md`、`README.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：仅修复 Stage 5 GPU 光流推理精度与版本标识，不影响 Stage 1–4 缓存（Colab 可直接复用既有缓存重跑 Stage 5）；回滚点 `27ccbe3`（v4.7.5）。
+- **验收状态**：本机全量 `py_compile` 与防退化断言检查通过；推送后由 GitHub Actions `cpu-regression` 自动复验，随后在 Colab L4 直接重跑 `3D-07` 验证 Stage 5 通过。
+
+---
+
 ### [2026-11-29 18:30] v4.7.5 工程稳定性、统一模型锁、光流防误判、修复闭环与一次性编码升级
 - **更新时间**：2026-11-29 18:30（UTC+8）
 - **更新人**：Gemini（综合第三方源码/CI 审查意见与顾朋确认方案实施）

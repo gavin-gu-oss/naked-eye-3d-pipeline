@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Plan B v4.7.5 Maximum-Quality Naked-Eye 3D Renderer (NVIDIA L4 minimum; A100 fallback; T4 banned)
+Plan B v4.7.6 Maximum-Quality Naked-Eye 3D Renderer (NVIDIA L4 minimum; A100 fallback; T4 banned)
 
 v4.7.0 = 6-module pipeline/ architecture + standard/premium profiles + BiRefNet full-frame independent cross-check
          (Stage 3.5) + torchvision native RAFT optical-flow temporal audit + 12D S/A/B/C/D veto-first scorecard +
@@ -2064,7 +2064,7 @@ def stage_cache_keys(spec, matting_engine):
     """
     probe = spec.get("probe") or {}
     s1 = _hash_dict({
-        "v": "4.7.5",
+        "v": "4.7.6",
         "source_sha256": spec.get("source_sha256"),
         "sr_strength": round(float(spec.get("sr_strength", DEFAULT_SR_STRENGTH)), 4),
         "stage1_mode": plan_stage1(probe, spec.get("sr_strength", DEFAULT_SR_STRENGTH)) if probe else "unknown",
@@ -2605,7 +2605,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
         "final_suspect_count": frame_qc["suspect_count"],
     }
 
-    # ---- v4.7.5 --auto-repair closed loop: staged escalation + unified refine baseline + dual-neighbor guard ---
+    # ---- v4.7.6 --auto-repair closed loop: staged escalation + unified refine baseline + dual-neighbor guard ---
     if auto_repair_on and frame_qc["suspect_details"] and max_repair_rounds > 0:
         repaired_dir = os.path.join(cache_dir, "repaired_pha")
         if os.path.exists(repaired_dir):
