@@ -19,11 +19,11 @@ Most AI naked-eye 3D videos bake borders into the video generator prompt, causin
 3. **Production vs. Verification Model Separation + RAFT Optical Flow (v4.7)**:
    - **Stage 3 (Production)**: [pq-yang/MatAnyone2](https://github.com/pq-yang/MatAnyone2) `0079197` streaming lossless PNG mattes (`DiskMatteSource`, O(1) RAM).
    - **Stage 3.5 (Independent Verification)**: [ZhengPeng7/BiRefNet](https://github.com/zhengpeng7/birefnet) `1024x1024` FP16 batched cross-check (`--birefnet-verify`, 0 new pip deps) catching persistent missing ears/paws & background false positives.
-   - **Optical-Flow Temporal Audit**: `torchvision.models.optical_flow.raft_small` FP16 on CUDA GPU (0 new pip deps; CPU fallback: OpenCV `DISOpticalFlow`) distinguishing fast cat movement from true matting flicker.
+   - **Optical-Flow Temporal Audit**: `torchvision.models.optical_flow.raft_small` in native **FP32** on CUDA GPU (0 new pip deps, avoiding cuDNN `grid_sample` FP16/FP32 mismatch; CPU fallback: OpenCV `DISOpticalFlow`) with on-demand forward-backward occlusion & scene-cut verification.
 4. **12-Dimension S/A/B/C/D Veto-First Scorecard & 100% Numbered Review Pack (v4.7)**:
-   - Every frame (`#000`–`#N-1`) is scored across 12 interpretable dimensions with **Veto-First hard gates** (severe defects always force `D / FAIL`), written to `{ep}-frame-qc.json`, and stamped onto 8×5 numbered review sheets (`{ep}-全帧复核/sheet_*.jpg`) plus full-res `[Raw | Alpha | Composited]` suspect triptychs.
+   - Every frame (`#000`–`#N-1`) is scored across 12 interpretable dimensions with non-blocking severity flags (severe defects flag `D / FAIL` for repair priority without blocking final MP4 delivery), 4 explicit coverage metrics, `{ep}-frame-qc.json`, `{ep}-quality-summary.json`, 8×5 numbered review sheets (`{ep}-全帧复核/sheet_*.jpg`), and full-res `[Raw | Alpha | Composited]` suspect triptychs.
 5. **Auto-Repair Closed Loop (`--auto-repair`) & Frame-Indexed Manual Patch (`--patch-frames`)**:
-   - `--auto-repair` merges contiguous anomaly spans, escalates repairs across rounds (with optional lazy `--enable-sam2` anomaly relocator falling back cleanly to BiRefNet), verifies before/after + neighbor non-degradation with automatic rollback, and logs every attempt to `{ep}-repair-history.jsonl`.
+   - `--auto-repair` runs a fast in-memory preview audit first (no redundant intermediate MP4 encode), merges contiguous anomaly spans, escalates repairs across rounds (unified `refine_alpha` baseline, dual-neighbor optical-flow non-degradation + anti-BiRefNet self-verification rollback guard, optional lazy `--enable-sam2` with VRAM unloading), logs every attempt to `{ep}-repair-history.jsonl`, and **encodes the final MP4 only once**.
    - Manual `frame_fixes.json` + `--patch-frames` + `--export-review-cache` allows instant CPU-only targeted edits on exact frame indices without re-running Stage 1–4.
 6. **Technique Consolidation (`A / F1 / F2`) + Localized `pop_region` + Unified `-16 LUFS` Audio**:
    - Crisp `1080x1920` overlays (`A`, `F1`, `F2`) with optional `pop_region` (`all` | `top_only` | `bottom_only`), `-16 LUFS` loudnorm + `-3 dB` hard limiter (`True Peak <= -1.0 dBTP` after AAC), and strict hard QC + atomic delivery.
@@ -50,7 +50,7 @@ Most AI naked-eye 3D videos bake borders into the video generator prompt, causin
 
 ### CLI
 
-`--episodes ...`, `--profile standard|premium`, `--birefnet-verify` / `--no-birefnet-verify`, `--optical-flow` / `--no-optical-flow`, `--auto-repair`, `--max-repair-rounds`, `--enable-sam2`, `--export-review-cache`, `--patch-frames`, `--frame-fixes`, `--preflight-only`, `--only-failed`, `--force`, `--cache-dir`, `--keep-cache`, `--clear-cache`, `--no-stage-isolation`, `--monitor-log`, `--monitor-interval`, `--allow-upstream-matting-fallback`, `--check-streaming-matting`, `--source-video`, `--matting-engine`, `--no-auto-depth`.
+`--episodes ...`, `--profile standard|premium`, `--birefnet-verify` / `--no-birefnet-verify`, `--optical-flow` / `--no-optical-flow`, `--auto-repair`, `--max-repair-rounds`, `--enable-sam2`, `--export-review-cache`, `--patch-frames`, `--gpu-patch`, `--frame-fixes`, `--preflight-only`, `--only-failed`, `--force`, `--cache-dir`, `--keep-cache`, `--clear-cache`, `--no-stage-isolation`, `--monitor-log`, `--monitor-interval`, `--allow-upstream-matting-fallback`, `--check-streaming-matting`, `--source-video`, `--matting-engine`, `--no-auto-depth`.
 
 ## Repository Structure
 
@@ -62,6 +62,8 @@ naked-eye-3d-pipeline/
 ├── LICENSE
 ├── requirements.txt                          # Mirrors PINNED_PIP_PKGS (tests enforce it)
 ├── .github/workflows/cpu-regression.yml      # CPU regression on every push
+├── models/
+│   └── model_lock.json                       # Unified model version lock & optional SHA256 checks
 ├── profiles/
 │   ├── standard.json                         # 10s standard profile (12D weights/thresholds, max 3 repair rounds)
 │   └── premium.json                          # 20s premium profile (stricter thresholds, max 5 rounds, lazy SAM2)

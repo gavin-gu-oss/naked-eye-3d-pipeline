@@ -14,6 +14,21 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-11-29 20:10] 文档同步：更新 SKILL.md、README.md 与云盘《视频制作全流程.md》至 Plan B v4.7.6
+- **更新时间**：2026-11-29 20:10（UTC+8）
+- **更新人**：Gemini（按顾朋指令同步视频流程文档）
+- **版本 / Commit**：`v4.7.6` 文档同步（基于 `2765ebc` 提交并推送至 `main`）
+- **更新内容**：
+  1. `SKILL.md` 从 `v4.5.0` 完整升级至 `v4.7.6`：同步 6 模块架构、`models/model_lock.json`、双质量档位、手法收敛 `A/F1/F2` + `pop_region`、Stage 3.5 BiRefNet 交叉复核、RAFT 原生 FP32 按需双向光流、12 维非阻断评分与 4 种覆盖率、`--auto-repair` 一次性最终编码、三模式隔离（`full_render/cpu_patch/gpu_patch`）、`-16 LUFS` 响度规范化与 `{ep}-quality-summary.json`。
+  2. `README.md` 修正 `raft_small` 精度说明为原生 FP32，补充 `models/model_lock.json`、`--gpu-patch`、一次性最终编码与 `{ep}-quality-summary.json` 交付说明。
+  3. 同步更新 Google 云盘权威操作手册《视频制作全流程.md》顶部版本元信息、第二节工具表与第八节四大硬闸门至 `v4.7.6`。
+- **更新原因**：消除仓库 `SKILL.md` / `README.md` 与云盘《视频制作全流程.md》仍停留在旧版 `v4.1.2` / `v4.5.0` / `RAFT FP16` 的口径漂移，确保 Gemini 与 Muse/二哈严格按 `v4.7.6` 最新规范执行。
+- **变更文件**：`SKILL.md`、`README.md`、`docs/UPDATE_LOG.md`（另同步 Google 云盘《视频制作全流程.md》）
+- **影响范围与回滚点**：仅文档更新，不改动渲染代码与缓存指纹；回滚点 `2765ebc`。
+- **验收状态**：文档内容与 `v4.7.6` 源码 100% 对齐。
+
+---
+
 ### [2026-11-29 19:30] v4.7.6 热修复：修复 Stage 5 RAFT 光流 FP16/FP32 grid_sample 类型冲突崩溃
 - **更新时间**：2026-11-29 19:30（UTC+8）
 - **更新人**：Gemini（按顾朋反馈的 Colab L4 第三轮实跑根因修复）
