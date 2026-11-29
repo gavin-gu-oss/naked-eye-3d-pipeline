@@ -5,6 +5,11 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.7.6] - 2026-11-29
+
+### Fixed
+- **Stage 5 CUDA Optical Flow Crash (`raft_small` FP16/FP32 `grid_sample` mismatch)**: Switched `OpticalFlowEngine` (`pipeline/qc.py`) from `.half()` (FP16) to native FP32 (`torchvision_raft_small_fp32`) for both weights and inputs. `torchvision` RAFT constructs FP32 coordinate grids internally, so FP16 caused an immediate cuDNN `grid_sample` dtype crash on the first GPU optical-flow call. Added a regression test in `tests/test_plan_b_v47.py`.
+
 ## [4.7.5] - 2026-11-29
 
 ### Fixed & Improved

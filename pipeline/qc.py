@@ -1,7 +1,7 @@
 """
-Plan B v4.7.5 Full-Frame 100% QC Engine:
+Plan B v4.7.6 Full-Frame 100% QC Engine:
   - Optical-Flow Motion-Compensated Temporal Audit:
-      * GPU: torchvision native `raft_small` (FP16, 0 extra pip dependencies!)
+      * GPU: torchvision native `raft_small` (FP32, 0 extra pip dependencies!)
       * CPU fallback (e.g. offline tests / CPU --patch-frames): OpenCV DISOpticalFlow
       * On-demand forward-backward flow consistency & scene-cut detection to prevent false alarms on fast
         cat motion, occlusions, or subject entry/exit without doubling normal-frame compute!
@@ -47,7 +47,7 @@ FLOW_W, FLOW_H = 272, 480  # divisible by 8 for torchvision raft_small
 class OpticalFlowEngine:
     """
     Zero-extra-dependency optical flow engine:
-      - Uses torchvision native `raft_small` (FP16) on CUDA GPU when prefer_raft=True & CUDA available
+      - Uses torchvision native `raft_small` (FP32) on CUDA GPU when prefer_raft=True & CUDA available
       - Cleanly uses OpenCV DISOpticalFlow on CPU (fast, deterministic, 100% offline testable)
     """
 
@@ -69,10 +69,12 @@ class OpticalFlowEngine:
                     import torchvision
                     from torchvision.models.optical_flow import Raft_Small_Weights, raft_small
                     self._device = torch.device("cuda")
-                    self._raft = raft_small(weights=Raft_Small_Weights.DEFAULT, progress=False).to(self._device).eval().half()
-                    self.backend = "torchvision_raft_small_fp16"
+                    # Keep raft_small in native FP32: torchvision RAFT constructs FP32 sampling grids internally,
+                    # so .half() triggers cuDNN grid_sample dtype mismatch (Half vs Float) on CUDA GPUs.
+                    self._raft = raft_small(weights=Raft_Small_Weights.DEFAULT, progress=False).to(self._device).eval()
+                    self.backend = "torchvision_raft_small_fp32"
                     self.weights_info = f"Raft_Small_Weights.DEFAULT(torchvision={getattr(torchvision, '__version__', 'unknown')})"
-                    print(f"[PROOF][FLOW] Loaded torchvision native raft_small FP16 ({self.weights_info}).", flush=True)
+                    print(f"[PROOF][FLOW] Loaded torchvision native raft_small FP32 ({self.weights_info}).", flush=True)
                     return
             except Exception as e:
                 print(f"[WARN][FLOW] torchvision raft_small unavailable ({e}); using OpenCV DISOpticalFlow.", flush=True)
@@ -89,8 +91,8 @@ class OpticalFlowEngine:
             import torch
             p_rgb = cv2.cvtColor(p_sm, cv2.COLOR_BGR2RGB)
             c_rgb = cv2.cvtColor(c_sm, cv2.COLOR_BGR2RGB)
-            t1 = (torch.from_numpy(p_rgb).permute(2, 0, 1).unsqueeze(0).to(self._device).half() / 127.5) - 1.0
-            t2 = (torch.from_numpy(c_rgb).permute(2, 0, 1).unsqueeze(0).to(self._device).half() / 127.5) - 1.0
+            t1 = (torch.from_numpy(p_rgb).permute(2, 0, 1).unsqueeze(0).to(self._device).float() / 127.5) - 1.0
+            t2 = (torch.from_numpy(c_rgb).permute(2, 0, 1).unsqueeze(0).to(self._device).float() / 127.5) - 1.0
             with torch.no_grad():
                 flow = self._raft(t1, t2)[-1][0].permute(1, 2, 0).float().cpu().numpy()
             return flow
