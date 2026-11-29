@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Offline (CPU, no torch required) regression tests for Plan B v4.8.0:
+Offline (CPU, no torch required) regression tests for Plan B v4.8.1:
   1. 6-module pipeline/ architecture + unified models/model_lock.json + standard/premium profiles + on-demand depth
   2. BiRefNet independent cross-verification metrics (compare_matte_vs_reference) + pop_region (top_only / bottom_only)
   3. OpticalFlowEngine (CPU DISOpticalFlow motion-compensated warp MAE + on-demand FB occlusion/scene-cut check +
@@ -50,8 +50,8 @@ def _make_clip(path, seconds=1.0, fps=24, w=W, h=H, audio=None):
 
 class TestModulesAndProfilesV47(unittest.TestCase):
     def test_six_modules_and_version_475(self):
-        self.assertEqual(r.PIPELINE_VERSION, "4.8.0")
-        self.assertEqual(p_cfg.PIPELINE_VERSION, "4.8.0")
+        self.assertEqual(r.PIPELINE_VERSION, "4.8.1")
+        self.assertEqual(p_cfg.PIPELINE_VERSION, "4.8.1")
         for mod in (p_cfg, p_ov, p_mat, p_qc, p_rep, p_del):
             self.assertIsNotNone(mod)
 
@@ -352,13 +352,28 @@ class TestAutoRepairClosedLoopV47(unittest.TestCase):
             self.assertTrue(os.path.isfile(qs_p))
             with open(qs_p, "r", encoding="utf-8") as f:
                 qs = json.load(f)
-            self.assertEqual(qs["pipeline_version"], "4.8.0")
+            self.assertEqual(qs["pipeline_version"], "4.8.1")
             self.assertEqual(qs["coverage"]["decode_coverage"], 1.0)
             self.assertFalse(qs["final_score"]["visual_score_blocks_delivery"])
         finally:
             for k, v in saved.items():
                 setattr(r, k, v)
             shutil.rmtree(td, ignore_errors=True)
+
+    def test_batch_state_saved_under_logs_subdir_with_legacy_fallback(self):
+        with tempfile.TemporaryDirectory() as td:
+            r.save_batch_state(td, {"episodes": {"3D-07": {"status": "passed"}}})
+            new_p = os.path.join(td, r.LOGS_SUBDIR, r.BATCH_STATE_FILE)
+            legacy_p = os.path.join(td, r.BATCH_STATE_FILE)
+            self.assertTrue(os.path.isfile(new_p))
+            self.assertFalse(os.path.exists(legacy_p))
+            self.assertEqual(r.load_batch_state(td)["episodes"]["3D-07"]["status"], "passed")
+
+        with tempfile.TemporaryDirectory() as td:
+            legacy_p = os.path.join(td, r.BATCH_STATE_FILE)
+            with open(legacy_p, "w", encoding="utf-8") as f:
+                json.dump({"episodes": {"3D-04": {"status": "failed"}}}, f)
+            self.assertEqual(r.load_batch_state(td)["episodes"]["3D-04"]["status"], "failed")
 
 
 if __name__ == "__main__":
