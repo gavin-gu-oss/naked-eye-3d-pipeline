@@ -14,6 +14,29 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-11-29 18:30] v4.7.5 工程稳定性、统一模型锁、光流防误判、修复闭环与一次性编码升级
+- **更新时间**：2026-11-29 18:30（UTC+8）
+- **更新人**：Gemini（综合第三方源码/CI 审查意见与顾朋确认方案实施）
+- **版本 / Commit**：`v4.7.5`（基于 `2439f03` 提交并推送至 `main`）
+- **更新内容**：
+  1. **修复全部 4 类 CI 回归测试问题与三模式严格隔离**：明确划分 `full_render` / `cpu_patch` / `gpu_patch` 三种运行模式，`cpu_patch` 严禁静默加载 BiRefNet/SAM2/RAFT CUDA；修复 `test_plan_b_v47.py` `torch.nn` 依赖问题、`test_plan_b_v45.py` 缓存指纹按真实 `stage35(tech)` 依赖断言与离线子进程关闭 `birefnet_verify`、`test_plan_b_v46.py` 离线子进程与时长边界，新增 V4.7.5 专项单测。
+  2. **统一模型版本锁与全链路留痕**：新增 `models/model_lock.json` 统一管理 MatAnyone2/1、BiRefNet、SAM2.1、Video-Depth-Anything、RAFT Small 与 Real-ESRGAN（支持 SHA256 校验）；Stage 3.5 与 Stage 5 记录实际解析的模型 Commit SHA，并在模型切换时显式卸载防 VRAM 共驻。
+  3. **按需双向光流防高速运动/遮挡/镜切误判**：常规帧保持单向光流零额外开销，仅疑似帧触发前向-后向一致性校验与镜头切换检测；可靠光流确认运动平滑时不再因原始 `alpha_iou_prev` 误判为 D 级闪烁。
+  4. **自动修复闭环 4 项核心修复**：取消 `round_accepted == 0` 提前 `break` 允许 Round 1→2→3 分级升级；统一修复前后 `refine_alpha` 标准化蒙版评价基准；补全前后双邻帧光流不劣化检查；增加 BiRefNet 自我验证偏差拦截守卫；新增 `flow_guided_interpolate` 运动补偿插值。
+  5. **取消冗余中间视频编码**：启用 `--auto-repair` 时，初遍仅做逐帧三层合成预览与全帧质检（不启动 `ffmpeg` 编码），全部修复完成后统一一次性编码最终 MP4。
+  6. **非阻断目标字段、4 种覆盖率与质量总表**：`profiles/{standard,premium}.json` 明确 `visual_score_blocks_delivery: false` 及 `target_average_score`/`target_frame_score`；输出 `decode / programmatic_qc / independent_model_verify / human_or_vlm_review` 4 种覆盖率及 `{ep}-quality-summary.json`。
+- **更新原因**：
+  1. 解决 V4.7.0 在 GitHub Actions CI 中的 4 类回归失败及 `cpu_patch` 误触 GPU 隐患；
+  2. 消除自动修复单轮无采纳提前终止、蒙版基准错位、高速运动误报与 BiRefNet 自我验证偏差；
+  3. 避免 `--auto-repair` 开启时的二次 `libx264` 冗余编码，为 `3D-07` Colab L4 同源盲测与批量生产做好工程收口。
+- **变更文件**：
+  - 新增：`models/model_lock.json`
+  - 更新：`pipeline/__init__.py`、`pipeline/config.py`、`pipeline/matting.py`、`pipeline/qc.py`、`pipeline/repair.py`、`profiles/standard.json`、`profiles/premium.json`、`scripts/plan_b_render_v4.py`、`notebooks/PlanB_Colab_Runner.ipynb`、`tests/test_plan_b_v41.py`、`tests/test_plan_b_v45.py`、`tests/test_plan_b_v46.py`、`tests/test_plan_b_v47.py`、`CHANGELOG.md`、`README.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：核心管线升级至 `v4.7.5`（100% 向后兼容历史 CLI 与产物，不影响云盘已成片）；回滚点 `2439f03`（v4.7.0 基线）。
+- **验收状态**：全量 107 项离线回归测试（`v41/v44/v45/v46/v47`）已全部通过（0 fail, 0 error），本机全量 `py_compile` 通过；推送后触发 GitHub Actions `cpu-regression` 复验，随后在 Colab L4 执行 `3D-07` 实跑与 `model_lock.json` SHA 固化。
+
+---
+
 ### [2026-11-29 17:30] v4.7.0 工程质量架构升级：6 模块拆分 + BiRefNet 独立交叉复核 + RAFT 光流 + 12 维 S/A/B/C/D 评分 + 自动修复闭环
 - **更新时间**：2026-11-29 17:30（UTC+8）
 - **更新人**：Gemini（按顾朋审定方案设计与实施）

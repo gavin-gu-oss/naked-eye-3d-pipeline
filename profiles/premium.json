@@ -1,20 +1,21 @@
 {
   "profile": "premium",
-  "description": "20s premium quality profile (L4/A100, stricter thresholds, max 5 auto-repair rounds, SAM2 on severe anomalies)",
+  "description": "20s premium quality profile (L4/A100, stricter thresholds, max 5 auto-repair rounds, SAM2 on severe anomalies; 12D visual grade guides repair priority and never blocks MP4 delivery)",
   "max_repair_rounds": 5,
   "birefnet_verify": true,
   "optical_flow": true,
   "enable_sam2": true,
   "auto_skip_depth_on_simple_triggers": false,
   "target_lufs": -16.0,
+  "visual_score_blocks_delivery": false,
   "grade_thresholds": {
     "S": 9.5,
     "A": 9.0,
     "B": 8.5,
     "C": 7.5
   },
-  "min_average_score": 9.5,
-  "min_frame_score": 9.0,
+  "target_average_score": 9.5,
+  "target_frame_score": 9.0,
   "dimension_weights": {
     "subject_completeness": 0.15,
     "background_false_positive": 0.10,

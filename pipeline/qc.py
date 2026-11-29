@@ -1,9 +1,13 @@
 """
-Plan B v4.7.0 Full-Frame 100% QC Engine:
+Plan B v4.7.5 Full-Frame 100% QC Engine:
   - Optical-Flow Motion-Compensated Temporal Audit:
       * GPU: torchvision native `raft_small` (FP16, 0 extra pip dependencies!)
       * CPU fallback (e.g. offline tests / CPU --patch-frames): OpenCV DISOpticalFlow
-  - 12-Dimension Interpretable Quality Scorecard (S / A / B / C / D + Veto-First Hard Gates)
+      * On-demand forward-backward flow consistency & scene-cut detection to prevent false alarms on fast
+        cat motion, occlusions, or subject entry/exit without doubling normal-frame compute!
+      * Flow-guided alpha interpolation for contiguous anomaly span motion compensation.
+  - 12-Dimension Interpretable Quality Scorecard (S / A / B / C / D + non-blocking Veto flags)
+  - 4 explicit coverage metrics (decode / programmatic QC / independent BiRefNet / human-or-VLM review)
   - 100% All-Frame Numbered Review Contact Sheets (#000..#N-1) & Full-Res Suspect Triptychs
 """
 import os
@@ -43,13 +47,14 @@ FLOW_W, FLOW_H = 272, 480  # divisible by 8 for torchvision raft_small
 class OpticalFlowEngine:
     """
     Zero-extra-dependency optical flow engine:
-      - Uses torchvision native `raft_small` (FP16) on CUDA GPU when available
+      - Uses torchvision native `raft_small` (FP16) on CUDA GPU when prefer_raft=True & CUDA available
       - Cleanly uses OpenCV DISOpticalFlow on CPU (fast, deterministic, 100% offline testable)
     """
 
     def __init__(self, prefer_raft=True):
         self.prefer_raft = bool(prefer_raft)
         self.backend = "uninitialized"
+        self.weights_info = None
         self._raft = None
         self._device = None
         self._dis = None
@@ -61,16 +66,19 @@ class OpticalFlowEngine:
             try:
                 import torch
                 if torch.cuda.is_available():
+                    import torchvision
                     from torchvision.models.optical_flow import Raft_Small_Weights, raft_small
                     self._device = torch.device("cuda")
                     self._raft = raft_small(weights=Raft_Small_Weights.DEFAULT, progress=False).to(self._device).eval().half()
                     self.backend = "torchvision_raft_small_fp16"
-                    print("[PROOF][FLOW] Loaded torchvision native raft_small FP16 (0 extra deps).", flush=True)
+                    self.weights_info = f"Raft_Small_Weights.DEFAULT(torchvision={getattr(torchvision, '__version__', 'unknown')})"
+                    print(f"[PROOF][FLOW] Loaded torchvision native raft_small FP16 ({self.weights_info}).", flush=True)
                     return
             except Exception as e:
                 print(f"[WARN][FLOW] torchvision raft_small unavailable ({e}); using OpenCV DISOpticalFlow.", flush=True)
         self._dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
         self.backend = "opencv_dis_cpu"
+        self.weights_info = f"opencv_dis_fast(cv2={cv2.__version__})"
 
     def compute_flow(self, prev_bgr, cur_bgr):
         """Returns dense optical flow (FLOW_H, FLOW_W, 2) float32 mapping prev -> cur."""
@@ -90,12 +98,28 @@ class OpticalFlowEngine:
         g2 = cv2.cvtColor(c_sm, cv2.COLOR_BGR2GRAY)
         return self._dis.calc(g1, g2, None).astype(np.float32)
 
-    def warp_alpha_error(self, prev_bgr, cur_bgr, prev_alpha_f32, cur_alpha_f32):
+    @staticmethod
+    def _is_scene_cut(prev_bgr, cur_bgr):
+        p_g = cv2.cvtColor(cv2.resize(prev_bgr, (136, 240), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        c_g = cv2.cvtColor(cv2.resize(cur_bgr, (136, 240), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        mad = float(np.mean(np.abs(p_g.astype(np.float32) - c_g.astype(np.float32))))
+        h1 = cv2.calcHist([p_g], [0], None, [32], [0, 256])
+        h2 = cv2.calcHist([c_g], [0], None, [32], [0, 256])
+        corr = float(cv2.compareHist(h1, h2, cv2.HISTCMP_CORREL))
+        return (mad > 55.0 and corr < 0.55) or corr < 0.35
+
+    def warp_alpha_error_detailed(self, prev_bgr, cur_bgr, prev_alpha_f32, cur_alpha_f32, fb_check_threshold=0.08):
         """
-        Motion-compensated temporal alpha consistency:
-        Warps prev_alpha onto cur frame using optical flow (cur->prev backward remap) and computes MAE on active mask.
-        Separates genuine fast cat movement from true matting flicker!
+        v4.7.5 Motion-compensated temporal alpha consistency with on-demand forward-backward occlusion &
+        scene-cut detection:
+          - Normal frames compute only 1 backward flow (0 extra cost).
+          - Suspect frames (raw_mae >= fb_check_threshold) trigger on-demand forward flow to exclude
+            occlusions / subject entry-exit regions before flagging flicker.
+        Returns dict: {mae, raw_mae, flow_reliable, reliable_ratio, scene_cut}.
         """
+        if self._is_scene_cut(prev_bgr, cur_bgr):
+            return {"mae": 0.0, "raw_mae": 0.0, "flow_reliable": False, "reliable_ratio": 0.0, "scene_cut": True}
+
         flow_bwd = self.compute_flow(cur_bgr, prev_bgr)
         pa = cv2.resize(prev_alpha_f32, (FLOW_W, FLOW_H), interpolation=cv2.INTER_AREA)
         ca = cv2.resize(cur_alpha_f32, (FLOW_W, FLOW_H), interpolation=cv2.INTER_AREA)
@@ -105,8 +129,55 @@ class OpticalFlowEngine:
         warped = cv2.remap(pa, map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         active = (ca > 0.05) | (warped > 0.05)
         if not active.any():
-            return 0.0
-        return float(np.mean(np.abs(ca[active] - warped[active])))
+            return {"mae": 0.0, "raw_mae": 0.0, "flow_reliable": True, "reliable_ratio": 1.0, "scene_cut": False}
+
+        diff = np.abs(ca - warped)
+        raw_mae = float(np.mean(diff[active]))
+        if raw_mae < fb_check_threshold:
+            return {"mae": raw_mae, "raw_mae": raw_mae, "flow_reliable": True, "reliable_ratio": 1.0, "scene_cut": False}
+
+        # On-demand forward-backward consistency check for suspect frames only
+        flow_fwd = self.compute_flow(prev_bgr, cur_bgr)
+        fwd_x = cv2.remap(flow_fwd[:, :, 0], map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        fwd_y = cv2.remap(flow_fwd[:, :, 1], map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        fb_err = np.hypot(flow_bwd[:, :, 0] + fwd_x, flow_bwd[:, :, 1] + fwd_y)
+        in_bounds = (map_x >= 1.0) & (map_x <= FLOW_W - 2.0) & (map_y >= 1.0) & (map_y <= FLOW_H - 2.0)
+        consistent = (fb_err <= 3.5) & in_bounds
+        rel_active = active & consistent
+        rel_ratio = float(rel_active.sum()) / float(max(1, active.sum()))
+        if rel_ratio < 0.35:
+            return {"mae": raw_mae, "raw_mae": raw_mae, "flow_reliable": False,
+                    "reliable_ratio": round(rel_ratio, 4), "scene_cut": False}
+        rel_mae = float(np.mean(diff[rel_active]))
+        return {"mae": rel_mae, "raw_mae": raw_mae, "flow_reliable": True,
+                "reliable_ratio": round(rel_ratio, 4), "scene_cut": False}
+
+    def warp_alpha_error(self, prev_bgr, cur_bgr, prev_alpha_f32, cur_alpha_f32):
+        """Backward-compatible scalar wrapper returning motion-compensated MAE."""
+        return float(self.warp_alpha_error_detailed(prev_bgr, cur_bgr, prev_alpha_f32, cur_alpha_f32)["mae"])
+
+    def flow_guided_interpolate(self, prev_bgr, cur_bgr, next_bgr, prev_alpha_f32, next_alpha_f32, weight=0.5):
+        """
+        Motion-compensated alpha interpolation for contiguous anomaly spans:
+        Warps prev_alpha -> cur via backward flow(cur->prev) and next_alpha -> cur via flow(cur->next),
+        then blends at `weight` in [0, 1] (0=prev, 1=next).
+        """
+        w = float(np.clip(weight, 0.0, 1.0))
+        h, w_img = prev_alpha_f32.shape[:2]
+        sx, sy = w_img / float(FLOW_W), h / float(FLOW_H)
+        gx, gy = np.meshgrid(np.arange(w_img, dtype=np.float32), np.arange(h, dtype=np.float32))
+
+        def _warp_from(ref_bgr, ref_alpha):
+            fl = self.compute_flow(cur_bgr, ref_bgr)
+            dx = cv2.resize(fl[:, :, 0], (w_img, h), interpolation=cv2.INTER_LINEAR) * sx
+            dy = cv2.resize(fl[:, :, 1], (w_img, h), interpolation=cv2.INTER_LINEAR) * sy
+            return cv2.remap(ref_alpha.astype(np.float32), (gx + dx).astype(np.float32),
+                             (gy + dy).astype(np.float32), interpolation=cv2.INTER_LINEAR,
+                             borderMode=cv2.BORDER_REPLICATE)
+
+        wp = _warp_from(prev_bgr, prev_alpha_f32)
+        wn = _warp_from(next_bgr, next_alpha_f32)
+        return np.clip(wp * (1.0 - w) + wn * w, 0.0, 1.0).astype(np.float32)
 
     def close(self):
         if self._raft is not None:
@@ -122,7 +193,7 @@ class OpticalFlowEngine:
 
 def analyze_frame_qc(idx, fps, alpha_f32, prev_alpha_f32, eff_a, border_mask, ov_px, prev_ov_px, obj_pop_w,
                      raw_bgr=None, comp_bgr=None, flow_warp_mae=None, birefnet_metrics=None,
-                     open_window_mask=None):
+                     open_window_mask=None, flow_reliable=True, scene_cut=False):
     """Compute comprehensive deterministic per-frame QC metrics for frame `idx` (0..N-1)."""
     cur_bin = alpha_f32 > 0.5
     fg_area = int(cur_bin.sum())
@@ -158,19 +229,16 @@ def analyze_frame_qc(idx, fps, alpha_f32, prev_alpha_f32, eff_a, border_mask, ov
     if obj_pop_w > 0.9 and prev_ov_px is not None and prev_ov_px >= FRAME_QC_THRESHOLDS["min_pop_prev_px"]:
         pop_drop = max(0.0, (prev_ov_px - ov_px) / float(prev_ov_px))
 
-    # Source fidelity in open window (where Fa == 0, comp must equal raw bit-identically)
     open_window_mae = 0.0
     if raw_bgr is not None and comp_bgr is not None and open_window_mask is not None and open_window_mask.any():
         open_window_mae = float(np.mean(np.abs(comp_bgr[open_window_mask].astype(np.float32) -
                                                raw_bgr[open_window_mask].astype(np.float32))))
 
-    # Sharpness & fur edge detail proxies (quarter resolution for speed)
     sharpness_var = 120.0
     if comp_bgr is not None:
         sm = cv2.cvtColor(cv2.resize(comp_bgr, (270, 480), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
         sharpness_var = float(cv2.Laplacian(sm, cv2.CV_64F).var())
 
-    # Soft fur edge preservation ratio (healthy soft boundary pixels vs hard binary stair-stepping)
     edge_band = (alpha_f32 > 0.05) & (alpha_f32 < 0.95)
     soft_edge_px = int(edge_band.sum())
 
@@ -181,6 +249,8 @@ def analyze_frame_qc(idx, fps, alpha_f32, prev_alpha_f32, eff_a, border_mask, ov
         "alpha_iou_prev": round(float(iou_prev), 4),
         "fg_area_jump": round(float(area_jump), 4),
         "flow_warp_mae": round(float(flow_warp_mae), 4) if flow_warp_mae is not None else None,
+        "flow_reliable": bool(flow_reliable),
+        "scene_cut": bool(scene_cut),
         "border_active_px": border_active_px,
         "border_semi_alpha_ratio": round(float(border_semi_ratio), 4),
         "floating_blob_px": floating_blob_px,
@@ -196,11 +266,20 @@ def analyze_frame_qc(idx, fps, alpha_f32, prev_alpha_f32, eff_a, border_mask, ov
     return rec
 
 
+def _flow_confirms_smooth_motion(rec, max_flow_mae):
+    """True when reliable optical flow confirms smooth motion despite fast-motion raw IoU displacement."""
+    f_mae = rec.get("flow_warp_mae")
+    if f_mae is None or not rec.get("flow_reliable", True):
+        return False
+    return float(f_mae) <= float(max_flow_mae) * 0.65
+
+
 def score_frame_12d(rec, profile=None):
     """
-    v4.7.0 12-dimension interpretable scorecard (0.0-10.0) + Veto-First Hard Gates.
-    Every dimension is computed from real deterministic or cross-model measurements (never fabricated).
-    Returns dict with `score`, `grade` (S/A/B/C/D), `qc_status`, `vetoes`, `dimensions`, `needs_repair`.
+    v4.7.5 12-dimension interpretable scorecard (0.0-10.0) + non-blocking severity Veto flags.
+    Visual grades & vetoes guide repair priority and human review — they NEVER block final MP4 delivery.
+    When reliable optical flow is available, motion-compensated `flow_warp_mae` is the primary temporal
+    signal so fast cat movement is NOT misclassified as matting flicker.
     """
     weights = (profile or {}).get("dimension_weights") or DEFAULT_DIMENSION_WEIGHTS
     g_th = (profile or {}).get("grade_thresholds") or DEFAULT_GRADE_THRESHOLDS
@@ -214,55 +293,64 @@ def score_frame_12d(rec, profile=None):
     b_fp = rec.get("birefnet_fp_ratio")
     b_iou = rec.get("birefnet_core_iou")
 
-    # 1. subject_completeness (15%): BiRefNet recall & upper (ear/head) recall, or foreground presence
+    # 1. subject_completeness (15%)
     if b_rec is not None:
         comp_base = 0.6 * b_rec + 0.4 * (b_up if b_up is not None else b_rec)
         d_completeness = _clip10(10.0 * min(1.0, comp_base / 0.94))
     else:
         d_completeness = _clip10(9.2 if rec["fg_area_px"] >= 500 else 5.0)
 
-    # 2. background_false_positive (10%): BiRefNet FP ratio + floating blobs on border
+    # 2. background_false_positive (10%)
     fp_pen = (b_fp * 18.0) if b_fp is not None else 0.0
     blob_pen = min(4.0, rec["floating_blob_px"] / 150.0)
     d_bg_fp = _clip10(10.0 - fp_pen - blob_pen)
 
-    # 3. subject_miss (10%): missing core from BiRefNet or sudden area drop
+    # 3. subject_miss (10%)
     miss_pen = max(0.0, (0.95 - b_rec) * 20.0) if b_rec is not None else 0.0
-    jump_pen = max(0.0, (rec["fg_area_jump"] - 0.08) * 15.0)
+    jump_pen = 0.0 if rec.get("scene_cut") else max(0.0, (rec["fg_area_jump"] - 0.08) * 15.0)
     d_miss = _clip10(10.0 - miss_pen - jump_pen)
 
-    # 4. edge_precision (10%): border semi-alpha ghosting penalty
+    # 4. edge_precision (10%)
     ghost_pen = max(0.0, (rec["border_semi_alpha_ratio"] - 0.15) * 14.0) if rec["border_active_px"] >= 200 else 0.0
     d_edge = _clip10(10.0 - ghost_pen)
 
-    # 5. fur_detail (5%): soft edge presence without excessive ghosting
+    # 5. fur_detail (10%)
     d_fur = _clip10(9.4 - min(2.0, ghost_pen * 0.4)) if rec["soft_edge_px"] > 50 else _clip10(8.2)
 
-    # 6. temporal_consistency (15%): RAFT/DIS optical-flow warp MAE + frame-to-frame IoU
-    iou_pen = max(0.0, (0.95 - rec["alpha_iou_prev"]) * 28.0) if rec["frame"] > 0 else 0.0
+    # 6. temporal_consistency (15%): optical-flow primary when reliable, raw IoU auxiliary
     flow_mae = rec.get("flow_warp_mae")
-    flow_pen = max(0.0, (flow_mae - 0.03) * 35.0) if (flow_mae is not None and rec["frame"] > 0) else 0.0
-    d_temporal = _clip10(10.0 - max(iou_pen, flow_pen) - 0.3 * min(iou_pen, flow_pen))
+    flow_rel = rec.get("flow_reliable", True)
+    scene_cut = rec.get("scene_cut", False)
+    if rec["frame"] == 0 or scene_cut:
+        d_temporal = 10.0
+    else:
+        iou_pen = max(0.0, (0.95 - rec["alpha_iou_prev"]) * 28.0)
+        if flow_mae is not None and flow_rel:
+            flow_pen = max(0.0, (flow_mae - 0.03) * 35.0)
+            # Optical-flow compensated error dominates (85%) so fast smooth motion isn't penalized as flicker
+            d_temporal = _clip10(10.0 - (0.85 * flow_pen + 0.15 * min(iou_pen, 3.0)))
+        else:
+            d_temporal = _clip10(10.0 - iou_pen)
 
-    # 7. popout_accuracy (10%): pop drop penalty + BiRefNet border agreement
-    drop_pen = max(0.0, (rec["pop_drop_ratio"] - 0.10) * 14.0)
+    # 7. popout_accuracy (10%)
+    drop_pen = 0.0 if scene_cut else max(0.0, (rec["pop_drop_ratio"] - 0.10) * 14.0)
     b_border_pen = max(0.0, (0.85 - rec.get("birefnet_border_iou", 1.0)) * 12.0)
     d_popout = _clip10(10.0 - drop_pen - b_border_pen)
 
-    # 8. spatial_occlusion (5%): coherent pop weight & non-zero overlap when popped
+    # 8. spatial_occlusion (5%)
     d_occlusion = _clip10(9.5 - drop_pen * 0.8)
 
-    # 9. source_fidelity (5%): open window must match raw source bit-identically (MAE == 0)
+    # 9. source_fidelity (5%)
     d_fidelity = _clip10(10.0 - rec.get("open_window_mae", 0.0) * 5.0)
 
-    # 10. lighting_shadow (3%): proxy tied to border smoothness & naturalness
+    # 10. lighting_shadow (3%)
     d_shadow = _clip10(9.4 - min(2.5, ghost_pen * 0.5))
 
-    # 11. sharpness (4%): Laplacian variance mapped cleanly to [6.5..9.8]
+    # 11. sharpness (4%)
     sv = rec.get("sharpness_var", 120.0)
     d_sharp = _clip10(6.5 + 3.3 * min(1.0, sv / 180.0))
 
-    # 12. composite_naturalness (3%): combined edge + cross-model agreement
+    # 12. composite_naturalness (3%)
     iou_bonus = (b_iou if b_iou is not None else 0.92)
     d_natural = _clip10(10.0 * min(1.0, iou_bonus / 0.94) - min(2.5, ghost_pen * 0.5))
 
@@ -283,16 +371,19 @@ def score_frame_12d(rec, profile=None):
     w_sum = sum(weights.values()) or 1.0
     total = round(sum(dims[k] * weights.get(k, 0.0) for k in dims) / w_sum, 2)
 
-    # Veto-First Hard Gates: severe defects ALWAYS force D / FAIL regardless of weighted average!
+    # Severity flags (force grade D for repair priority; NEVER block MP4 delivery)
     vetoes = []
     if b_rec is not None and b_rec < v_th["min_birefnet_recall"]:
         vetoes.append(f"veto_birefnet_miss:{b_rec:.2f}<{v_th['min_birefnet_recall']}")
     if b_fp is not None and b_fp > v_th["max_birefnet_fp_ratio"]:
         vetoes.append(f"veto_birefnet_fp:{b_fp:.2f}>{v_th['max_birefnet_fp_ratio']}")
-    if rec["frame"] > 0 and rec["alpha_iou_prev"] < v_th["min_alpha_iou"]:
-        vetoes.append(f"veto_alpha_flicker:{rec['alpha_iou_prev']:.2f}<{v_th['min_alpha_iou']}")
-    if flow_mae is not None and rec["frame"] > 0 and flow_mae > v_th["max_flow_warp_mae"]:
-        vetoes.append(f"veto_flow_flicker:{flow_mae:.2f}>{v_th['max_flow_warp_mae']}")
+    if rec["frame"] > 0 and not scene_cut:
+        smooth_motion = _flow_confirms_smooth_motion(rec, v_th["max_flow_warp_mae"])
+        if flow_mae is not None and flow_rel:
+            if flow_mae > v_th["max_flow_warp_mae"]:
+                vetoes.append(f"veto_flow_flicker:{flow_mae:.2f}>{v_th['max_flow_warp_mae']}")
+        elif not smooth_motion and rec["alpha_iou_prev"] < v_th["min_alpha_iou"]:
+            vetoes.append(f"veto_alpha_flicker:{rec['alpha_iou_prev']:.2f}<{v_th['min_alpha_iou']}")
     if rec["border_active_px"] >= FRAME_QC_THRESHOLDS["min_border_active_px"] and \
             rec["border_semi_alpha_ratio"] > v_th["max_border_semi_alpha_ratio"]:
         vetoes.append(f"veto_border_ghosting:{rec['border_semi_alpha_ratio']:.2f}>{v_th['max_border_semi_alpha_ratio']}")
@@ -321,9 +412,10 @@ def score_frame_12d(rec, profile=None):
     }
 
 
-def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None):
+def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None, expected_frames=None):
     """
-    Flag all suspect frames across 0..N-1 AND attach full 12-dimension S/A/B/C/D scorecard summary.
+    Flag all suspect frames across 0..N-1 AND attach full 12-dimension S/A/B/C/D scorecard summary
+    plus 4 explicit coverage metrics (decode / programmatic / independent BiRefNet / human-or-VLM).
     """
     th = dict(FRAME_QC_THRESHOLDS)
     if thresholds:
@@ -331,8 +423,11 @@ def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None):
     suspects = []
     grade_counts = {"S": 0, "A": 0, "B": 0, "C": 0, "D": 0}
     all_scores = []
+    biref_verified_count = 0
 
     for rec in frame_records:
+        if rec.get("birefnet_recall") is not None:
+            biref_verified_count += 1
         sc_card = score_frame_12d(rec, profile=profile)
         rec["score_12d"] = sc_card["score"]
         rec["grade"] = sc_card["grade"]
@@ -344,15 +439,25 @@ def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None):
 
         reasons = []
         sev = 0.0
-        if rec["frame"] > 0 and rec["alpha_iou_prev"] < th["min_alpha_iou"]:
-            reasons.append("alpha_flicker")
-            sev += (th["min_alpha_iou"] - rec["alpha_iou_prev"]) * 2.0
-        if rec["frame"] > 0 and rec["fg_area_jump"] > th["max_fg_area_jump"]:
-            reasons.append("fg_area_jump")
-            sev += rec["fg_area_jump"] - th["max_fg_area_jump"]
-        if rec.get("flow_warp_mae") is not None and rec["frame"] > 0 and rec["flow_warp_mae"] > th["max_flow_warp_mae"]:
-            reasons.append("flow_flicker")
-            sev += (rec["flow_warp_mae"] - th["max_flow_warp_mae"]) * 3.0
+        scene_cut = rec.get("scene_cut", False)
+        smooth_motion = _flow_confirms_smooth_motion(rec, th["max_flow_warp_mae"])
+
+        if rec["frame"] > 0 and not scene_cut:
+            if rec.get("flow_warp_mae") is not None and rec.get("flow_reliable", True):
+                if rec["flow_warp_mae"] > th["max_flow_warp_mae"]:
+                    reasons.append("flow_flicker")
+                    sev += (rec["flow_warp_mae"] - th["max_flow_warp_mae"]) * 3.0
+            elif rec["alpha_iou_prev"] < th["min_alpha_iou"]:
+                reasons.append("alpha_flicker")
+                sev += (th["min_alpha_iou"] - rec["alpha_iou_prev"]) * 2.0
+            # Raw IoU stays auxiliary only if flow is unavailable OR flow did not confirm smooth motion
+            if not smooth_motion and "alpha_flicker" not in reasons and rec["alpha_iou_prev"] < th["min_alpha_iou"]:
+                reasons.append("alpha_flicker")
+                sev += (th["min_alpha_iou"] - rec["alpha_iou_prev"]) * 1.5
+            if rec["fg_area_jump"] > th["max_fg_area_jump"]:
+                reasons.append("fg_area_jump")
+                sev += rec["fg_area_jump"] - th["max_fg_area_jump"]
+
         if rec.get("birefnet_recall") is not None and rec["birefnet_recall"] < th["min_birefnet_recall"]:
             reasons.append("birefnet_miss")
             sev += (th["min_birefnet_recall"] - rec["birefnet_recall"]) * 2.5
@@ -365,7 +470,7 @@ def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None):
         if rec["floating_blob_px"] >= th["max_floating_blob_px"]:
             reasons.append("floating_blob")
             sev += min(1.0, rec["floating_blob_px"] / 1000.0)
-        if rec["pop_drop_ratio"] > th["max_pop_drop_ratio"]:
+        if not scene_cut and rec["pop_drop_ratio"] > th["max_pop_drop_ratio"]:
             reasons.append("pop_drop")
             sev += rec["pop_drop_ratio"] - th["max_pop_drop_ratio"]
         if sc_card["vetoes"]:
@@ -387,6 +492,8 @@ def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None):
     avg_score = round(float(np.mean(all_scores)), 2) if all_scores else 0.0
     min_score = round(float(np.min(all_scores)), 2) if all_scores else 0.0
     g_th = (profile or {}).get("grade_thresholds") or DEFAULT_GRADE_THRESHOLDS
+    target_avg = float((profile or {}).get("target_average_score", 9.0))
+    target_frm = float((profile or {}).get("target_frame_score", 8.5))
     if grade_counts["D"] > 0:
         overall_grade = "D"
     elif avg_score >= g_th["S"] and min_score >= g_th["A"]:
@@ -400,12 +507,26 @@ def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None):
     else:
         overall_grade = "D"
 
+    denom = int(expected_frames) if expected_frames else max(1, len(frame_records))
+    coverage = {
+        "decode_coverage": round(len(frame_records) / float(denom), 4),
+        "programmatic_qc_coverage": round(len(all_scores) / float(denom), 4),
+        "independent_model_verify_coverage": round(biref_verified_count / float(denom), 4),
+        "human_or_vlm_review_coverage": 0.0,
+    }
+
     return {
         "episode": ep,
         "total_frames": len(frame_records),
         "overall_grade": overall_grade,
         "avg_score_12d": avg_score,
         "min_score_12d": min_score,
+        "target_average_score": target_avg,
+        "target_frame_score": target_frm,
+        "target_average_score_met": bool(avg_score >= target_avg),
+        "target_frame_score_met": bool(min_score >= target_frm),
+        "visual_score_blocks_delivery": False,
+        "coverage": coverage,
         "grade_counts": grade_counts,
         "veto_frame_count": sum(1 for r in frame_records if r.get("vetoes")),
         "suspect_count": len(suspects),
