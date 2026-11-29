@@ -3,43 +3,43 @@
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/gavin-gu-oss/naked-eye-3d-pipeline/blob/main/notebooks/PlanB_Colab_Runner.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-End-to-end **Naked-Eye 3D** pet short-video production skill and cinema-grade GPU post-production pipeline (**Plan B v4.6.0**). See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+End-to-end **Naked-Eye 3D** pet short-video production skill and cinema-grade GPU post-production pipeline (**Plan B v4.7.0**). See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
 
-## What Makes Plan B v4.6 Different
+## What Makes Plan B v4.7 Different
 
-Most AI naked-eye 3D videos bake borders into the video generator prompt, causing warped bars, flickering fur, and blurry compression. Plan B strictly separates **clean borderless generation (Block A)** from **lossless 4-model GPU 3D compositing (Block B)**. **NVIDIA L4 is the minimum** for full renders (pure CPU `--patch-frames` requires 0 GPU).
+Most AI naked-eye 3D videos bake borders into the video generator prompt, causing warped bars, flickering fur, and blurry compression. Plan B strictly separates **clean borderless generation (Block A)** from **lossless GPU 3D compositing + 100% all-frame cross-verified QC & auto-repair (Block B)**. **NVIDIA L4 is the minimum** for full renders (pure CPU `--patch-frames` requires 0 GPU).
 
-1. **Stage-Isolated Subprocesses + O(1)-RAM Disk Cache (v4.5+)**:
+1. **6-Module `pipeline/` Architecture + Quality Profiles (v4.7)**:
+   - Clean separation across `pipeline/config.py`, `pipeline/overlays.py`, `pipeline/matting.py`, `pipeline/qc.py`, `pipeline/repair.py`, and `pipeline/delivery.py` while keeping `scripts/plan_b_render_v4.py` 100% backward-compatible as unified CLI entry.
+   - Externalized quality profiles: `profiles/standard.json` (10s, max 3 auto-repair rounds) and `profiles/premium.json` (20s, max 5 rounds, lazy SAM2 enabled).
+2. **Stage-Isolated Subprocesses + O(1)-RAM Disk Cache (v4.5+)**:
    - Each heavy stage runs in its own child subprocess (`--run-stage stage1..stage5`), so the OS reclaims **100% of host RAM, GPU VRAM, and CUDA allocator fragmentation** between stages and across episodes without hard-splitting clips into 50-frame chunks.
    - Completed stages (`stage1`..`stage4`) are cached by input fingerprint under `{cache_dir}/{ep}/`. Failed episodes preserve their cache so `--only-failed` resumes immediately without re-running GPU stages.
-   - **Full Observability**: Colab Cell 3 streams `python -u` logs live via `Popen` (never swallowed by Colab), tees logs to Drive, and records 5-second RAM / VRAM / disk watermarks in `resource_monitor.txt`.
-2. **4 Pinned Models (Colab Python 3.13 Ready)**:
-   - **Super-Resolution**: [xinntao/Real-ESRGAN](https://github.com/xinntao/real-esrgan) `RealESRGAN_x2plus` `v0.2.1` FP16 (batched `batch=4` with OOM fallback to `1`).
-   - **First-Frame Anchor**: [ZhengPeng7/BiRefNet](https://github.com/zhengpeng7/birefnet) `1024x1024` FP16.
-   - **Temporal Video Matting**: [pq-yang/MatAnyone2](https://github.com/pq-yang/MatAnyone2) `0079197` (fallback [MatAnyone](https://github.com/pq-yang/MatAnyone) `e5ddc53`) cloned directly at pinned commits and run as **full-clip continuous streaming alpha-only inference** writing lossless `pha/00000.png..` straight to disk (`DiskMatteSource`, O(1) host RAM).
-   - **Consistent Video Depth**: [DepthAnything/Video-Depth-Anything](https://github.com/DepthAnything/Video-Depth-Anything) `v1.3.1` Small via its Python API (`max_res=960` -> `540x960`), extracting compact `stage4_depth.json` curves.
-3. **Technique Consolidation (A / F1 / F2 Only, v4.6)**:
-   - Crisp `1080x1920` black letterbox bars (`A`), anti-aliased rounded phone bezel (`F1`), and 4-corner viewfinder brackets (`F2`). Legacy B / C / D / E removed and all 25 episodes remapped (`A: 13`, `F1: 11`, `F2: 1`).
-4. **100% All-Frame Audit & Numbered Review Pack (v4.6)**:
-   - Every frame (`#000`–`#239`) is audited programmatically (`{ep}-frame-qc.json`: `alpha_flicker`, `fg_area_jump`, `border_ghosting`, `floating_blob`, `pop_drop`) and exported into 8×5 numbered contact sheets (`{ep}-全帧复核/sheet_*.jpg`) plus full-res `[Raw | Alpha | Composited]` suspect triptychs (`{ep}-全帧复核/suspects/suspect_XXXX.jpg`).
-5. **Frame-Indexed Targeted Repair (`frame_fixes.json` + `--patch-frames`, v4.6)**:
-   - Repair ONLY listed problem frame indices (`interpolate_alpha`, `tighten_edge`, `fill_holes`, `override_pop`, `re_segment_birefnet`, `replace_alpha`, `replace_frame`) without touching good frames or re-running Stage 1–4.
-   - Pass `--export-review-cache` to persist Stage 1–4 cache into `{ep}/_review_cache/` for fast CPU-only `--patch-frames` after Colab disconnect.
-6. **Unified Audio Loudness (`-16 LUFS`, v4.6)**:
-   - Integrated `-16 LUFS` loudnorm + `-3 dB` hard limiter (auto-level off), stereo 48 kHz, exact video length, True Peak `<= -1.0 dBTP` **after AAC**.
-7. **Hard QC & Atomic Delivery**:
-   - Verifies real video-stream frame count, `1080x1920`, `yuv420p`, fps, duration, stereo 48 kHz, True Peak `<= -1.0 dBTP`, matte frame count, pop transitions `<= 2`, and real pop-out visibility before atomically promoting deliverables.
+   - **On-Demand Depth Skipping (v4.7)**: Automatically skips Stage 4 Video-Depth-Anything when `pop_t`, `pop_frame_start`, or `pop_trigger="border_touch"` is configured.
+3. **Production vs. Verification Model Separation + RAFT Optical Flow (v4.7)**:
+   - **Stage 3 (Production)**: [pq-yang/MatAnyone2](https://github.com/pq-yang/MatAnyone2) `0079197` streaming lossless PNG mattes (`DiskMatteSource`, O(1) RAM).
+   - **Stage 3.5 (Independent Verification)**: [ZhengPeng7/BiRefNet](https://github.com/zhengpeng7/birefnet) `1024x1024` FP16 batched cross-check (`--birefnet-verify`, 0 new pip deps) catching persistent missing ears/paws & background false positives.
+   - **Optical-Flow Temporal Audit**: `torchvision.models.optical_flow.raft_small` FP16 on CUDA GPU (0 new pip deps; CPU fallback: OpenCV `DISOpticalFlow`) distinguishing fast cat movement from true matting flicker.
+4. **12-Dimension S/A/B/C/D Veto-First Scorecard & 100% Numbered Review Pack (v4.7)**:
+   - Every frame (`#000`–`#N-1`) is scored across 12 interpretable dimensions with **Veto-First hard gates** (severe defects always force `D / FAIL`), written to `{ep}-frame-qc.json`, and stamped onto 8×5 numbered review sheets (`{ep}-全帧复核/sheet_*.jpg`) plus full-res `[Raw | Alpha | Composited]` suspect triptychs.
+5. **Auto-Repair Closed Loop (`--auto-repair`) & Frame-Indexed Manual Patch (`--patch-frames`)**:
+   - `--auto-repair` merges contiguous anomaly spans, escalates repairs across rounds (with optional lazy `--enable-sam2` anomaly relocator falling back cleanly to BiRefNet), verifies before/after + neighbor non-degradation with automatic rollback, and logs every attempt to `{ep}-repair-history.jsonl`.
+   - Manual `frame_fixes.json` + `--patch-frames` + `--export-review-cache` allows instant CPU-only targeted edits on exact frame indices without re-running Stage 1–4.
+6. **Technique Consolidation (`A / F1 / F2`) + Localized `pop_region` + Unified `-16 LUFS` Audio**:
+   - Crisp `1080x1920` overlays (`A`, `F1`, `F2`) with optional `pop_region` (`all` | `top_only` | `bottom_only`), `-16 LUFS` loudnorm + `-3 dB` hard limiter (`True Peak <= -1.0 dBTP` after AAC), and strict hard QC + atomic delivery.
 
 ### `planb_config.json` keys (all optional)
 
 | Key | Meaning |
 | --- | --- |
-| `tech` | `A` `F1` `F2` (default: v4.6.0 25-episode preset) |
+| `tech` | `A` `F1` `F2` (default: 25-episode preset) |
+| `pop_region` | `all` (default), `top_only`, `bottom_only` (localized pop-out region) |
 | `source_video` / `source_revision` | Exact source clip file name, or revision such as `"R5"` |
 | `expected_duration_sec` / `expected_fps` | Target specs; must match the real clip (default: read from the clip) |
 | `z_thresh` | Manual frame depth (skips auto calibration) |
-| `pop_trigger` | `median` (default), `p90`, `border_touch` |
-| `pop_t` / `pop_end_t` | Manual pop-out start / optional retreat time in seconds (depth estimation is skipped) |
+| `pop_trigger` | `median` (default), `p90`, `border_touch`, `frame_range` |
+| `pop_t` / `pop_end_t` | Manual pop-out start / optional retreat time in seconds (skips Stage 4 depth) |
+| `pop_frame_start` / `pop_frame_end` | Exact frame-index pop-out window (skips Stage 4 depth) |
 | `pop_allow_retreat` | Allow the subject to go back behind the frame (default `false`) |
 | `pop_ramp_sec` | Pop transition length (default `0.12`; `0` = instant) |
 | `sr_strength` | Real-ESRGAN vs bicubic blend `0`..`1` (default `0.7`; `0` = no SR model) |
@@ -50,7 +50,7 @@ Most AI naked-eye 3D videos bake borders into the video generator prompt, causin
 
 ### CLI
 
-`--episodes ...`, `--preflight-only`, `--only-failed`, `--force`, `--export-review-cache`, `--patch-frames`, `--frame-fixes`, `--cache-dir`, `--keep-cache`, `--clear-cache`, `--no-stage-isolation`, `--monitor-log`, `--monitor-interval`, `--allow-upstream-matting-fallback`, `--check-streaming-matting`, `--source-video`, `--matting-engine`, `--no-auto-depth`.
+`--episodes ...`, `--profile standard|premium`, `--birefnet-verify` / `--no-birefnet-verify`, `--optical-flow` / `--no-optical-flow`, `--auto-repair`, `--max-repair-rounds`, `--enable-sam2`, `--export-review-cache`, `--patch-frames`, `--frame-fixes`, `--preflight-only`, `--only-failed`, `--force`, `--cache-dir`, `--keep-cache`, `--clear-cache`, `--no-stage-isolation`, `--monitor-log`, `--monitor-interval`, `--allow-upstream-matting-fallback`, `--check-streaming-matting`, `--source-video`, `--matting-engine`, `--no-auto-depth`.
 
 ## Repository Structure
 
@@ -62,19 +62,30 @@ naked-eye-3d-pipeline/
 ├── LICENSE
 ├── requirements.txt                          # Mirrors PINNED_PIP_PKGS (tests enforce it)
 ├── .github/workflows/cpu-regression.yml      # CPU regression on every push
+├── profiles/
+│   ├── standard.json                         # 10s standard profile (12D weights/thresholds, max 3 repair rounds)
+│   └── premium.json                          # 20s premium profile (stricter thresholds, max 5 rounds, lazy SAM2)
+├── pipeline/
+│   ├── config.py                             # Presets, profile loader & on-demand depth policy
+│   ├── overlays.py                           # 3-layer RGBA overlays (A/F1/F2), pop_region & foreground decontamination
+│   ├── matting.py                            # Stage 3.5 BiRefNet independent cross-check & lazy SAM2 anomaly relocator
+│   ├── qc.py                                 # RAFT/DIS optical flow, 12D S/A/B/C/D veto-first scorecard & review sheets
+│   ├── repair.py                             # Span merging, auto-repair planner, rollback guard & repair_history.jsonl
+│   └── delivery.py                           # -16 LUFS audio graph, 3:4 cover scoring & atomic promotion
 ├── docs/
 │   ├── UPDATE_LOG.md                         # Per-push GitHub update audit trail
 │   ├── v4.5.0-usage-issues.md                # v4.5.0 run feedback log
 │   └── v4.6.0-requirements.md                # v4.6.0 spec & frame-indexed repair design
 ├── notebooks/
-│   └── PlanB_Colab_Runner.ipynb              # One-click Colab batch runner + frame-indexed patch
+│   └── PlanB_Colab_Runner.ipynb              # One-click Colab batch runner (v4.7.0 profiles, 12D QC & auto-repair)
 ├── scripts/
-│   └── plan_b_render_v4.py                   # Plan B v4.6.0 renderer, 100% frame audit & --patch-frames
+│   └── plan_b_render_v4.py                   # Plan B v4.7.0 unified CLI & backward-compatible facade
 └── tests/
     ├── test_plan_b_v41.py                    # v4.1 API regression (P0-1 .. P1-5)
-    ├── test_plan_b_v44.py                    # v4.4 audit regression + end-to-end CPU smoke test
+    ├── test_plan_b_v44.py                    # v4.4 audit regression + auto-imports v4.5/v4.6/v4.7 for CI
     ├── test_plan_b_v45.py                    # v4.5 DiskMatteSource, stage isolation, cache & monitor tests
-    └── test_plan_b_v46.py                    # v4.6 A/F consolidation, 100% frame audit, --patch-frames & loudnorm
+    ├── test_plan_b_v46.py                    # v4.6 A/F consolidation, 100% frame audit, --patch-frames & loudnorm
+    └── test_plan_b_v47.py                    # v4.7 6 modules, profiles, BiRefNet cross-check, RAFT/DIS, 12D & auto-repair
 ```
 
 ## Quick Start (Recommended: Official Colab Web Notebook)

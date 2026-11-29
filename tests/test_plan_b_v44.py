@@ -562,6 +562,12 @@ from test_plan_b_v46 import (  # noqa: E402, F401
     TestFrameIndexedFixes,
     TestTechConsolidationV46,
 )
+from test_plan_b_v47 import (  # noqa: E402, F401
+    TestAutoRepairClosedLoopV47,
+    TestBiRefNetCrossCheckAndPopRegionV47,
+    TestModulesAndProfilesV47,
+    TestOpticalFlowAnd12DScorecardV47,
+)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
