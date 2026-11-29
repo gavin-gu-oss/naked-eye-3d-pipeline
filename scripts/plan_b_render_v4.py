@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Plan B v4.8.0 Maximum-Quality Naked-Eye 3D Renderer (NVIDIA L4 minimum; A100 fallback; T4 banned)
+Plan B v4.8.1 Maximum-Quality Naked-Eye 3D Renderer (NVIDIA L4 minimum; A100 fallback; T4 banned)
 
 v4.7.0 = 6-module pipeline/ architecture + standard/premium profiles + BiRefNet full-frame independent cross-check
          (Stage 3.5) + torchvision native RAFT optical-flow temporal audit + 12D S/A/B/C/D veto-first scorecard +
@@ -158,6 +158,7 @@ VDA_DIR = "/content/Video-Depth-Anything"
 MATANYONE2_DIR = os.environ.get("PLANB_MATANYONE2_DIR", "/content/MatAnyone2")
 MATANYONE1_DIR = os.environ.get("PLANB_MATANYONE1_DIR", "/content/MatAnyone")
 WEIGHTS_DIR = "/content/weights"
+LOGS_SUBDIR = "_logs"
 BATCH_STATE_FILE = "_planb_batch_state.json"
 VDA_MAX_RES = 960                 # exact half-res 540x960 for 9:16 portrait (short side >= 518 ViT input, ~44% less RAM than 1280)
 SR_BATCH_SIZE = 4                 # batched Real-ESRGAN FP16 inference on L4/A100 (falls back to 1 on OOM)
@@ -2064,7 +2065,7 @@ def stage_cache_keys(spec, matting_engine):
     """
     probe = spec.get("probe") or {}
     s1 = _hash_dict({
-        "v": "4.8.0",
+        "v": "4.8.1",
         "source_sha256": spec.get("source_sha256"),
         "sr_strength": round(float(spec.get("sr_strength", DEFAULT_SR_STRENGTH)), 4),
         "stage1_mode": plan_stage1(probe, spec.get("sr_strength", DEFAULT_SR_STRENGTH)) if probe else "unknown",
@@ -3455,18 +3456,20 @@ def preflight_episodes(base_dir, episodes, cli_source_override=None, probe_sourc
 
 
 def load_batch_state(base_dir):
-    p = os.path.join(base_dir, BATCH_STATE_FILE)
-    if os.path.exists(p):
-        try:
-            with open(p, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            pass
+    for p in (os.path.join(base_dir, LOGS_SUBDIR, BATCH_STATE_FILE), os.path.join(base_dir, BATCH_STATE_FILE)):
+        if os.path.exists(p):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                pass
     return {"episodes": {}}
 
 
 def save_batch_state(base_dir, state):
-    p = os.path.join(base_dir, BATCH_STATE_FILE)
+    logs_dir = os.path.join(base_dir, LOGS_SUBDIR)
+    os.makedirs(logs_dir, exist_ok=True)
+    p = os.path.join(logs_dir, BATCH_STATE_FILE)
     tmp = p + f".tmp.{os.getpid()}"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)

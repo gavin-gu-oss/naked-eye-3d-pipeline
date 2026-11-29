@@ -5,6 +5,11 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.8.1] - 2026-11-29
+
+### Improved
+- **运行日志与批次状态收口至 `_logs/` 子目录**：`scripts/plan_b_render_v4.py` 新增 `LOGS_SUBDIR = "_logs"`，将 `_planb_batch_state.json` 统一写入 `{BASE_DIR}/_logs/_planb_batch_state.json`（读取时向后兼容旧根目录路径）；`notebooks/PlanB_Colab_Runner.ipynb` 同步将 `_planb_run_{ts}.log` 和 `_planb_resource_monitor_{ts}.txt` 写入 `{BASE_DIR}/_logs/`，保持剧集根目录整洁。
+
 ## [4.8.0] - 2026-11-29
 
 ### Added

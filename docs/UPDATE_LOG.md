@@ -14,6 +14,19 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-11-29 23:06] v4.8.1 日志目录收口：运行日志、监控与批次状态统一写入 `_logs/` 子目录
+- **更新时间**：2026-11-29 23:06（UTC+8）
+- **更新人**：Gemini（按顾朋确认实施）
+- **版本 / Commit**：`v4.8.1`（基于 `6dd3546` 提交并推送至 `main`）
+- **更新内容**：
+  1. `scripts/plan_b_render_v4.py` 新增 `LOGS_SUBDIR = "_logs"`，`save_batch_state` 自动建目录并写入 `{BASE_DIR}/_logs/_planb_batch_state.json`；`load_batch_state` 优先读 `_logs/` 并向后兼容旧根目录 `_planb_batch_state.json`。
+  2. `notebooks/PlanB_Colab_Runner.ipynb` Cell 3 将 `_planb_run_{ts}.log` 和 `_planb_resource_monitor_{ts}.txt` 统一写入 `{BASE_DIR}/_logs/`；Cell 4 优先读取 `{BASE_DIR}/_logs/_planb_batch_state.json` 并兼容旧路径。
+  3. 递增补丁版本号至 `4.8.1`，同步更新 `pipeline/__init__.py`、`scripts/plan_b_render_v4.py`、`notebooks/PlanB_Colab_Runner.ipynb`、`tests/test_plan_b_v41.py`、`tests/test_plan_b_v47.py`（含新增 `_logs/` 与旧路径兼容单元测试）、`CHANGELOG.md`、`README.md` 与本留痕台账。
+- **更新原因**：避免每次 Colab 渲染在 `裸眼 3D 大系列-第一批 25 条` 根目录平铺大量 `_planb_run_*.log`、`_planb_resource_monitor_*.txt` 和 `_planb_batch_state.json` 干扰剧集目录浏览。
+- **变更文件**：`pipeline/__init__.py`、`scripts/plan_b_render_v4.py`、`notebooks/PlanB_Colab_Runner.ipynb`、`tests/test_plan_b_v41.py`、`tests/test_plan_b_v47.py`、`CHANGELOG.md`、`README.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：仅调整运行日志与批次状态文件的存放子目录并递增补丁版本号 `v4.8.1`，向后兼容旧根目录状态文件，不影响云盘已成片与核心渲染逻辑；回滚点 `6dd3546`（v4.8.0）。
+- **验收状态**：本机全量 `py_compile` 与离线单元测试通过；推送后由 GitHub Actions `cpu-regression` 自动复验。
+
 ### [2026-11-29 21:35] v4.8.0 新增 Kaggle T4 临时渲染通道文档并递增小版本
 - **更新时间**：2026-11-29 21:35（UTC+8）
 - **更新人**：Muse 2 号（按顾朋指令记录并推送）
