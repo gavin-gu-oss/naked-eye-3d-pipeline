@@ -56,7 +56,7 @@ VOL_BGM_MOUNT = "/vol/bgm"
 REPO_MOUNT = "/root/naked-eye-3d-pipeline"
 VDA_DIR = "/content/Video-Depth-Anything"
 
-VDA_EXCLUDED_PKGS = frozenset({"torch", "torchvision", "torchaudio", "xformers", "opencv-python"})
+VDA_EXCLUDED_PKGS = frozenset({"torch", "torchvision", "torchaudio", "xformers", "opencv-python", "numpy"})
 VDA_CORE_PIP_PKGS = (
     "torch>=2.3.0",
     "torchvision>=0.18.0",
@@ -95,7 +95,7 @@ BUILD_IMPORT_CHECK_CODE = (
 
 
 def filter_vda_requirements(lines, excluded=VDA_EXCLUDED_PKGS):
-    """Filter VDA requirements.txt lines, excluding torch/torchvision/torchaudio/xformers/opencv-python."""
+    """Filter VDA requirements.txt lines, excluding torch/torchvision/torchaudio/xformers/opencv-python/numpy."""
     out = []
     excluded_norm = {p.lower().replace("_", "-") for p in excluded}
     for raw in lines:
