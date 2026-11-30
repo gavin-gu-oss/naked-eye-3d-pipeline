@@ -5,6 +5,13 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.10.1] - 2026-11-30
+
+### Fixed
+- **CI `cpu-regression` 两项回归断言修复**：
+  - `tests/test_plan_b_v47.py` 中 `test_raft_small_uses_fp32_not_half` 在检查 `.half()` 前过滤注释行，修复其误匹配 `OpticalFlowEngine._init` 说明注释导致 `v4.7.6` 以来持续误报的问题。
+  - `tests/test_plan_b_v410.py` 中 `test_all_8_schemes_build_composite_and_preserve_center_window` 将合成前景横向区间从 `320:760` 扩至 `220:860`，使其覆盖 `B2` 双白竖线（`x=270` 与 `x=810`）。
+
 ## [4.10.0] - 2026-11-30
 
 ### Added & Changed

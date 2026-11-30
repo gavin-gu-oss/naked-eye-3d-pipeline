@@ -50,8 +50,8 @@ def _make_clip(path, seconds=1.0, fps=24, w=W, h=H, audio=None):
 
 class TestModulesAndProfilesV47(unittest.TestCase):
     def test_six_modules_and_version_475(self):
-        self.assertEqual(r.PIPELINE_VERSION, "4.10.0")
-        self.assertEqual(p_cfg.PIPELINE_VERSION, "4.10.0")
+        self.assertEqual(r.PIPELINE_VERSION, "4.10.1")
+        self.assertEqual(p_cfg.PIPELINE_VERSION, "4.10.1")
         for mod in (p_cfg, p_ov, p_mat, p_qc, p_rep, p_del):
             self.assertIsNotNone(mod)
 
@@ -194,8 +194,10 @@ class TestOpticalFlowAnd12DScorecardV47(unittest.TestCase):
     def test_raft_small_uses_fp32_not_half(self):
         # Regression guard for v4.7.6: torchvision RAFT uses FP32 coords internally; .half() crashes cuDNN grid_sample
         import inspect
-        src_init = inspect.getsource(p_qc.OpticalFlowEngine._init)
-        src_flow = inspect.getsource(p_qc.OpticalFlowEngine.compute_flow)
+        def _code_only(fn):
+            return "\n".join(ln for ln in inspect.getsource(fn).splitlines() if not ln.lstrip().startswith("#"))
+        src_init = _code_only(p_qc.OpticalFlowEngine._init)
+        src_flow = _code_only(p_qc.OpticalFlowEngine.compute_flow)
         self.assertNotIn(".half()", src_init)
         self.assertNotIn(".half()", src_flow)
         self.assertIn("torchvision_raft_small_fp32", src_init)
@@ -352,7 +354,7 @@ class TestAutoRepairClosedLoopV47(unittest.TestCase):
             self.assertTrue(os.path.isfile(qs_p))
             with open(qs_p, "r", encoding="utf-8") as f:
                 qs = json.load(f)
-            self.assertEqual(qs["pipeline_version"], "4.10.0")
+            self.assertEqual(qs["pipeline_version"], "4.10.1")
             self.assertEqual(qs["coverage"]["decode_coverage"], 1.0)
             self.assertFalse(qs["final_score"]["visual_score_blocks_delivery"])
         finally:

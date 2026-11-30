@@ -47,7 +47,7 @@ class TestOverlaysAndShadowsV410(unittest.TestCase):
         H, W = r.TARGET_H, r.TARGET_W
         scene = np.full((H, W, 3), 132, dtype=np.uint8)
         alpha = np.zeros((H, W), dtype=np.float32)
-        alpha[200:1700, 320:760] = 1.0
+        alpha[200:1700, 220:860] = 1.0  # spans both vertical B2 bars (x=270, 810) and top/bottom/side borders
 
         for tech in p_cfg.VALID_TECHS:
             ov = r.build_static_overlay(tech)
@@ -101,7 +101,7 @@ class TestOverlaysAndShadowsV410(unittest.TestCase):
 
 class TestThreeChannelSchedulerV410(unittest.TestCase):
     def test_channel_specs_and_output_filenames(self):
-        self.assertEqual(p_cfg.PIPELINE_VERSION, "4.10.0")
+        self.assertEqual(p_cfg.PIPELINE_VERSION, "4.10.1")
         self.assertEqual(p_cfg.CHANNELS, ("colab", "kaggle", "modal"))
         self.assertEqual(p_cfg.MODAL_MONTHLY_BUDGET_USD, 30.0)
         self.assertEqual(p_cfg.channel_output_filename("3D-08", "colab"), "3D-08-最终剪辑版-B块-PlanB.mp4")
