@@ -167,6 +167,7 @@ class TestModalA1A2FiveGpusAndFlags(unittest.TestCase):
             "torchaudio",
             "xformers==0.0.23",
             "opencv-python>=4.8.0",
+            "numpy==1.24.0",
             "easydict",
             "einops>=0.7.0",
             "timm",
@@ -181,7 +182,7 @@ class TestModalA1A2FiveGpusAndFlags(unittest.TestCase):
             "math",
         ]
         filtered = ma.filter_vda_requirements(sample_reqs)
-        for excluded in ("torch", "torchvision", "torchaudio", "xformers", "opencv-python", "math"):
+        for excluded in ("torch", "torchvision", "torchaudio", "xformers", "opencv-python", "numpy", "math"):
             self.assertFalse(any(x.startswith(excluded) for x in filtered), excluded)
         for required in ("easydict", "einops", "timm", "decord", "imageio", "imageio-ffmpeg",
                          "matplotlib", "scipy", "scikit-image", "huggingface-hub", "safetensors"):

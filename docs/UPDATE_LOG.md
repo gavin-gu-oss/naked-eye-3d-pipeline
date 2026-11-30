@@ -14,6 +14,18 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-11-30 20:53] v4.11.0 热修复：VDA 依赖排除列表新增 `numpy` 消除 `numpy==1.24.0` 构建冲突
+- **更新时间**：2026-11-30 20:53（UTC+8）
+- **更新人**：Gemini（按顾朋反馈的 Modal 镜像构建报错即时修复）
+- **版本 / Commit**：`v4.11.0`（基于 `83de99e` 推送至 `main`）
+- **更新内容**：
+  1. `pipeline/modal_app.py` 中 `VDA_EXCLUDED_PKGS` 新增 `"numpy"`，过滤 VDA `requirements.txt` 中的 `numpy==1.24.0` 钉死版本，直接复用基础镜像已安装的 `numpy>=1.26.0,<2.0.0`（`1.26.4`）。
+  2. `tests/test_plan_b_v411_fixes.py` 增加 `numpy==1.24.0` 过滤回归断言。
+- **更新原因**：`modal deploy` 在安装 VDA `requirements.txt` 时因 `numpy==1.24.0` 与约束 `numpy>=1.26.0,<2.0.0` 冲突触发 `pip ResolutionImpossible`（发生在构建阶段，未产生 GPU 费用）。
+- **变更文件**：`pipeline/modal_app.py`、`tests/test_plan_b_v411_fixes.py`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：仅扩展 `VDA_EXCLUDED_PKGS` 排除 `numpy`，不改动现有 Volume 名称、挂载点、缓存路径规则或渲染逻辑；回滚点 `83de99e`。
+- **验收状态**：本机 `py_compile` 与离线单元测试通过；推送后由 Modal 侧重新 `git pull` 并执行 `modal deploy` 与 `3D-08` 断点续跑验证。
+
 ### [2026-11-30 20:18] v4.11.0 热修复：根治 Modal 镜像缺 VDA 运行期依赖与 `No module named 'pipeline'`
 - **更新时间**：2026-11-30 20:18（UTC+8）
 - **更新人**：Gemini（按顾朋指令修复 Modal 08 冒烟失败根因）
