@@ -14,6 +14,19 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-11-30 13:45] v4.9.0 正式版投产策略升级：默认直出成品、按需触发全帧检验并同步 11 项终审新口径
+- **更新时间**：2026-11-30 13:45（UTC+8）
+- **更新人**：Gemini（按顾朋指令实施）
+- **版本 / Commit**：`v4.9.0`（基于 `2a2a7e5` 提交并推送至 `main`）
+- **更新内容**：
+  1. `scripts/plan_b_render_v4.py` 新增 `--export-review-sheets` / `--no-export-review-sheets`（CLI 默认 `False`）：常规正式批次直接产出成品 MP4、封面与机器质检报告，跳过 `{ep}-全帧复核/` 接触表与三联图导出；仅成品不合格时再按需开启全帧复核。Python API `process_episode(..., export_review_sheets=True)` 保持向后兼容。
+  2. `notebooks/PlanB_Colab_Runner.ipynb` 升级至 `v4.9.0`，Cell 3 新增 `EXPORT_REVIEW_SHEETS = False` 开关，并在说明栏同步正式版直出成品策略。
+  3. 同步更新 `pipeline/__init__.py`、`README.md`、`SKILL.md`、`CHANGELOG.md`、`tests/test_plan_b_v41.py`、`tests/test_plan_b_v47.py`（新增 `test_v490_direct_delivery_skips_review_sheets_when_disabled` 回归测试）及云盘《视频制作全流程.md》，固化 2026-11-30 11 项终审新口径（片源问题单列；第 10 项脸宽与破框改参考项）。
+- **更新原因**：3D-03～07 共 8 份（Colab + Kaggle）全帧视觉终审已全部 PASS，方案稳定性达到正式版生产标准；用户决定后续常规批次不再全量做全帧检验，直接出成品，仅在成品不合格时再触发全帧复核，大幅降低送审耗时与额度消耗。
+- **变更文件**：`pipeline/__init__.py`、`scripts/plan_b_render_v4.py`、`notebooks/PlanB_Colab_Runner.ipynb`、`tests/test_plan_b_v41.py`、`tests/test_plan_b_v47.py`、`README.md`、`SKILL.md`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`（另同步云盘《视频制作全流程.md》）
+- **影响范围与回滚点**：仅新增 `--export-review-sheets` 开关（CLI 默认直出成品，Python API 默认兼容）与文档/版本同步至 `v4.9.0`，不改变核心渲染画质、模型锁与云盘已成片；回滚点 `2a2a7e5`（v4.8.1）。
+- **验收状态**：本机全量 `py_compile` 与全部离线回归单元测试通过；推送后由 GitHub Actions `cpu-regression` 自动复验。
+
 ### [2026-11-29 23:06] v4.8.1 日志目录收口：运行日志、监控与批次状态统一写入 `_logs/` 子目录
 - **更新时间**：2026-11-29 23:06（UTC+8）
 - **更新人**：Gemini（按顾朋确认实施）

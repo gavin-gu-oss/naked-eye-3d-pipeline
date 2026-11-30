@@ -3,9 +3,16 @@
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/gavin-gu-oss/naked-eye-3d-pipeline/blob/main/notebooks/PlanB_Colab_Runner.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-End-to-end **Naked-Eye 3D** pet short-video production skill and cinema-grade GPU post-production pipeline (**Plan B v4.8.1**). See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+End-to-end **Naked-Eye 3D** pet short-video production skill and cinema-grade GPU post-production pipeline (**Plan B v4.9.0 Formal Production**). See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
 
-## What Makes Plan B v4.7 Different
+## Formal Production & On-Demand Full-Frame QC Policy (v4.9.0, 2026-11-30)
+
+- **Promoted to Formal Production**: Following full-frame verification across `3D-03` through `3D-07` (8/8 PASS across Colab L4 and Kaggle), Plan B v4.9.0 is the formal production pipeline.
+- **Direct Finished-Video Output (Default)**: Routine batches directly output finished MP4 deliverables with BGM and 3:4 covers (`--no-export-review-sheets`, `EXPORT_REVIEW_SHEETS = False` in Colab), skipping full-frame visual sheet export.
+- **On-Demand Full-Frame QC Only on Failures**: Only when a finished video fails visual review or shows noticeable anomalies, re-run with `--export-review-sheets` (`EXPORT_REVIEW_SHEETS = True`) to export the 6 numbered full-frame review sheets (`sheet_01`–`sheet_06`, `f000`–`f239`) and suspect triptychs for frame-indexed repair.
+- **11-Item Visual QC Revision (2026-11-30)**: Inherent source-video defects are listed separately and do not act as sole veto items; Item 10 (face width `>=40%` and dual top/bottom pop-out) is recorded as a reference metric only, with final PASS/FAIL determined by the remaining 10 items.
+
+## What Makes Plan B v4.9 Different
 
 Most AI naked-eye 3D videos bake borders into the video generator prompt, causing warped bars, flickering fur, and blurry compression. Plan B strictly separates **clean borderless generation (Block A)** from **lossless GPU 3D compositing + 100% all-frame cross-verified QC & auto-repair (Block B)**. **NVIDIA L4 is the minimum** for full renders (pure CPU `--patch-frames` requires 0 GPU).
 
@@ -50,7 +57,7 @@ Most AI naked-eye 3D videos bake borders into the video generator prompt, causin
 
 ### CLI
 
-`--episodes ...`, `--profile standard|premium`, `--birefnet-verify` / `--no-birefnet-verify`, `--optical-flow` / `--no-optical-flow`, `--auto-repair`, `--max-repair-rounds`, `--enable-sam2`, `--export-review-cache`, `--patch-frames`, `--gpu-patch`, `--frame-fixes`, `--preflight-only`, `--only-failed`, `--force`, `--cache-dir`, `--keep-cache`, `--clear-cache`, `--no-stage-isolation`, `--monitor-log`, `--monitor-interval`, `--allow-upstream-matting-fallback`, `--check-streaming-matting`, `--source-video`, `--matting-engine`, `--no-auto-depth`.
+`--episodes ...`, `--profile standard|premium`, `--birefnet-verify` / `--no-birefnet-verify`, `--optical-flow` / `--no-optical-flow`, `--auto-repair`, `--max-repair-rounds`, `--enable-sam2`, `--export-review-cache`, `--export-review-sheets` / `--no-export-review-sheets` (default: off for formal direct delivery), `--patch-frames`, `--gpu-patch`, `--frame-fixes`, `--preflight-only`, `--only-failed`, `--force`, `--cache-dir`, `--keep-cache`, `--clear-cache`, `--no-stage-isolation`, `--monitor-log`, `--monitor-interval`, `--allow-upstream-matting-fallback`, `--check-streaming-matting`, `--source-video`, `--matting-engine`, `--no-auto-depth`.
 
 ## Repository Structure
 
@@ -79,9 +86,9 @@ naked-eye-3d-pipeline/
 │   ├── v4.5.0-usage-issues.md                # v4.5.0 run feedback log
 │   └── v4.6.0-requirements.md                # v4.6.0 spec & frame-indexed repair design
 ├── notebooks/
-│   └── PlanB_Colab_Runner.ipynb              # One-click Colab batch runner (v4.8.1 profiles, 12D QC & auto-repair)
+│   └── PlanB_Colab_Runner.ipynb              # One-click Colab formal batch runner (v4.9.0 direct delivery & on-demand sheets)
 ├── scripts/
-│   └── plan_b_render_v4.py                   # Plan B v4.8.1 unified CLI & backward-compatible facade
+│   └── plan_b_render_v4.py                   # Plan B v4.9.0 unified CLI & backward-compatible facade
 └── tests/
     ├── test_plan_b_v41.py                    # v4.1 API regression (P0-1 .. P1-5)
     ├── test_plan_b_v44.py                    # v4.4 audit regression + auto-imports v4.5/v4.6/v4.7 for CI
@@ -94,8 +101,8 @@ naked-eye-3d-pipeline/
 
 1. Open `notebooks/PlanB_Colab_Runner.ipynb` in Google Colab.
 2. Select **Runtime -> Change runtime type -> L4 GPU** (**T4 is banned** due to host RAM OOM; switch to **A100** only after verifying L4 is unavailable twice).
-3. Enter episode IDs (e.g. `3D-07 3D-13`), keep `EXPORT_REVIEW_CACHE = True`, and run all cells. Cell 4 displays the 100% numbered review sheets (`{ep}-全帧复核/`), suspect frame summary, and 3-in-1 cover candidates.
-4. To fix specific frames after review, write `frame_fixes.json` in the episode folder with exact frame indices (e.g. `{"fixes": [{"frames": [142, 143], "action": "tighten_edge"}]}`), tick `PATCH_FRAMES = True`, and re-run — only those frames are patched in seconds without re-running Stage 1–4.
+3. Enter episode IDs (e.g. `3D-08 3D-09 3D-10`), keep `EXPORT_REVIEW_SHEETS = False` (formal direct delivery) and `EXPORT_REVIEW_CACHE = True`, and run all cells to output finished MP4 deliverables and 3-in-1 cover candidates directly.
+4. Only if a finished video fails visual review, enable `EXPORT_REVIEW_SHEETS = True` (or `--patch-frames --export-review-sheets`) to inspect the 6 numbered review sheets (`{ep}-全帧复核/`) and apply targeted fixes via `frame_fixes.json` without re-running Stage 1–4.
 5. Click **Disconnect and delete runtime** as soon as the batch finishes.
 
 ## Supported 3D Framing Techniques (v4.6.0)
