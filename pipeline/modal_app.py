@@ -20,9 +20,16 @@ Usage:
 import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 import time
+
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for _candidate_root in (_REPO_ROOT, "/root/naked-eye-3d-pipeline", "/root"):
+    if os.path.isdir(_candidate_root) and _candidate_root not in sys.path:
+        sys.path.insert(0, _candidate_root)
 
 try:
     import modal
@@ -36,6 +43,7 @@ from pipeline.config import (
     MODAL_SUPPORTED_GPUS,
     PIPELINE_VERSION,
     channel_output_filename,
+    resolve_pinned_deps,
 )
 
 APP_NAME = "planb-naked-eye-3d"
@@ -46,6 +54,62 @@ VOL_SOURCES_MOUNT = "/vol/sources"
 VOL_OUTPUTS_MOUNT = "/vol/outputs"
 VOL_BGM_MOUNT = "/vol/bgm"
 REPO_MOUNT = "/root/naked-eye-3d-pipeline"
+VDA_DIR = "/content/Video-Depth-Anything"
+
+VDA_EXCLUDED_PKGS = frozenset({"torch", "torchvision", "torchaudio", "xformers", "opencv-python"})
+VDA_CORE_PIP_PKGS = (
+    "torch>=2.3.0",
+    "torchvision>=0.18.0",
+    "opencv-python-headless>=4.9.0",
+    "Pillow>=10.0.0",
+    "numpy>=1.26.0,<2.0.0",
+    "spandrel>=0.3.4,<0.5.0",
+    "timm>=0.9.16,<1.1.0",
+    "kornia>=0.7.2,<0.9.0",
+    "transformers>=4.40.0,<5.0.0",
+    "einops>=0.7.0,<0.9.0",
+    "omegaconf>=2.3.0,<2.4.0",
+    "hydra-core>=1.3.2,<1.4.0",
+    "easydict>=1.10,<2.0",
+    "decord>=0.6.0,<1.0.0",
+    "scikit-image>=0.22.0,<1.0.0",
+    "imageio>=2.31.0,<3.0.0",
+    "imageio-ffmpeg>=0.4.9,<1.0.0",
+    "huggingface-hub>=0.23.0,<2.0.0",
+    "safetensors>=0.4.0,<1.0.0",
+    "tqdm>=4.65.0,<5.0.0",
+    "scipy>=1.10.0,<2.0.0",
+    "matplotlib>=3.7.0,<4.0.0",
+)
+
+BUILD_IMPORT_CHECK_CODE = (
+    "import sys; "
+    "import pipeline, pipeline.config, pipeline.overlays, pipeline.matting, pipeline.qc, pipeline.repair, pipeline.delivery; "
+    "import easydict, einops, timm, decord, imageio, imageio_ffmpeg, matplotlib, scipy, skimage, huggingface_hub, safetensors; "
+    "import cv2, spandrel, kornia, transformers, omegaconf, hydra, torch, torchvision; "
+    f"sys.path.insert(0, {VDA_DIR!r}); "
+    "from video_depth_anything.video_depth import VideoDepthAnything; "
+    "from utils.dc_utils import read_video_frames; "
+    "print('[BUILD-CHECK] OK: pipeline + Video-Depth-Anything + runtime deps verified.')"
+)
+
+
+def filter_vda_requirements(lines, excluded=VDA_EXCLUDED_PKGS):
+    """Filter VDA requirements.txt lines, excluding torch/torchvision/torchaudio/xformers/opencv-python."""
+    out = []
+    excluded_norm = {p.lower().replace("_", "-") for p in excluded}
+    for raw in lines:
+        line = str(raw).split("#", 1)[0].strip()
+        if not line or line.startswith("-"):
+            continue
+        m = re.match(r"^([A-Za-z0-9_.-]+)", line)
+        if not m:
+            continue
+        pkg_norm = m.group(1).lower().replace("_", "-")
+        if pkg_norm in excluded_norm or pkg_norm == "math":
+            continue
+        out.append(line)
+    return out
 
 
 def resolve_modal_gpu(gpu="L4"):
@@ -155,31 +219,42 @@ if modal is not None:
     vol_bgm = modal.Volume.from_name(VOL_BGM_NAME, create_if_missing=True)
 
     _REPO_LOCAL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    _PINNED = resolve_pinned_deps()
+    _VDA_REPO = _PINNED["vda_repo"]
+    _VDA_REF = _PINNED["vda_ref"]
+    _VDA_FILTER_INSTALL_CMD = (
+        f"git clone --depth 1 --branch {_VDA_REF} {_VDA_REPO} {VDA_DIR} && "
+        "python3 -c \""
+        "import re, pathlib; "
+        f"excl = {sorted(VDA_EXCLUDED_PKGS)!r}; "
+        f"lines = pathlib.Path('{VDA_DIR}/requirements.txt').read_text(encoding='utf-8').splitlines(); "
+        "kept = []; "
+        "[kept.append(l) for raw in lines for l in [raw.split('#', 1)[0].strip()] "
+        "if l and not l.startswith('-') and re.match(r'^([A-Za-z0-9_.-]+)', l) "
+        "and re.match(r'^([A-Za-z0-9_.-]+)', l).group(1).lower().replace('_', '-') not in set(excl) | {'math'}]; "
+        "pathlib.Path('/tmp/vda_requirements_filtered.txt').write_text('\\n'.join(kept) + '\\n', encoding='utf-8'); "
+        "pathlib.Path('/tmp/vda_constraints.txt').write_text('numpy>=1.26.0,<2.0.0\\n', encoding='utf-8'); "
+        "print('[BUILD-VDA-REQS]', kept)"
+        "\" && "
+        "pip install --no-cache-dir -c /tmp/vda_constraints.txt -r /tmp/vda_requirements_filtered.txt"
+    )
     image = (
         modal.Image.debian_slim(python_version="3.11")
         .apt_install("ffmpeg", "git", "libgl1", "libglib2.0-0")
-        .pip_install(
-            "torch>=2.3.0",
-            "torchvision>=0.18.0",
-            "opencv-python-headless>=4.9.0",
-            "Pillow>=10.0.0",
-            "numpy>=1.26.0,<2.0.0",
-            "spandrel>=0.3.4,<0.5.0",
-            "timm>=0.9.16,<1.1.0",
-            "kornia>=0.7.2,<0.9.0",
-            "transformers>=4.40.0,<5.0.0",
-            "einops>=0.7.0,<0.9.0",
-            "omegaconf>=2.3.0,<2.4.0",
-            "hydra-core>=1.3.2,<1.4.0",
-            "imageio>=2.31.0,<3.0.0",
-            "imageio-ffmpeg>=0.4.9,<1.0.0",
-            "huggingface-hub>=0.23.0,<2.0.0",
-            "safetensors>=0.4.0,<1.0.0",
-            "tqdm>=4.65.0,<5.0.0",
-            "scipy>=1.10.0,<2.0.0",
-            "matplotlib>=3.7.0,<4.0.0",
+        .pip_install(*VDA_CORE_PIP_PKGS)
+        .run_commands(_VDA_FILTER_INSTALL_CMD)
+        .env({
+            "PYTHONPATH": f"{REPO_MOUNT}:/root",
+            "PLANB_MODEL_LOCK": f"{REPO_MOUNT}/models/model_lock.json",
+        })
+        .add_local_dir(
+            _REPO_LOCAL,
+            remote_path=REPO_MOUNT,
+            copy=True,
+            ignore=["__pycache__", "*.pyc", ".pytest_cache"],
         )
-        .add_local_dir(_REPO_LOCAL, remote_path=REPO_MOUNT)
+        .add_local_python_source("pipeline", copy=True)
+        .run_commands(f'python3 -c "{BUILD_IMPORT_CHECK_CODE}"')
     )
 
     _COMMON_VOLUMES = {
@@ -203,6 +278,7 @@ if modal is not None:
     ) -> dict:
         t0 = time.time()
         gpu_label, _ = resolve_modal_gpu(gpu_label)
+        vol_outputs.reload()
         spend_log = os.path.join(VOL_OUTPUTS_MOUNT, "_logs", "modal_spend.json")
         allowed, spent, remaining = check_modal_budget(spend_log)
         if not allowed:

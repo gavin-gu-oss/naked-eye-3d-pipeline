@@ -14,6 +14,25 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-11-30 20:18] v4.11.0 热修复：根治 Modal 镜像缺 VDA 运行期依赖与 `No module named 'pipeline'`
+- **更新时间**：2026-11-30 20:18（UTC+8）
+- **更新人**：Gemini（按顾朋指令修复 Modal 08 冒烟失败根因）
+- **版本 / Commit**：`v4.11.0`（推送至 `main`，待 08 断点续跑通过后打 `v4.11.0` tag）
+- **更新内容**：
+  1. **补齐 Video-Depth-Anything 全部运行期依赖与构建期自检（`pipeline/modal_app.py`）**：
+     - 镜像基础 `pip_install` 显式补齐 `easydict`、`decord`、`scikit-image` 等关键包；
+     - 在镜像构建期按 `model_lock.json` 锁定版本（`v1.3.1`）克隆 `Video-Depth-Anything` 至 `/content/Video-Depth-Anything`，基于其 `requirements.txt` 过滤 `torch`/`torchvision`/`torchaudio`/`xformers`/`opencv-python` 后批量安装（附加 `numpy>=1.26.0,<2.0.0` 约束防版本冲突）；
+     - 镜像构建末尾新增 `python3 -c` 导入检查，实测导入 `pipeline.*`、`VideoDepthAnything`、`read_video_frames` 及全部核心依赖，缺包在构建期即 fail-fast。
+  2. **根治 `No module named 'pipeline'` 并移除外部 shim 依赖（`pipeline/modal_app.py`）**：
+     - 确认 `pipeline/__init__.py` 存在，在 `modal_app.py` 入口顶部补齐 `_REPO_ROOT` / `/root/naked-eye-3d-pipeline` / `/root` 到 `sys.path`；
+     - 镜像构建通过 `add_local_python_source("pipeline", copy=True)` 保留 `pipeline` 包层级结构，并设置 `PYTHONPATH=/root/naked-eye-3d-pipeline:/root` 与 `PLANB_MODEL_LOCK`；
+     - 在 `_run_episode_modal_impl` 入口补充 `vol_outputs.reload()`，保持现有 Volume 名称（`planb-sources`/`planb-outputs`/`planb-bgm`）、`mount_path` 与 `/vol/outputs/_cache/<episode>` 缓存路径规则完全不变（保留 08 的 stage1–3 缓存）。
+  3. **单元测试补强（`tests/test_plan_b_v411_fixes.py`）**：新增 `test_vda_requirements_filter_and_modal_volume_invariants` 回归断言。
+- **更新原因**：根治 Modal 08 冒烟中暴露的 VDA 运行期缺包崩溃及容器导入 `pipeline` 报 `ModuleNotFoundError` 两个问题，移除对外部 shim 的依赖。
+- **变更文件**：`pipeline/modal_app.py`、`tests/test_plan_b_v411_fixes.py`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：仅改动 Modal 镜像构建、模块导入路径与对应单测，不改动现有 Volume 名称/挂载点/缓存路径与任何渲染逻辑；回滚点 `2321f19`。
+- **验收状态**：本机 `py_compile` 与纯 Python 单元测试全绿；推送至 `main` 后待具备 Modal CLI 凭证环境执行无 shim 镜像构建与 3D-08 stage4 断点续跑冒烟，全流程通过后打并推送 `v4.11.0` tag。
+
 ### [2026-11-30 19:26] v4.11.0 升级：黑条 Alpha 洁净门控 + MatAnyone 尾段反向重锚 + 破框硬切/闪断 12D Veto + Modal 五档 GPU 与修帧透传
 - **更新时间**：2026-11-30 19:26（UTC+8）
 - **更新人**：Gemini（按顾朋审定方案 1+2+4 及 3D 项目问题清单 A1/A2 实施）

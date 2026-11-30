@@ -157,6 +157,47 @@ class TestModalA1A2FiveGpusAndFlags(unittest.TestCase):
         self.assertIn("--no-reanchor-tail", cmd)
         self.assertIn("--allow-t4", cmd)
 
+    def test_vda_requirements_filter_and_modal_volume_invariants(self):
+        from pipeline import modal_app as ma
+
+        sample_reqs = [
+            "# VDA requirements",
+            "torch==2.1.1",
+            "torchvision>=0.16.0",
+            "torchaudio",
+            "xformers==0.0.23",
+            "opencv-python>=4.8.0",
+            "easydict",
+            "einops>=0.7.0",
+            "timm",
+            "decord",
+            "imageio==2.34.0",
+            "imageio-ffmpeg==0.4.9",
+            "matplotlib",
+            "scipy",
+            "scikit-image",
+            "huggingface-hub",
+            "safetensors",
+            "math",
+        ]
+        filtered = ma.filter_vda_requirements(sample_reqs)
+        for excluded in ("torch", "torchvision", "torchaudio", "xformers", "opencv-python", "math"):
+            self.assertFalse(any(x.startswith(excluded) for x in filtered), excluded)
+        for required in ("easydict", "einops", "timm", "decord", "imageio", "imageio-ffmpeg",
+                         "matplotlib", "scipy", "scikit-image", "huggingface-hub", "safetensors"):
+            self.assertTrue(any(x.startswith(required) for x in filtered), required)
+
+        # Verify Volume names, mount paths, and build-time import check remain intact
+        self.assertEqual(ma.VOL_SOURCES_NAME, "planb-sources")
+        self.assertEqual(ma.VOL_OUTPUTS_NAME, "planb-outputs")
+        self.assertEqual(ma.VOL_BGM_NAME, "planb-bgm")
+        self.assertEqual(ma.VOL_SOURCES_MOUNT, "/vol/sources")
+        self.assertEqual(ma.VOL_OUTPUTS_MOUNT, "/vol/outputs")
+        self.assertEqual(ma.VOL_BGM_MOUNT, "/vol/bgm")
+        self.assertIn("VideoDepthAnything", ma.BUILD_IMPORT_CHECK_CODE)
+        self.assertIn("import pipeline", ma.BUILD_IMPORT_CHECK_CODE)
+        self.assertTrue(os.path.isfile(os.path.join(_REPO_ROOT, "pipeline", "__init__.py")))
+
 
 if __name__ == "__main__":
     unittest.main()
