@@ -5,6 +5,12 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.11.1] - 2026-11-30
+
+### Changed & Fixed
+- **音频淘汰条款全部降为参考项（`scripts/plan_b_render_v4.py`）**：硬 QC（`evaluate_qc_metrics`）中 `true_peak_exceeded`（真峰超标）与 `missing_true_peak_measurement`（缺失真峰测量）不再计入 `failures`、不再影响 `passed`，改记入新增的 `reference_notes` 字段并在 `[PROOF][QC]` 日志中输出；-16 LUFS 响度归一化照常做。按用户 2026-11-30 19:43 指令：音频不许耽误项目。21 v1（真峰 -0.80 dBTP）按新口径算通过。测试 `tests/test_plan_b_v41.py` 同步更新（`true_peak_exceeded` 改断言为参考项）。
+- **Modal VDA 镜像 `numpy` 版本冲突修复（`pipeline/modal_app.py`）**：在 `VDA_EXCLUDED_PKGS` 中新增 `numpy`，过滤 VDA `requirements.txt` 钉死的 `numpy==1.24.0`，直接复用基础镜像已安装的 `numpy>=1.26.0,<2.0.0`（`1.26.4`），保持 `numpy>=1.26.0,<2.0.0` 构建约束不变；同步在 `tests/test_plan_b_v411_fixes.py` 增加 `numpy==1.24.0` 过滤断言。
+
 ## [4.11.0] - 2026-11-30
 
 ### Added & Improved

@@ -1254,8 +1254,14 @@ def evaluate_qc_metrics(
     min_pop_px=QC_MIN_POP_PEAK_PX,
     min_pop_sec=QC_MIN_POP_SEC,
 ):
-    """Pure hard-QC evaluator. Returns report dict with `passed` and itemised `failures`."""
+    """Pure hard-QC evaluator. Returns report dict with `passed` and itemised `failures`.
+
+    Audio true-peak items (missing measurement / exceeded threshold) are
+    reference-only (2026-11-30 policy: audio must not block delivery) and are
+    recorded in `reference_notes`; they never affect `passed`.
+    """
     failures = []
+    reference_notes = []
     streams = probe.get("streams", [])
     fmt = probe.get("format", {})
     vstream = next((s for s in streams if s.get("codec_type") == "video"), None)
@@ -1302,13 +1308,14 @@ def evaluate_qc_metrics(
             if audio_ch is not None and int(audio_ch) != 2:
                 failures.append(f"wrong_audio_channels:{audio_ch}!=2")
         if true_peak_dbtp is None:
-            failures.append("missing_true_peak_measurement")
+            reference_notes.append("missing_true_peak_measurement")
         elif true_peak_dbtp > max_true_peak_dbtp:
-            failures.append(f"true_peak_exceeded:{true_peak_dbtp:.2f}dBTP>{max_true_peak_dbtp:.2f}dBTP")
+            reference_notes.append(f"true_peak_exceeded:{true_peak_dbtp:.2f}dBTP>{max_true_peak_dbtp:.2f}dBTP")
 
     return {
         "passed": len(failures) == 0,
         "failures": failures,
+        "reference_notes": reference_notes,
         "width": width,
         "height": height,
         "pix_fmt": pix_fmt,
@@ -1387,7 +1394,7 @@ def run_automated_qc(
         qc_report.update(extra_metrics)
     print(f"[PROOF][QC] {ep}: passed={qc_report['passed']} | {qc_report['width']}x{qc_report['height']} @ {qc_report['fps']}fps "
           f"| frames={video_frames}/{expected_frames} | dur={qc_report['duration_sec']}s | TruePeak={true_peak} dBTP "
-          f"| pop_transitions={pop_transitions} | pop={pop_visibility} | failures={qc_report['failures']}", flush=True)
+          f"| pop_transitions={pop_transitions} | pop={pop_visibility} | failures={qc_report['failures']} | reference_notes={qc_report['reference_notes']}", flush=True)
     grid = qc_grid_fps(expected_duration_sec)
     subprocess.run(["ffmpeg", "-y", "-v", "warning", "-i", stage_mp4, "-vf", f"fps={grid},scale=270:480,tile=5x4",
                     "-frames:v", "1", "-update", "1", stage_qc_grid_jpg], check=True)

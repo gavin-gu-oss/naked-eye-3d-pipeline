@@ -48,7 +48,10 @@ class TestPlanBv41AuditFixes(unittest.TestCase):
         self.assertIn("wrong_fps", fail_str)
         self.assertIn("wrong_duration", fail_str)
         self.assertIn("missing_audio_stream", fail_str)
-        self.assertIn("true_peak_exceeded", fail_str)
+        # Audio true-peak is reference-only (2026-11-30 policy): recorded, never a failure.
+        self.assertNotIn("true_peak_exceeded", fail_str)
+        ref_str = " ".join(rep_bad["reference_notes"])
+        self.assertIn("true_peak_exceeded", ref_str)
 
         # Good 20s clip
         good_probe = {
@@ -118,7 +121,7 @@ class TestPlanBv41AuditFixes(unittest.TestCase):
         self.assertGreaterEqual(wins_20[-1][1], 18.5)
 
     def test_p1_5_pinned_refs_and_notebook_json_valid(self):
-        self.assertEqual(r.PIPELINE_VERSION, "4.11.0")
+        self.assertEqual(r.PIPELINE_VERSION, "4.11.1")
         self.assertNotEqual(r.PINNED_DEPS["matanyone2_ref"], "main")
         self.assertNotEqual(r.PINNED_DEPS["matanyone1_ref"], "main")
         self.assertEqual(r.PINNED_DEPS["vda_ref"], "v1.3.1")

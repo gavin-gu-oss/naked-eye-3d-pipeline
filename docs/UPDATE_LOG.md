@@ -14,17 +14,29 @@
 
 ## 留痕总表（按时间倒序）
 
-### [2026-11-30 20:53] v4.11.0 热修复：VDA 依赖排除列表新增 `numpy` 消除 `numpy==1.24.0` 构建冲突
+### [2026-11-30 20:53] v4.11.1 热修复：Modal VDA 镜像排除 `numpy` 解决 `numpy==1.24.0` 版本冲突
 - **更新时间**：2026-11-30 20:53（UTC+8）
-- **更新人**：Gemini（按顾朋反馈的 Modal 镜像构建报错即时修复）
-- **版本 / Commit**：`v4.11.0`（基于 `83de99e` 推送至 `main`）
+- **更新人**：Gemini（按顾朋指令实施，并同步整合二哈 `v4.11.1-audio-policy.patch`）
+- **版本 / Commit**：`v4.11.1`（基于 `83de99e` 推送至 `main`）
 - **更新内容**：
-  1. `pipeline/modal_app.py` 中 `VDA_EXCLUDED_PKGS` 新增 `"numpy"`，过滤 VDA `requirements.txt` 中的 `numpy==1.24.0` 钉死版本，直接复用基础镜像已安装的 `numpy>=1.26.0,<2.0.0`（`1.26.4`）。
-  2. `tests/test_plan_b_v411_fixes.py` 增加 `numpy==1.24.0` 过滤回归断言。
-- **更新原因**：`modal deploy` 在安装 VDA `requirements.txt` 时因 `numpy==1.24.0` 与约束 `numpy>=1.26.0,<2.0.0` 冲突触发 `pip ResolutionImpossible`（发生在构建阶段，未产生 GPU 费用）。
-- **变更文件**：`pipeline/modal_app.py`、`tests/test_plan_b_v411_fixes.py`、`docs/UPDATE_LOG.md`
-- **影响范围与回滚点**：仅扩展 `VDA_EXCLUDED_PKGS` 排除 `numpy`，不改动现有 Volume 名称、挂载点、缓存路径规则或渲染逻辑；回滚点 `83de99e`。
-- **验收状态**：本机 `py_compile` 与离线单元测试通过；推送后由 Modal 侧重新 `git pull` 并执行 `modal deploy` 与 `3D-08` 断点续跑验证。
+  1. `pipeline/modal_app.py` 中 `VDA_EXCLUDED_PKGS` 新增 `"numpy"`，过滤 VDA `requirements.txt` 钉死的 `numpy==1.24.0`，直接复用基础镜像已安装的 `numpy 1.26.4`（保留 `numpy>=1.26.0,<2.0.0` 约束不动）。
+  2. `tests/test_plan_b_v411_fixes.py` 增加 `numpy==1.24.0` 过滤回归断言；`CHANGELOG.md` 的 `[4.11.1]` 条目同步补录本修复。
+- **更新原因**：`modal deploy pipeline/modal_app.py` 构建第二张 VDA 镜像时，VDA `requirements.txt` 钉死 `numpy==1.24.0` 与构建约束 `numpy>=1.26.0` 冲突导致 `pip ResolutionImpossible`（发生在构建阶段，未消耗 GPU 费用）。
+- **变更文件**：`pipeline/modal_app.py`、`tests/test_plan_b_v411_fixes.py`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：仅扩展 `VDA_EXCLUDED_PKGS` 排除 `numpy`，不改动现有 Volume 名称、挂载点、缓存路径规则、核心渲染逻辑与基础镜像 `numpy` 版本；回滚点 `83de99e`。
+- **验收状态**：本机 `py_compile` 与 `v41`/`v47`/`v410`/`v411` 单测通过；推送后由二哈侧执行 `modal deploy` 与 `3D-08` 断点续跑验证。
+
+### [2026-11-30 20:39] v4.11.1：音频淘汰条款全部降为参考项（真峰超标与缺失测量不再卡交付）
+- **更新时间**：2026-11-30 20:39（UTC+8）
+- **更新人**：二哈（Muse 2号，按顾朋 2026-11-30 19:43 指令实施；Gemini 整合推送）
+- **版本 / Commit**：`v4.11.1`（对应补丁 `16e467d`，推送至 `main`）
+- **更新内容**：
+  1. **硬 QC 音频真峰改参考项（`scripts/plan_b_render_v4.py`）**：`evaluate_qc_metrics` 中 `true_peak_exceeded`（真峰超标）与 `missing_true_peak_measurement`（缺失真峰测量）不再计入 `failures`、不再影响 `passed`，改记入新增的 `reference_notes` 字段；`[PROOF][QC]` 日志同步输出 `reference_notes`。-16 LUFS 响度归一化照常做。
+  2. **版本与测试同步**：`PIPELINE_VERSION` 升至 `4.11.1`；`tests/test_plan_b_v41.py` 中 `test_p0_2_hard_qc_rejects_bad_clips_and_accepts_good_clip` 改断言（`true_peak_exceeded` 不在 `failures`、在 `reference_notes`），`v41`/`v47`/`v410` 版本断言同步至 `4.11.1`；`CHANGELOG.md` 新增 `[4.11.1]` 条目。
+- **更新原因**：用户 2026-11-30 19:43 指令“音频不许耽误项目，所有音频淘汰条款变参考”。21 v1 只栽真峰 -0.80 dBTP（画面 240/240、12D 9.71），按旧口径 QC 中止、按新口径算通过；此前音频已多次拖住交付，改为参考项后不再卡交付。
+- **变更文件**：`scripts/plan_b_render_v4.py`、`tests/test_plan_b_v41.py`、`tests/test_plan_b_v47.py`、`tests/test_plan_b_v410.py`、`pipeline/__init__.py`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：仅改动硬 QC 音频真峰的通过性判定与对应单测、版本号与文档；不改动渲染画质、模型、12D 质检、-16 LUFS 归一化与云盘已成片；回滚点 `83de99e`（v4.11.0 + Modal VDA 修复）。
+- **验收状态**：本机 `py_compile` 与离线单测通过；推送后由 GitHub Actions `cpu-regression` 自动复验。
 
 ### [2026-11-30 20:18] v4.11.0 热修复：根治 Modal 镜像缺 VDA 运行期依赖与 `No module named 'pipeline'`
 - **更新时间**：2026-11-30 20:18（UTC+8）
