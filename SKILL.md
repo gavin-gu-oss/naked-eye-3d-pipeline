@@ -1,18 +1,18 @@
 ---
 name: naked-eye-3d-pipeline
-description: End-to-end production pipeline for Xiaohongshu Naked-Eye 3D pet short videos (Plan B v4.7.6 modular production architecture). Use when planning or revising Naked-Eye 3D episodes, generating borderless 9:16 first-frame images, writing 10-second or 20-second clean Block A video prompts, running on-demand batch rendering in Google Colab Web Notebook (L4 primary, A100 fallback only after verifying L4 is unavailable twice, T4 banned, 6-module pipeline/ + models/model_lock.json + standard/premium profiles, stage-isolated subprocesses with O(1)-RAM disk-cached lossless PNG mattes, MatAnyone 2 production + Stage 3.5 BiRefNet independent cross-verification, torchvision RAFT native FP32 on-demand forward-backward optical flow, 12-dimension S/A/B/C/D non-blocking scorecard, --auto-repair closed loop with single final MP4 encode, CPU/GPU --patch-frames isolation, A/F1/F2 overlays, -16 LUFS audio loudnorm), running automated + 11-item visual QC, or designing high-CTR 3:4 Xiaohongshu covers.
+description: End-to-end formal production pipeline for Xiaohongshu Naked-Eye 3D pet short videos (Plan B v4.9.0). Use when planning or revising Naked-Eye 3D episodes, generating borderless 9:16 first-frame images, writing 10-second or 20-second clean Block A video prompts, running on-demand batch rendering in Google Colab Web Notebook (L4 primary, A100 fallback only after verifying L4 is unavailable twice, T4 banned, 6-module pipeline/ + models/model_lock.json + standard/premium profiles, direct formal finished-video output with on-demand full-frame review sheets only on failures via --export-review-sheets, MatAnyone 2 + BiRefNet + RAFT FP32 + 12D scorecard + --auto-repair + A/F1/F2 overlays + -16 LUFS loudnorm), running on-demand 11-item visual QC (source defects separated; Item 10 face width & pop-out as reference), or designing high-CTR 3:4 Xiaohongshu covers.
 ---
 # naked-eye-3d-pipeline
 
-Production standard for Xiaohongshu Naked-Eye 3D pet short videos using the **Plan B v4.7.6** architecture: clean borderless AI video generation (Block A) paired with on-demand Colab L4 GPU post-production (Block B) featuring 6 modular `pipeline/` components, unified `models/model_lock.json`, production-vs-verification separation (MatAnyone2 vs BiRefNet), native FP32 RAFT optical-flow temporal audit, 12-dimension S/A/B/C/D non-blocking scorecard, multi-round `--auto-repair` with single final MP4 encoding, frame-indexed `--patch-frames` (`cpu_patch` / `gpu_patch`), `-16 LUFS` audio normalization, and high-CTR 3:4 cover design.
+Formal production standard for Xiaohongshu Naked-Eye 3D pet short videos using the **Plan B v4.9.0** architecture: clean borderless AI video generation (Block A) paired with on-demand Colab L4 GPU post-production (Block B) featuring direct finished-video delivery (`--no-export-review-sheets` by default) and exception-triggered full-frame review (`--export-review-sheets` only when a finished video fails inspection).
 
 ## When to Use
 
 Trigger this skill whenever the user asks to:
 
 - Plan, rewrite, or batch-produce Naked-Eye 3D pet video episodes (first-frame images, prompts, and Xiaohongshu copy).
-- Run, repair, or extend the Plan B v4.7.6 GPU/CPU post-production pipeline (`notebooks/PlanB_Colab_Runner.ipynb`, `scripts/plan_b_render_v4.py`, `pipeline/*.py`, `profiles/*.json`, `models/model_lock.json`).
-- Perform 100% all-frame automated QC (`{ep}-frame-qc.json`, `{ep}-quality-summary.json`, `{ep}-全帧复核/`) and 11-item visual QC on raw or composited clips.
+- Run, repair, or extend the Plan B v4.9.0 GPU/CPU post-production pipeline (`notebooks/PlanB_Colab_Runner.ipynb`, `scripts/plan_b_render_v4.py`, `pipeline/*.py`, `profiles/*.json`, `models/model_lock.json`).
+- Perform on-demand full-frame visual QC (`{ep}-全帧复核/`) and 11-item visual review when a finished video fails inspection.
 - Author `frame_fixes.json` targeted patches or run `--auto-repair` / `--patch-frames`.
 - Design high-CTR 3:4 finished Xiaohongshu covers emphasizing cuteness, strong visual hooks, and unmistakable 3D pop-out depth.
 
@@ -68,25 +68,19 @@ Run on-demand batches in the official Google Colab Web Notebook (`notebooks/Plan
   - **Manual Frame-Indexed Repair (`--patch-frames`)**: Export `_review_cache` with `--export-review-cache`, author `frame_fixes.json` targeting exact frame indices, and re-run `--patch-frames` (pure CPU unless `--gpu-patch` or GPU actions are used) to patch only target frames in seconds.
   - **Audio & Atomic Delivery**: `-16 LUFS` loudnorm + `-3 dB` hard limiter (`True Peak <= -1.0 dBTP` after AAC), 3:4 dynamic cover scoring, hard machine QC, and atomic promotion of MP4, covers, QC grid, `{ep}-frame-qc.json`, `{ep}-quality-summary.json`, `{ep}-repair-history.jsonl`, and `{ep}-render-manifest.json`.
 
-## Step 4: 11-Item Visual QC and High-CTR 3:4 Cover
+## Step 4: Formal Direct-Delivery & On-Demand Full-Frame Visual QC (2026-11-30 Policy)
 
-Inspect `{ep}-quality-summary.json`, `{ep}-frame-qc.json`, `{ep}-全帧复核/` numbered contact sheets + suspect triptychs, `resource_monitor.txt`, and 3 cover candidates before marking any episode ready:
+Plan B v4.9.0 has passed full-frame verification across `3D-03`–`3D-07` (8/8 PASS) and is promoted to **formal production**:
 
-1. Resolution is `1080x1920` and native 24fps with zero duplicate frames.
-2. Zero border flicker, ghosting, or frame drift across the full timeline.
-3. True progressive depth pop-out (cat starts behind frame and emerges cleanly in front).
-4. Zero ear cropping or clipped muzzle at close-up peak.
-5. Breed markings match V4.0 lock with zero anatomical glitches.
-6. Zero unrequested collars, clothes, human hands, or extra props.
-7. Zero stray text, watermarks, or fake UI icons.
-8. Smooth natural motion without mid-clip freezing or sudden jumps.
-9. Clean audio mix (ambient + M16 BGM at `-15 dB`, `-16 LUFS` loudnorm, True Peak `<= -1.0 dBTP`, smooth 0.5s tail fade).
-10. Species-only naming verified across folder, filenames, title, and copy.
-11. High-CTR 3:4 finished cover (`1080x1440`) built from the best peak pop-out candidate with crisp eye catchlights, unmistakable 3D overhang shadow, and 4–8 character hook text that never covers the cat's face or ears.
+- **Direct Finished-Video Delivery (Default)**: Routine batches run with `--no-export-review-sheets` (`EXPORT_REVIEW_SHEETS = False`) to directly output finished MP4 deliverables with BGM, covers, and machine QC (`{ep}-quality-summary.json`, `{ep}-frame-qc.json`), without running mandatory full-frame sheet inspection.
+- **Exception-Triggered Full-Frame QC**: Only when a finished video fails visual review or exhibits obvious defects, re-run with `--export-review-sheets` to generate the 6 numbered full-frame review sheets (`{ep}-全帧复核/sheet_01–06.jpg`, `f000`–`f239`) and suspect triptychs for diagnosis and `--patch-frames` repair.
+- **11-Item Visual QC Criteria (2026-11-30 Revision)**:
+  - Inherent **source-video defects** are listed separately and do not serve as sole veto items.
+  - **Item 10** (close-up face width `>=40%` and dual top/bottom pop-out) is downgraded to a **reference metric** (record actual face width + pop-out status: dual / single / none); final PASS/FAIL is governed by the remaining 10 items.
+- **High-CTR 3:4 Cover (`1080x1440`)**: Built from the best peak pop-out candidate with crisp eye catchlights, unmistakable 3D overhang shadow, and 4–8 character hook text that never covers the cat's face or ears.
 
 ## Gotchas
 
 - **Avoid Third-Party CLI WebSockets**: Never rely on `google-colab-cli exec` for long GPU runs. Use the official Google Colab Web Notebook.
 - **Release Runtime Immediately**: Always disconnect and delete the Colab runtime as soon as the batch finishes uploading to Drive.
 - **Never `.half()` on torchvision RAFT**: `raft_small` builds FP32 coordinate grids internally; always keep it in native FP32 (`torchvision_raft_small_fp32`).
-- **Single-Clip Verification First**: Before scaling to 25 episodes, verify `3D-07` on L4, inspect `{ep}-quality-summary.json` & `{ep}-全帧复核/`, and lock verified model SHAs into `models/model_lock.json`.

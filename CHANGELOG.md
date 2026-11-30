@@ -5,6 +5,14 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.9.0] - 2026-11-30
+
+### Changed & Added
+- **正式版投产策略（直出成品 + 按需全帧检验）**：3D-03～07 共 8 份全帧视觉终审全 PASS 验证通过后，Plan B 正式升级为生产方案。
+  - `scripts/plan_b_render_v4.py` 新增 `--export-review-sheets` / `--no-export-review-sheets`（CLI 默认 `False`，常规正式批次直接交付成品 MP4、封面与机器质检报告，跳过 `{ep}-全帧复核/` 6 张全帧接触表与三联图导出；Python API 默认 `True` 保持向后兼容）。
+  - 仅当成品目检不合格或出现明显异常时，再开启 `--export-review-sheets`（或在 Colab Notebook 勾选 `EXPORT_REVIEW_SHEETS = True`）导出全帧复核表排障并配合 `--patch-frames` 定点修补。
+  - 同步更新 `notebooks/PlanB_Colab_Runner.ipynb`、`SKILL.md`、`README.md` 及 11 项视觉终审新口径（片源问题单列不作唯一否决项；第 10 项脸宽 ≥40% 与上下双向破框改参考项，总结论以其余 10 项为准）。
+
 ## [4.8.1] - 2026-11-29
 
 ### Improved

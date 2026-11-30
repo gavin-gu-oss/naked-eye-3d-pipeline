@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Offline (CPU, no torch required) regression tests for Plan B v4.8.1:
+Offline (CPU, no torch required) regression tests for Plan B v4.9.0:
   1. 6-module pipeline/ architecture + unified models/model_lock.json + standard/premium profiles + on-demand depth
   2. BiRefNet independent cross-verification metrics (compare_matte_vs_reference) + pop_region (top_only / bottom_only)
   3. OpticalFlowEngine (CPU DISOpticalFlow motion-compensated warp MAE + on-demand FB occlusion/scene-cut check +
@@ -50,8 +50,8 @@ def _make_clip(path, seconds=1.0, fps=24, w=W, h=H, audio=None):
 
 class TestModulesAndProfilesV47(unittest.TestCase):
     def test_six_modules_and_version_475(self):
-        self.assertEqual(r.PIPELINE_VERSION, "4.8.1")
-        self.assertEqual(p_cfg.PIPELINE_VERSION, "4.8.1")
+        self.assertEqual(r.PIPELINE_VERSION, "4.9.0")
+        self.assertEqual(p_cfg.PIPELINE_VERSION, "4.9.0")
         for mod in (p_cfg, p_ov, p_mat, p_qc, p_rep, p_del):
             self.assertIsNotNone(mod)
 
@@ -352,7 +352,7 @@ class TestAutoRepairClosedLoopV47(unittest.TestCase):
             self.assertTrue(os.path.isfile(qs_p))
             with open(qs_p, "r", encoding="utf-8") as f:
                 qs = json.load(f)
-            self.assertEqual(qs["pipeline_version"], "4.8.1")
+            self.assertEqual(qs["pipeline_version"], "4.9.0")
             self.assertEqual(qs["coverage"]["decode_coverage"], 1.0)
             self.assertFalse(qs["final_score"]["visual_score_blocks_delivery"])
         finally:
@@ -374,6 +374,62 @@ class TestAutoRepairClosedLoopV47(unittest.TestCase):
             with open(legacy_p, "w", encoding="utf-8") as f:
                 json.dump({"episodes": {"3D-04": {"status": "failed"}}}, f)
             self.assertEqual(r.load_batch_state(td)["episodes"]["3D-04"]["status"], "failed")
+
+    @unittest.skipUnless(HAS_FFMPEG, "ffmpeg not installed")
+    def test_v490_direct_delivery_skips_review_sheets_when_disabled(self):
+        saved = {k: getattr(r, k) for k in ("stage2_birefnet_first_mask", "stage3_temporal_matting",
+                                            "stage4_video_depth_anything", "WORK_DIR")}
+        td = tempfile.mkdtemp()
+        try:
+            r.WORK_DIR = os.path.join(td, "work")
+            base = os.path.join(td, "base")
+            ep_dir = os.path.join(base, "3D-08-直出测试")
+            os.makedirs(ep_dir)
+            _make_clip(os.path.join(ep_dir, "3D-08-初版成片.mp4"), seconds=1.0, audio=(1.0, 0.8))
+            with open(os.path.join(ep_dir, "planb_config.json"), "w", encoding="utf-8") as f:
+                json.dump({"tech": "A", "pop_t": 0.1}, f)
+            n = 24
+
+            def fake_mask(first_bgr, path):
+                cv2.imwrite(path, np.zeros((H, W), np.uint8))
+                return path, "stub"
+
+            def fake_matting(video, mask_png, out_dir, n_frames, engine="matanyone2"):
+                pha_dir = os.path.join(os.path.dirname(mask_png), "pha")
+                os.makedirs(pha_dir, exist_ok=True)
+                paths = []
+                for i in range(n_frames):
+                    a = np.zeros((H, W), np.uint8)
+                    a[250:1150, 340:740] = 255
+                    p = os.path.join(pha_dir, f"{i:05d}.png")
+                    cv2.imwrite(p, a)
+                    paths.append(p)
+                return r.DiskMatteSource(paths, "disk_png_sequence", {"pha_dir": pha_dir}), {"engine": "stub", "mode": "stub"}
+
+            r.stage2_birefnet_first_mask = fake_mask
+            r.stage3_temporal_matting = fake_matting
+            r.stage4_video_depth_anything = lambda v, d: np.ones((n, 96, 54), np.float32)
+
+            specs, fails = r.preflight_episodes(base, ["3D-08"])
+            self.assertEqual(fails, {})
+            m = r.process_episode(
+                specs[0], None, None, "matanyone2", True,
+                isolated_stages=False, cache_root=os.path.join(td, "cache"),
+                profile="standard", birefnet_verify=False, optical_flow=False,
+                auto_repair=False, allow_gpu_repair=False, export_review_sheets=False,
+            )
+            self.assertTrue(m["qc"]["passed"], m["qc"]["failures"])
+            self.assertIsNone(m["outputs"]["review_dir"])
+            self.assertFalse(os.path.exists(os.path.join(ep_dir, "3D-08-全帧复核")))
+            self.assertTrue(os.path.isfile(os.path.join(ep_dir, "3D-08-最终剪辑版-B块-PlanB.mp4")))
+            with open(os.path.join(ep_dir, "3D-08-frame-qc.json"), "r", encoding="utf-8") as f:
+                fqc = json.load(f)
+            self.assertFalse(fqc["review_sheets_exported"])
+            self.assertEqual(fqc["review_sheets"], [])
+        finally:
+            for k, v in saved.items():
+                setattr(r, k, v)
+            shutil.rmtree(td, ignore_errors=True)
 
 
 if __name__ == "__main__":

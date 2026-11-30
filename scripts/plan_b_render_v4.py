@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-Plan B v4.8.1 Maximum-Quality Naked-Eye 3D Renderer (NVIDIA L4 minimum; A100 fallback; T4 banned)
+Plan B v4.9.0 Formal Production Naked-Eye 3D Renderer (NVIDIA L4 minimum; A100 fallback; T4 banned)
+
+v4.9.0 = Formal direct-delivery production policy (2026-11-30): CLI defaults to direct finished-video output
+         (--no-export-review-sheets); full-frame numbered review sheets & suspect triptychs are generated on demand
+         (--export-review-sheets) only when a finished video fails visual review.
 
 v4.7.0 = 6-module pipeline/ architecture + standard/premium profiles + BiRefNet full-frame independent cross-check
          (Stage 3.5) + torchvision native RAFT optical-flow temporal audit + 12D S/A/B/C/D veto-first scorecard +
@@ -2065,7 +2069,7 @@ def stage_cache_keys(spec, matting_engine):
     """
     probe = spec.get("probe") or {}
     s1 = _hash_dict({
-        "v": "4.8.1",
+        "v": "4.9.0",
         "source_sha256": spec.get("source_sha256"),
         "sr_strength": round(float(spec.get("sr_strength", DEFAULT_SR_STRENGTH)), 4),
         "stage1_mode": plan_stage1(probe, spec.get("sr_strength", DEFAULT_SR_STRENGTH)) if probe else "unknown",
@@ -2398,6 +2402,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
     auto_repair_on = bool(job.get("auto_repair", False))
     max_repair_rounds = int(job.get("max_repair_rounds") or profile.get("max_repair_rounds", 3))
     enable_sam2 = bool(job.get("enable_sam2", False)) and allow_gpu_repair
+    export_review_sheets_on = bool(job.get("export_review_sheets", True))
 
     m_num = re.search(r"(\d+)$", ep)
     ep_seed = int(m_num.group(1)) if m_num else sum(ord(c) for c in ep)
@@ -2804,24 +2809,30 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
         biref_cache.clear()
         free_vram()
 
-    # ---- v4.7.0 full-frame 100% QC report (12D S/A/B/C/D), numbered review sheets & suspect triptychs ----
+    # ---- v4.9.0 full-frame QC report + on-demand numbered review sheets & suspect triptychs ----
     all_fixed_frames = sorted(set(fixes_meta["fixed_frames"]) | set(auto_repair_summary["accepted_frames"]))
     frame_grades = {int(r["frame"]): r.get("grade", "") for r in frame_qc["frames"]}
-    sheet_paths = build_all_frame_review_sheets(
-        thumbs_bgr, stage_review_dir,
-        suspect_set=frame_qc["suspect_frames"],
-        fixed_set=all_fixed_frames,
-        frame_grades=frame_grades,
-    )
-    del thumbs_bgr
-    triptych_paths = _export_suspect_triptychs_from_files(
-        work_video, stage["mp4"], working_matte, frame_qc["suspect_details"],
-        os.path.join(stage_review_dir, "suspects"),
-    )
+    if export_review_sheets_on:
+        sheet_paths = build_all_frame_review_sheets(
+            thumbs_bgr, stage_review_dir,
+            suspect_set=frame_qc["suspect_frames"],
+            fixed_set=all_fixed_frames,
+            frame_grades=frame_grades,
+        )
+        del thumbs_bgr
+        triptych_paths = _export_suspect_triptychs_from_files(
+            work_video, stage["mp4"], working_matte, frame_qc["suspect_details"],
+            os.path.join(stage_review_dir, "suspects"),
+        )
+    else:
+        del thumbs_bgr
+        sheet_paths = []
+        triptych_paths = []
     frame_qc["profile"] = profile_name
     frame_qc["optical_flow_backend"] = flow_backend
     frame_qc["birefnet_verify_enabled"] = bool(birefnet_verify_map)
     frame_qc["auto_repair"] = auto_repair_summary
+    frame_qc["review_sheets_exported"] = export_review_sheets_on
     frame_qc["review_sheets"] = [os.path.basename(p) for p in sheet_paths]
     frame_qc["suspect_triptychs"] = [os.path.basename(p) for p in triptych_paths]
     with open(stage["frame_qc"], "w", encoding="utf-8") as f:
@@ -2943,7 +2954,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
         "cover_candidates": cover_cand_meta,
         "qc": qc_report,
         "outputs": {**{k: os.path.basename(v) for k, v in finals.items()},
-                    "review_dir": os.path.basename(review_final_dir),
+                    "review_dir": os.path.basename(review_final_dir) if export_review_sheets_on else None,
                     "quality_summary": os.path.basename(quality_summary_final),
                     "repair_history": os.path.basename(repair_history_final) if os.path.isfile(stage_repair_history) else None},
     }
@@ -2994,7 +3005,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
     atomic_promote([(stage_quality_summary, quality_summary_final)], require_all=False)
     if os.path.isfile(stage_repair_history):
         atomic_promote([(stage_repair_history, repair_history_final)], require_all=False)
-    if os.path.isdir(stage_review_dir):
+    if export_review_sheets_on and os.path.isdir(stage_review_dir):
         if os.path.exists(review_final_dir):
             shutil.rmtree(review_final_dir)
         shutil.copytree(stage_review_dir, review_final_dir)
@@ -3185,6 +3196,7 @@ def process_episode(
     enable_sam2=None,
     run_mode=None,
     allow_gpu_repair=None,
+    export_review_sheets=True,
 ):
     t0 = time.time()
     ep, fdir, tech, in_mp4 = spec["episode"], spec["folder"], spec["tech"], spec["source_video"]
@@ -3256,6 +3268,7 @@ def process_episode(
         "auto_repair": bool(auto_repair),
         "max_repair_rounds": eff_max_rounds,
         "enable_sam2": use_sam2 and eff_allow_gpu_repair,
+        "export_review_sheets": bool(export_review_sheets),
     }
 
     # ---- Stage 1 -----------------------------------------------------------------------------------------
@@ -3501,6 +3514,10 @@ def main():
     # v4.6 frame-indexed review & repair controls
     parser.add_argument("--export-review-cache", action="store_true",
                         help="Persist Stage 1-4 cache into {ep_folder}/_review_cache for future fast --patch-frames")
+    parser.add_argument("--export-review-sheets", dest="export_review_sheets", action="store_true", default=False,
+                        help="Export 100% numbered all-frame review sheets ({ep}-全帧复核/) & suspect triptychs (on-demand for failed deliverables)")
+    parser.add_argument("--no-export-review-sheets", dest="export_review_sheets", action="store_false",
+                        help="Direct formal production mode (default): skip full-frame review sheet export and deliver finished MP4 directly")
     parser.add_argument("--patch-frames", action="store_true",
                         help="Fast frame-indexed repair mode: restore _review_cache, apply frame_fixes.json, re-composite Stage 5 only (CPU-only unless re_segment_birefnet/sam2_relocate is used)")
     parser.add_argument("--frame-fixes", default=None,
@@ -3632,6 +3649,7 @@ def main():
                     enable_sam2=args.enable_sam2,
                     run_mode=cli_run_mode,
                     allow_gpu_repair=(cli_run_mode != "cpu_patch"),
+                    export_review_sheets=args.export_review_sheets,
                 )
                 results[ep] = {"status": "passed", "render_key": key}
             except Exception as e:
