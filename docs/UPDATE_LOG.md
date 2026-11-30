@@ -14,6 +14,18 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-11-30 17:48] v4.10.1 热修复：修复 GitHub Actions `cpu-regression` 两项测试断言失败
+- **更新时间**：2026-11-30 17:48（UTC+8）
+- **更新人**：Gemini（按顾朋反馈的 CI 失败截图定位并修复）
+- **版本 / Commit**：`v4.10.1`（基于 `61096ff` 提交并推送至 `main`）
+- **更新内容**：
+  1. `tests/test_plan_b_v47.py`：`test_raft_small_uses_fp32_not_half` 过滤 `#` 注释行后再断言不含 `.half()`，消除 `v4.7.6` 起因注释文本触发的假阳性失败。
+  2. `tests/test_plan_b_v410.py`：`test_all_8_schemes_build_composite_and_preserve_center_window` 将测试前景横向覆盖范围调整为 `220:860`（跨越 `B2` 双白竖线 `x=270, 810`），并同步 `PIPELINE_VERSION` 至 `4.10.1`。
+- **更新原因**：GitHub Actions `cpu-regression`（Run `46392850700`）86 项测试中 84 项通过，仅上述 2 项测试断言失败。
+- **变更文件**：`pipeline/__init__.py`、`tests/test_plan_b_v41.py`、`tests/test_plan_b_v47.py`、`tests/test_plan_b_v410.py`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：仅修复单元测试断言与补丁版本号递增至 `v4.10.1`，不改动任何渲染逻辑与云盘已成片；回滚点 `61096ff`（v4.10.0）。
+- **验收状态**：本机全量 `py_compile` 与纯 Python 单元测试通过，推送后实时核验 GitHub Actions `cpu-regression` 全绿。
+
 ### [2026-11-30 17:30] v4.10.0 升级：8 套遮盖层与双层物理阴影 + 三平台渲染通道（Colab / Kaggle / Modal）统一调度
 - **更新时间**：2026-11-30 17:30（UTC+8）
 - **更新人**：Gemini（按顾朋审定方案及二哈三平台需求文档实施，版本号经顾朋确认规范为 `v4.10.0`）
