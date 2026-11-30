@@ -3,16 +3,15 @@
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/gavin-gu-oss/naked-eye-3d-pipeline/blob/main/notebooks/PlanB_Colab_Runner.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-End-to-end **Naked-Eye 3D** pet short-video production skill and cinema-grade GPU post-production pipeline (**Plan B v4.9.0 Formal Production**). See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+End-to-end **Naked-Eye 3D** pet short-video production skill and cinema-grade GPU post-production pipeline (**Plan B v4.10.0 Formal Production — Three-Platform Render Channels & 8-Scheme Overlay Engine**). See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
 
-## Formal Production & On-Demand Full-Frame QC Policy (v4.9.0, 2026-11-30)
+## What's New in Plan B v4.10.0 (2026-11-30)
 
-- **Promoted to Formal Production**: Following full-frame verification across `3D-03` through `3D-07` (8/8 PASS across Colab L4 and Kaggle), Plan B v4.9.0 is the formal production pipeline.
-- **Direct Finished-Video Output (Default)**: Routine batches directly output finished MP4 deliverables with BGM and 3:4 covers (`--no-export-review-sheets`, `EXPORT_REVIEW_SHEETS = False` in Colab), skipping full-frame visual sheet export.
-- **On-Demand Full-Frame QC Only on Failures**: Only when a finished video fails visual review or shows noticeable anomalies, re-run with `--export-review-sheets` (`EXPORT_REVIEW_SHEETS = True`) to export the 6 numbered full-frame review sheets (`sheet_01`–`sheet_06`, `f000`–`f239`) and suspect triptychs for frame-indexed repair.
-- **11-Item Visual QC Revision (2026-11-30)**: Inherent source-video defects are listed separately and do not act as sole veto items; Item 10 (face width `>=40%` and dual top/bottom pop-out) is recorded as a reference metric only, with final PASS/FAIL determined by the remaining 10 items.
+- **Three-Platform Render Channels & Unified Scheduler**: Routes episodes across **Google Colab L4 (Primary)** -> **Kaggle T4 (Overflow, BGM pending)** -> **Modal Serverless L4 (3rd Channel, `$30/mo` hard cap)** via `drivers/scheduler.py`, `pipeline/modal_app.py`, and `drivers/modal-run-batch.py` (see [docs/modal-setup.md](docs/modal-setup.md) and [docs/v4.10.0-three-channel-requirements.md](docs/v4.10.0-three-channel-requirements.md)). Enforces Drive pre-check, protected-episode guard (`01/02/03/04/05/06/07/13`), cross-channel lockfile (`_logs/scheduler_locks.json`), and zero-extra-spend budget gates.
+- **8 Consolidated Overlay Schemes + Dual-Layer Physical Shadow**: Expands `VALID_TECHS` to `A / F1 / F2 / G1 / M1 / FL / TP / B2` (25-episode `KNOWN_PRESETS` unchanged), adds optional `bar_ratio` and `shadow_dir` (`bottom_right` | `bottom_left` | `bottom`), auto-defaults `B2` to `pop_trigger="border_touch"`, and upgrades all non-`A` schemes to dual-layer contact + depth-scaled drop shadows.
+- **Formal Direct-Delivery & On-Demand Full-Frame QC**: Routine batches output finished MP4 deliverables directly (`--no-export-review-sheets`); full-frame numbered review sheets (`sheet_01`–`sheet_06`) are exported on demand (`--export-review-sheets`) only when a finished video fails visual review.
 
-## What Makes Plan B v4.9 Different
+## What Makes Plan B v4.10 Different
 
 Most AI naked-eye 3D videos bake borders into the video generator prompt, causing warped bars, flickering fur, and blurry compression. Plan B strictly separates **clean borderless generation (Block A)** from **lossless GPU 3D compositing + 100% all-frame cross-verified QC & auto-repair (Block B)**. **NVIDIA L4 is the minimum** for full renders (pure CPU `--patch-frames` requires 0 GPU).
 
@@ -39,7 +38,9 @@ Most AI naked-eye 3D videos bake borders into the video generator prompt, causin
 
 | Key | Meaning |
 | --- | --- |
-| `tech` | `A` `F1` `F2` (default: 25-episode preset) |
+| `tech` | `A` `F1` `F2` `G1` `M1` `FL` `TP` `B2` (default: 25-episode preset) |
+| `bar_ratio` | Optional top/bottom letterbox ratio for `A` (default `0.218`) |
+| `shadow_dir` | Dual-layer shadow direction for non-`A` overlays: `bottom_right` (default), `bottom_left`, `bottom` |
 | `pop_region` | `all` (default), `top_only`, `bottom_only` (localized pop-out region) |
 | `source_video` / `source_revision` | Exact source clip file name, or revision such as `"R5"` |
 | `expected_duration_sec` / `expected_fps` | Target specs; must match the real clip (default: read from the clip) |
@@ -75,40 +76,52 @@ naked-eye-3d-pipeline/
 │   ├── standard.json                         # 10s standard profile (12D weights/thresholds, max 3 repair rounds)
 │   └── premium.json                          # 20s premium profile (stricter thresholds, max 5 rounds, lazy SAM2)
 ├── pipeline/
-│   ├── config.py                             # Presets, profile loader & on-demand depth policy
-│   ├── overlays.py                           # 3-layer RGBA overlays (A/F1/F2), pop_region & foreground decontamination
+│   ├── config.py                             # Presets, 8-scheme registry, 3-channel specs, profile loader & depth policy
+│   ├── overlays.py                           # 8 RGBA overlays (A/F1/F2/G1/M1/FL/TP/B2), dual-layer shadow & pop_region
 │   ├── matting.py                            # Stage 3.5 BiRefNet independent cross-check & lazy SAM2 anomaly relocator
 │   ├── qc.py                                 # RAFT/DIS optical flow, 12D S/A/B/C/D veto-first scorecard & review sheets
 │   ├── repair.py                             # Span merging, auto-repair planner, rollback guard & repair_history.jsonl
-│   └── delivery.py                           # -16 LUFS audio graph, 3:4 cover scoring & atomic promotion
+│   ├── delivery.py                           # -16 LUFS audio graph, 3:4 cover scoring & atomic promotion
+│   └── modal_app.py                          # Modal Serverless 3rd render channel (L4 GPU, 3 Volumes, $30/mo cap)
+├── drivers/
+│   ├── modal-run-batch.py                    # Modal batch submit/poll/download driver & spend gate
+│   └── scheduler.py                          # Unified 3-platform scheduler (Colab -> Kaggle -> Modal) & lockfile dedup
 ├── docs/
 │   ├── UPDATE_LOG.md                         # Per-push GitHub update audit trail
+│   ├── modal-setup.md                        # Modal Serverless setup, Volume init & batch run guide
+│   ├── v4.10.0-three-channel-requirements.md # v4.10.0 3-channel & 8-overlay requirements spec
+│   ├── kaggle-temp-render-channel.md         # Kaggle T4 overflow channel guide
 │   ├── v4.5.0-usage-issues.md                # v4.5.0 run feedback log
 │   └── v4.6.0-requirements.md                # v4.6.0 spec & frame-indexed repair design
 ├── notebooks/
-│   └── PlanB_Colab_Runner.ipynb              # One-click Colab formal batch runner (v4.9.0 direct delivery & on-demand sheets)
+│   └── PlanB_Colab_Runner.ipynb              # One-click Colab formal batch runner (v4.10.0 direct delivery)
 ├── scripts/
-│   └── plan_b_render_v4.py                   # Plan B v4.9.0 unified CLI & backward-compatible facade
+│   └── plan_b_render_v4.py                   # Plan B v4.10.0 unified CLI & backward-compatible facade
 └── tests/
     ├── test_plan_b_v41.py                    # v4.1 API regression (P0-1 .. P1-5)
-    ├── test_plan_b_v44.py                    # v4.4 audit regression + auto-imports v4.5/v4.6/v4.7 for CI
+    ├── test_plan_b_v44.py                    # v4.4 audit regression + auto-imports v4.5/v4.6/v4.7/v4.10 for CI
     ├── test_plan_b_v45.py                    # v4.5 DiskMatteSource, stage isolation, cache & monitor tests
-    ├── test_plan_b_v46.py                    # v4.6 A/F consolidation, 100% frame audit, --patch-frames & loudnorm
-    └── test_plan_b_v47.py                    # v4.7 6 modules, profiles, BiRefNet cross-check, RAFT/DIS, 12D & auto-repair
+    ├── test_plan_b_v46.py                    # v4.6 100% frame audit, --patch-frames & loudnorm
+    ├── test_plan_b_v47.py                    # v4.7 modules, profiles, BiRefNet cross-check, RAFT/DIS, 12D & auto-repair
+    └── test_plan_b_v410.py                   # v4.10 8 overlays, dual-layer shadow, Modal budget gate & 3-channel scheduler
 ```
 
-## Quick Start (Recommended: Official Colab Web Notebook)
+## Quick Start (Three-Platform Routing)
 
-1. Open `notebooks/PlanB_Colab_Runner.ipynb` in Google Colab.
-2. Select **Runtime -> Change runtime type -> L4 GPU** (**T4 is banned** due to host RAM OOM; switch to **A100** only after verifying L4 is unavailable twice).
-3. Enter episode IDs (e.g. `3D-08 3D-09 3D-10`), keep `EXPORT_REVIEW_SHEETS = False` (formal direct delivery) and `EXPORT_REVIEW_CACHE = True`, and run all cells to output finished MP4 deliverables and 3-in-1 cover candidates directly.
-4. Only if a finished video fails visual review, enable `EXPORT_REVIEW_SHEETS = True` (or `--patch-frames --export-review-sheets`) to inspect the 6 numbered review sheets (`{ep}-全帧复核/`) and apply targeted fixes via `frame_fixes.json` without re-running Stage 1–4.
-5. Click **Disconnect and delete runtime** as soon as the batch finishes.
+1. **Colab L4 (Primary)**: Open `notebooks/PlanB_Colab_Runner.ipynb`, select **L4 GPU** (**T4 banned**; A100 only after L4 unavailable twice), keep `EXPORT_REVIEW_SHEETS = False`, run, and disconnect immediately when done.
+2. **Kaggle T4 (Overflow)**: Follow `docs/kaggle-temp-render-channel.md` (max 2 concurrent GPU jobs, 30h/wk shared pool, outputs tagged `-Kaggle-T4`, BGM pending).
+3. **Modal L4 (3rd Channel)**: Follow `docs/modal-setup.md` (`modal deploy pipeline/modal_app.py`, then `drivers/modal-run-batch.py`; `$30/mo` hard spend cap, outputs tagged `-Modal-L4`, includes BGM).
+4. **Unified Planning**: Run `python3 drivers/scheduler.py --episodes ... --base-dir ... --plan-only` to generate a deduplicated, budget-gated dispatch plan.
 
-## Supported 3D Framing Techniques (v4.6.0)
+## Supported 3D Framing Techniques (v4.10.0 — 8 Schemes)
 
 | Code | Technique | Visual Effect |
 | --- | --- | --- |
-| `A` | Top/Bottom `#000000` 21.8% Letterbox | Cinema widescreen dual pop-out (ears over top bar, paws over bottom bar) |
-| `F1` | Minimalist Text-Free Rounded Phone Bezel | "Live wallpaper" cat stepping out of a clean phone screen |
-| `F2` | Minimalist Text-Free 4-Corner Viewfinder | Candid street-camera frame break with subtle outer vignette |
+| `A` | Top/Bottom `#000000` Letterbox (`bar_ratio=0.218`) | Cinema widescreen dual pop-out (configurable bar height, no shadow) |
+| `F1` | Centered Inset Rounded Phone Bezel | Inset screen inside dark charcoal outer canvas; ears/paws break out cleanly |
+| `F2` | Tightened High-Contrast 4-Corner Viewfinder | 50% dim + subtle blur + bold 9px white L-brackets |
+| `G1` | Adaptive Frosted Glass Frame | Dynamic outer Gaussian blur + ~20% dim + 3px translucent glass hairline |
+| `M1` | Museum Warm Oat-Gray Matte (`#EAE6DF`) | Gallery paper border + thin inner bevel double-line + strong physical shadow |
+| `FL` | Full-Wrap Text-Free 35mm Filmstrip | Left/right sprocket rails + top/bottom 360px frame dividers, zero text |
+| `TP` | 6° Tilted Floating Photo Card | Rotated white-bordered photo card over blurred dark backdrop |
+| `B2` | Bold 26px Dual White Vertical Bars | Vertical bars at x=25%/75%; auto-defaults `pop_trigger="border_touch"` |

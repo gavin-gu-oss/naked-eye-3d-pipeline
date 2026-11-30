@@ -14,6 +14,21 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-11-30 17:30] v4.10.0 升级：8 套遮盖层与双层物理阴影 + 三平台渲染通道（Colab / Kaggle / Modal）统一调度
+- **更新时间**：2026-11-30 17:30（UTC+8）
+- **更新人**：Gemini（按顾朋审定方案及二哈三平台需求文档实施，版本号经顾朋确认规范为 `v4.10.0`）
+- **版本 / Commit**：`v4.10.0`（基于 `d5d3ea2` 提交并推送至 `main`）
+- **更新内容**：
+  1. **8 套遮盖层与双层物理阴影**：`pipeline/overlays.py`、`pipeline/config.py` 与 `scripts/plan_b_render_v4.py` 将 `VALID_TECHS` 扩展至 `("A", "F1", "F2", "G1", "M1", "FL", "TP", "B2")`（25 集 `KNOWN_PRESETS` 保持不变），修正居中内缩手机框 `F1` 与收紧高对比取景框 `F2`，新增 `G1`/`M1`/`FL`/`TP`/`B2`（`B2` 自动默认 `pop_trigger="border_touch"`），新增可选 `bar_ratio` / `shadow_dir` 参数及材质分级双层物理阴影（接触影 + 动态浮动投影）。
+  2. **Modal Serverless 第三渲染通道与三平台统一调度**：新增 `pipeline/modal_app.py`（L4 GPU、三 Volume、同款 4 个 FP16 模型、直出模式 + 12D 质检 + BGM 混音、抢占缓存重试、`$30/月` 硬预算闸门）、`drivers/modal-run-batch.py`（批量提交回拉驱动）与 `drivers/scheduler.py`（Colab L4 主力 -> Kaggle T4 溢出 -> Modal L4 补位、云盘预检与受保护集 `01/02/03/04/05/06/07/13` 防覆盖、`_logs/scheduler_locks.json` 跨通道防重锁、多通道共存不删副本）。
+  3. **测试与文档同步**：新增 `docs/modal-setup.md`、`docs/v4.10.0-three-channel-requirements.md`、`tests/test_plan_b_v410.py`（接入 CI `test_plan_b_v44.py`），同步更新 `notebooks/PlanB_Colab_Runner.ipynb`、`README.md`、`SKILL.md`、`CHANGELOG.md`、既有回归测试及云盘《视频制作全流程.md》。
+- **更新原因**：1）在既有 `A`/`F` 基础上丰富高质感的裸眼 3D 遮盖层视觉样式并引入双层物理投影增强立体感；2）应对 Colab L4 持续紧缺（2026-11-30 11 次抢卡全败），将已开通 `$30/月` 免费额度的 Modal Serverless 纳入正式第三渲染通道，实现三平台零追加支出统一调度。
+- **变更文件**：
+  - 新增：`pipeline/modal_app.py`、`drivers/modal-run-batch.py`、`drivers/scheduler.py`、`docs/modal-setup.md`、`docs/v4.10.0-three-channel-requirements.md`、`tests/test_plan_b_v410.py`
+  - 更新：`pipeline/__init__.py`、`pipeline/config.py`、`pipeline/overlays.py`、`scripts/plan_b_render_v4.py`、`notebooks/PlanB_Colab_Runner.ipynb`、`tests/test_plan_b_v41.py`、`tests/test_plan_b_v44.py`、`tests/test_plan_b_v46.py`、`tests/test_plan_b_v47.py`、`README.md`、`SKILL.md`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`（另同步云盘《视频制作全流程.md》）
+- **影响范围与回滚点**：核心渲染管线与调度器升级至 `v4.10.0`，不触碰 `01/02/03/04/05/06/07/13` 已有成品、不动《视频归档台账》状态列、不删云盘文件、不改 4 个核心模型与 12D 质检逻辑；回滚点 `d5d3ea2`（v4.9.0）。
+- **验收状态**：本机全量 `py_compile`、Notebook 编译检查及纯 Python 单元测试（`TestThreeChannelSchedulerV410`）通过；含 `cv2` 的完整离线回归测试（`v41/v44/v45/v46/v47/v410`）推送后由 GitHub Actions `cpu-regression` 自动复验。
+
 ### [2026-11-30 13:45] v4.9.0 正式版投产策略升级：默认直出成品、按需触发全帧检验并同步 11 项终审新口径
 - **更新时间**：2026-11-30 13:45（UTC+8）
 - **更新人**：Gemini（按顾朋指令实施）

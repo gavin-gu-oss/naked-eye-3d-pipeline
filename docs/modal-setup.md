@@ -1,0 +1,80 @@
+# Modal Serverless 第三渲染通道部署与操作指南（Plan B v4.10.0）
+
+本文档说明如何配置、部署和使用 Modal Serverless 作为 Plan B v4.10.0 的第三渲染通道（Colab L4 主力 -> Kaggle T4 溢出 -> Modal L4 补位）。
+
+---
+
+## 1. 账号与额度基线（2026-11-30 核实）
+
+- **登录方式**：Google 登录（`gavin409477287@gmail.com`），工作区 `gavin409477287`，Starter 套餐（已绑卡）。
+- **免费额度**：每月 **$30** 计算额度，按月重置（每月 1 号刷新，不累计、不滚存）；仅覆盖计算（Functions / Sandboxes），不覆盖 Model APIs。
+- **硬上限守卫**：
+  - Modal 控制台 Usage Limit 已锁定为 **$30**（禁止自动上调）；
+  - 代码层 `pipeline/modal_app.py` 与 `drivers/modal-run-batch.py` 双重检查 `_logs/modal_spend.json`，月度估算支出达到 `$30.00` 时硬阻断提交，确保**零追加支出**。
+- **GPU 费率（按秒计费，$/小时）**：
+  - `L4 24GB`：`$0.80/hr`（主力，约 37 小时/月；单集 10s 视频约 25–35 分钟，约 `$0.30–$0.50`/集）
+  - `A10 24GB`：`$1.10/hr`（备用）
+  - `T4 16GB`：`$0.59/hr` | `L40S 48GB`：`$1.95/hr` | `A100 40GB`：`$2.10/hr` | `A100 80GB`：`$2.50/hr` | `H100 80GB`：`$3.95/hr`
+- **Starter 限额**：3 席位、250 容器、10 GPU 并发、1 TiB/月免费出站、1 TiB Volumes 免费、日志保留 1 天；默认抢占式计费（不开启非抢占 3x 或区域锁定 1.15–1.75x）。
+
+---
+
+## 2. 环境初始化（一次性）
+
+```bash
+# 1. 安装 Modal CLI
+pip install modal
+
+# 2. 登录绑定 gavin409477287 工作区
+modal setup
+
+# 3. 创建 3 个持久化 Volume（1 TiB 免费）
+modal volume create planb-sources
+modal volume create planb-outputs
+modal volume create planb-bgm
+
+# 4. 上传 BGM 曲库到 planb-bgm
+modal volume put planb-bgm "/path/to/_BGM库" /
+
+# 5. 部署 Plan B v4.10.0 Modal 应用
+modal deploy pipeline/modal_app.py
+```
+
+---
+
+## 3. 日常批量渲染
+
+### 3.1 干跑检查（不产生任何费用）
+```bash
+python3 drivers/modal-run-batch.py \
+  --episodes 3D-08 3D-09 3D-10 \
+  --base-dir "/path/to/裸眼3D大系列-第一批25条" \
+  --bgm-dir "/path/to/_BGM库" \
+  --gpu L4 \
+  --dry-run
+```
+
+### 3.2 正式提交（直出模式 + 12D 质检 + BGM 混音）
+```bash
+python3 drivers/modal-run-batch.py \
+  --episodes 3D-08 3D-09 \
+  --base-dir "/path/to/裸眼3D大系列-第一批25条" \
+  --bgm-dir "/path/to/_BGM库" \
+  --gpu L4
+```
+
+### 3.3 产物命名与共存规则
+- Modal 产物自动加 `-Modal-<GPU>` 后缀，例如：
+  - `3D-08-最终剪辑版-B块-PlanB-Modal-L4.mp4`
+  - `3D-08-封面底图-PlanB-Modal-L4.jpg`
+  - `3D-08-render-manifest-Modal-L4.json`
+  - `3D-08-frame-qc-Modal-L4.json`
+- 若同集后续由 Colab 重出正式版（无后缀 `3D-08-最终剪辑版-B块-PlanB.mp4`），以 Colab 版为基准，**严禁删除**既有 Modal / Kaggle 副本。
+- 已审核通过的保护集（`3D-01/02/03/04/05/06/07/13`）默认自动跳过，绝不覆盖。
+
+---
+
+## 4. 抢占重试与断点续跑
+
+- `pipeline/modal_app.py` 已配置 `timeout=3600`、`retries=modal.Retries(max_retries=2, initial_delay=15.0, backoff_coefficient=2.0)`，并将 Stage 1–4 缓存挂载到 `/vol/outputs/_cache/<ep>`（`--keep-cache`）。
+- 若容器被抢占中断，重试时自动命中已完成 Stage 的磁盘缓存，无需重跑已完成的 GPU 阶段；单集通过 QC 并提交 Volume 后自动清理该集缓存。

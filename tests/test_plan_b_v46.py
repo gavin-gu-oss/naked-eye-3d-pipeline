@@ -42,8 +42,8 @@ def make_clip(path, seconds=2.0, fps=24, w=W, h=H, audio=None):
 
 class TestTechConsolidationV46(unittest.TestCase):
     def test_only_a_f1_f2_supported_and_legacy_techs_rejected(self):
-        self.assertEqual(r.VALID_TECHS, ("A", "F1", "F2"))
-        self.assertEqual(set(r.DEFAULT_Z_BY_TECH.keys()), {"A", "F1", "F2"})
+        self.assertEqual(r.VALID_TECHS, ("A", "F1", "F2", "G1", "M1", "FL", "TP", "B2"))
+        self.assertEqual(set(r.DEFAULT_Z_BY_TECH.keys()), set(r.VALID_TECHS))
         self.assertFalse(hasattr(r, "make_photographic_window_frame"))
         self.assertFalse(hasattr(r, "make_polaroid_overlay"))
         for dead in ("B", "C", "D", "E"):
