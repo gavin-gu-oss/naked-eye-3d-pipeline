@@ -65,11 +65,11 @@ python3 drivers/modal-run-batch.py \
 
 ### 3.3 产物命名与共存规则
 - Modal 产物自动加 `-Modal-<GPU>` 后缀，例如：
-  - `3D-08-最终剪辑版-B块-PlanB-Modal-L4.mp4`
-  - `3D-08-封面底图-PlanB-Modal-L4.jpg`
+  - `3D-08-最终剪辑版-B块-Modal-L4.mp4`
+  - `3D-08-封面底图-Modal-L4.jpg`
   - `3D-08-render-manifest-Modal-L4.json`
   - `3D-08-frame-qc-Modal-L4.json`
-- 若同集后续由 Colab 重出正式版（无后缀 `3D-08-最终剪辑版-B块-PlanB.mp4`），以 Colab 版为基准，**严禁删除**既有 Modal / Kaggle 副本。
+- 若同集后续由 Colab 重出正式版（无后缀 `3D-08-最终剪辑版-B块.mp4`），以 Colab 版为基准，**严禁删除**既有 Modal / Kaggle 副本。
 - 已审核通过的保护集（`3D-01/02/03/04/05/06/07/13`）默认自动跳过，绝不覆盖。
 
 ---

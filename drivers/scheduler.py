@@ -3,7 +3,7 @@
 Plan B v4.10.0 — Unified Three-Platform Render Scheduler (drivers/scheduler.py).
 
 Routing Strategy:
-  1. Colab L4 (Primary)   -> Preferred canonical output (3D-XX-最终剪辑版-B块-PlanB.mp4, with BGM)
+  1. Colab L4 (Primary)   -> Preferred canonical output (3D-XX-最终剪辑版-B块.mp4, with BGM)
   2. Kaggle T4 (Overflow) -> Overflow when Colab L4 is unavailable / quota-tight (-Kaggle-T4.mp4, BGM待补)
   3. Modal L4 (3rd Chan)  -> Fill-in serverless L4 ($30/month free credit cap, -Modal-L4.mp4, with BGM)
 
@@ -69,7 +69,7 @@ def inspect_episode_deliverables(base_dir, ep):
         if os.path.isfile(colab_p):
             found["colab"] = os.path.basename(colab_p)
         for fn in sorted(os.listdir(ep_dir)):
-            if not fn.endswith(".mp4") or not fn.startswith(f"{ep}-最终剪辑版-B块-PlanB"):
+            if not fn.endswith(".mp4") or not fn.startswith(f"{ep}-最终剪辑版-B块"):
                 continue
             if "-Kaggle-" in fn and found["kaggle"] is None:
                 found["kaggle"] = fn

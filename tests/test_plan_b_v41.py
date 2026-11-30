@@ -72,7 +72,7 @@ class TestPlanBv41AuditFixes(unittest.TestCase):
 
     def test_p0_2_atomic_promote_preserves_existing_on_failure(self):
         with tempfile.TemporaryDirectory() as td:
-            final_f = os.path.join(td, "3D-07-最终剪辑版-B块-PlanB.mp4")
+            final_f = os.path.join(td, "3D-07-最终剪辑版-B块.mp4")
             with open(final_f, "wb") as f:
                 f.write(b"GOOD_OLD_VERSION")
             staged_f = os.path.join(td, "stage.mp4")

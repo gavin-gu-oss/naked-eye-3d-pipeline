@@ -104,10 +104,10 @@ class TestThreeChannelSchedulerV410(unittest.TestCase):
         self.assertEqual(p_cfg.PIPELINE_VERSION, "4.11.1")
         self.assertEqual(p_cfg.CHANNELS, ("colab", "kaggle", "modal"))
         self.assertEqual(p_cfg.MODAL_MONTHLY_BUDGET_USD, 30.0)
-        self.assertEqual(p_cfg.channel_output_filename("3D-08", "colab"), "3D-08-最终剪辑版-B块-PlanB.mp4")
-        self.assertEqual(p_cfg.channel_output_filename("3D-08", "kaggle", "T4"), "3D-08-最终剪辑版-B块-PlanB-Kaggle-T4.mp4")
-        self.assertEqual(p_cfg.channel_output_filename("3D-08", "modal", "L4"), "3D-08-最终剪辑版-B块-PlanB-Modal-L4.mp4")
-        self.assertEqual(p_cfg.channel_output_filename("3D-08", "modal", "L4", "cover"), "3D-08-封面底图-PlanB-Modal-L4.jpg")
+        self.assertEqual(p_cfg.channel_output_filename("3D-08", "colab"), "3D-08-最终剪辑版-B块.mp4")
+        self.assertEqual(p_cfg.channel_output_filename("3D-08", "kaggle", "T4"), "3D-08-最终剪辑版-B块-Kaggle-T4.mp4")
+        self.assertEqual(p_cfg.channel_output_filename("3D-08", "modal", "L4"), "3D-08-最终剪辑版-B块-Modal-L4.mp4")
+        self.assertEqual(p_cfg.channel_output_filename("3D-08", "modal", "L4", "cover"), "3D-08-封面底图-Modal-L4.jpg")
 
     def test_modal_budget_gate_and_spend_tracking(self):
         with tempfile.TemporaryDirectory() as td:
@@ -137,7 +137,7 @@ class TestThreeChannelSchedulerV410(unittest.TestCase):
             # Create episode dirs: 3D-01 (protected), 3D-22 (has Kaggle deliverable), 3D-08/09/10/11 (pending)
             for name in ("3D-01-保护", "3D-22-已有Kaggle", "3D-08-待跑", "3D-09-待跑", "3D-10-待跑", "3D-11-待跑"):
                 os.makedirs(os.path.join(td, name))
-            open(os.path.join(td, "3D-22-已有Kaggle", "3D-22-最终剪辑版-B块-PlanB-Kaggle-T4.mp4"), "wb").close()
+            open(os.path.join(td, "3D-22-已有Kaggle", "3D-22-最终剪辑版-B块-Kaggle-T4.mp4"), "wb").close()
             lock_path = os.path.join(td, "_logs", "scheduler_locks.json")
             scheduler_mod.acquire_episode_lock(lock_path, "3D-11", "colab")
 

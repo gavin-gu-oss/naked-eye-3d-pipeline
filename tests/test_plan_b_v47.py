@@ -423,7 +423,7 @@ class TestAutoRepairClosedLoopV47(unittest.TestCase):
             self.assertTrue(m["qc"]["passed"], m["qc"]["failures"])
             self.assertIsNone(m["outputs"]["review_dir"])
             self.assertFalse(os.path.exists(os.path.join(ep_dir, "3D-08-全帧复核")))
-            self.assertTrue(os.path.isfile(os.path.join(ep_dir, "3D-08-最终剪辑版-B块-PlanB.mp4")))
+            self.assertTrue(os.path.isfile(os.path.join(ep_dir, "3D-08-最终剪辑版-B块.mp4")))
             with open(os.path.join(ep_dir, "3D-08-frame-qc.json"), "r", encoding="utf-8") as f:
                 fqc = json.load(f)
             self.assertFalse(fqc["review_sheets_exported"])

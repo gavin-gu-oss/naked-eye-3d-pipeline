@@ -6,7 +6,7 @@ GPU: L4 24GB ($0.80/hr, ~$0.30-$0.50 per 10s episode); optional A10 fallback ($1
 Models: Identical 4 FP16 models as Colab/Kaggle (Real-ESRGAN x2plus, BiRefNet 1024, MatAnyone2/1,
         Video-Depth-Anything-Small) + ffmpeg + OpenCV. Zero CPU/Lanczos/u2net/mp4v/30fps downgrade.
 Delivery: Direct formal mode (--no-export-review-sheets), 12D QC, BGM mix (-15 dB, 0.5s fade-out),
-          outputs renamed with -Modal-<GPU> suffix (e.g. 3D-XX-最终剪辑版-B块-PlanB-Modal-L4.mp4).
+          outputs renamed with -Modal-<GPU> suffix (e.g. 3D-XX-最终剪辑版-B块-Modal-L4.mp4).
 
 Volumes:
   - planb-sources -> /vol/sources  (episode folders containing raw 3D-XX-初版成片*.mp4 & planb_config.json)
@@ -340,9 +340,9 @@ if modal is not None:
         out_ep_dir = os.path.join(VOL_OUTPUTS_MOUNT, os.path.basename(src_ep_dir))
         os.makedirs(out_ep_dir, exist_ok=True)
         rename_map = {
-            f"{episode}-最终剪辑版-B块-PlanB.mp4": channel_output_filename(episode, "modal", gpu_label, "mp4"),
-            f"{episode}-封面底图-PlanB.jpg": channel_output_filename(episode, "modal", gpu_label, "cover"),
-            f"{episode}-封面3选1-PlanB.jpg": channel_output_filename(episode, "modal", gpu_label, "cover3"),
+            f"{episode}-最终剪辑版-B块.mp4": channel_output_filename(episode, "modal", gpu_label, "mp4"),
+            f"{episode}-封面底图.jpg": channel_output_filename(episode, "modal", gpu_label, "cover"),
+            f"{episode}-封面3选1.jpg": channel_output_filename(episode, "modal", gpu_label, "cover3"),
             f"{episode}-render-manifest.json": channel_output_filename(episode, "modal", gpu_label, "manifest"),
             f"{episode}-frame-qc.json": channel_output_filename(episode, "modal", gpu_label, "frame_qc"),
         }
