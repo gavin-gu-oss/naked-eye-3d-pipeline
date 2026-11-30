@@ -1,19 +1,74 @@
 """
-Plan B v4.7.0 3-Layer RGBA Overlay & Localized Pop-Out Compositing Engine (A / F1 / F2 only).
+Plan B v4.10.0 3-Layer RGBA Overlay & Dual-Layer Physical Shadow Compositing Engine.
+
+8 Consolidated Overlay Schemes:
+  - A:  Cinema pure-black letterbox bars (configurable bar_ratio, default 21.8% top/bottom)
+  - F1: Centered inset rounded smartphone bezel over dark charcoal canvas (no notch/text)
+  - F2: Tightened high-contrast camera viewfinder (50% dim + subtle blur + bold 9px white L-brackets)
+  - G1: Adaptive frosted glass frame (dynamic outer Gaussian blur + ~20% dim + 3px white glass hairline)
+  - M1: Museum warm oat-gray matte paper (#EAE6DF) + thin inner bevel double-line
+  - FL: Full-wrap text-free 35mm cinema filmstrip (left/right sprocket rails + top/bottom 360px dividers)
+  - TP: 6-degree tilted floating white-bordered photo card over blurred darkened backdrop
+  - B2: Bold 26px dual white vertical bars at x=25% and x=75% (auto-defaults pop_trigger='border_touch')
 
 Layer math:
   M = (1 - Fa) * B + Fa * O'
   R = (1 - eff_a) * M + eff_a * F
-  where Fa == 0 (open window): R == B bit-identically (zero background degradation).
-v4.7.0 adds localized pop_region support ('all' | 'top_only' | 'bottom_only') for Mode D partial pop-out.
+  where Fa == 0 (open window): R == B bit-identically (zero background degradation, never darkened by shadow).
+
+Dual-layer physical shadow (all non-A schemes):
+  - Layer 1 Contact Shadow: tight offset (2px, 4px), sigma=3.5 -> grounds subject right on frame edge
+  - Layer 2 Drop Shadow:    depth-scaled offset (8..18px, 12..26px), sigma=14..22 -> conveys floating height
+  - Material-tuned opacity strength & configurable shadow_dir ('bottom_right' | 'bottom_left' | 'bottom').
 """
 import cv2
 import numpy as np
 
-from .config import PIPELINE_VERSION, TARGET_H, TARGET_W, VALID_POP_REGIONS, VALID_TECHS
+from .config import (
+    DEFAULT_BAR_RATIO,
+    DEFAULT_SHADOW_DIR,
+    PIPELINE_VERSION,
+    TARGET_H,
+    TARGET_W,
+    VALID_POP_REGIONS,
+    VALID_SHADOW_DIRS,
+    VALID_TECHS,
+)
 
-F1_SCREEN = (92, 152, 988, 1768, 72)
-F2_WINDOW = (118, 210, 962, 1710)
+# Geometry constants (1080x1920)
+F1_SCREEN = (130, 290, 950, 1630, 68)       # (x1, y1, x2, y2, radius) centered inset phone screen
+F2_WINDOW = (155, 420, 925, 1480)           # (x1, y1, x2, y2) tightened high-contrast viewfinder
+G1_WINDOW = (130, 380, 950, 1500)           # (x1, y1, x2, y2) adaptive frosted glass sharp inner window
+M1_WINDOW = (120, 390, 960, 1490)           # (x1, y1, x2, y2) museum warm oat-gray matte inner window
+FL_WINDOW = (110, 360, 970, 1560)           # (x1, y1, x2, y2) full-wrap 35mm filmstrip open frame
+TP_WINDOW = (140, 420, 940, 1480)           # (x1, y1, x2, y2) unrotated inner photo rect before -6 deg tilt
+TP_ANGLE_DEG = -6.0
+TP_BORDER_PX = 28
+B2_BAR_XS = (270, 810)                      # x=25%, x=75% of 1080px
+B2_BAR_W = 26
+
+# Material-tuned dual-layer shadow strengths: (contact_k, drop_k)
+_SHADOW_STRENGTH = {
+    "M1": (0.36, 0.30),
+    "B2": (0.36, 0.30),
+    "TP": (0.36, 0.30),
+    "G1": (0.26, 0.22),
+    "F2": (0.26, 0.22),
+    "F1": (0.18, 0.16),
+    "FL": (0.18, 0.16),
+}
+
+_SHADOW_DIR_SIGN = {
+    "bottom_right": (1.0, 1.0),
+    "bottom_left": (-1.0, 1.0),
+    "bottom": (0.0, 1.0),
+}
+
+
+def _bar_rows(bar_ratio=None):
+    ratio = DEFAULT_BAR_RATIO if bar_ratio is None else float(bar_ratio)
+    ratio = max(0.05, min(0.40, ratio))
+    return int(round(TARGET_H * ratio))
 
 
 def _fill_rounded_rect(m, xa, ya, xb, yb, rad, color=255, line_type=cv2.LINE_8):
@@ -30,9 +85,23 @@ def _aa_rounded_mask(xa, ya, xb, yb, rad, ss=4):
     return cv2.resize(m, (TARGET_W, TARGET_H), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
 
 
+def _rotated_rect_mask(x1, y1, x2, y2, angle_deg, ss=2):
+    """Anti-aliased rotated rectangle mask (float32 0..1) centered on the rectangle midpoint."""
+    H, W = TARGET_H * ss, TARGET_W * ss
+    cx = 0.5 * (x1 + x2) * ss
+    cy = 0.5 * (y1 + y2) * ss
+    rw = (x2 - x1) * ss
+    rh = (y2 - y1) * ss
+    box = cv2.boxPoints(((cx, cy), (rw, rh), float(angle_deg)))
+    pts = np.round(box).astype(np.int32)
+    m = np.zeros((H, W), dtype=np.uint8)
+    cv2.fillConvexPoly(m, pts, 255, lineType=cv2.LINE_AA)
+    return cv2.resize(m, (TARGET_W, TARGET_H), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+
+
 def build_pop_region_mask(pop_region="all", target_h=TARGET_H, target_w=TARGET_W, feather_px=24):
     """
-    v4.7.0 Mode D localized pop-out spatial mask (float32 HxW in [0, 1]):
+    v4.7.0+ Mode D localized pop-out spatial mask (float32 HxW in [0, 1]):
       - 'all':         full frame (1.0 everywhere)
       - 'top_only':    upper half pops out over top border (e.g. ears/head), lower half stays behind bottom bar
       - 'bottom_only': lower half pops out over bottom border (e.g. paws), upper half stays behind top bar
@@ -52,44 +121,191 @@ def build_pop_region_mask(pop_region="all", target_h=TARGET_H, target_w=TARGET_W
     return np.repeat(ramp[:, None], target_w, axis=1).astype(np.float32)
 
 
-def build_static_overlay(tech, window_rgba=None):
-    """Returns dict {O: float32 HxWx3 colour, Fa: float32 HxW opacity, dynamic: False} for A / F1 / F2."""
+def build_static_overlay(tech, window_rgba=None, bar_ratio=None):
+    """
+    Build overlay descriptor for any of the 8 v4.10.0 schemes.
+    Returns dict {O: float32 HxWx3, Fa: float32 HxW, dynamic: bool, ...}.
+    For dynamic schemes (F2, G1, TP), overlay_for_frame() synthesizes the per-frame blurred outer canvas
+    while preserving Fa == 0 inside the sharp open inner window.
+    """
     H, W = TARGET_H, TARGET_W
     O = np.zeros((H, W, 3), dtype=np.float32)
     Fa = np.zeros((H, W), dtype=np.float32)
+
     if tech == "A":
-        Fa[:419, :] = 1.0
-        Fa[1501:, :] = 1.0
-    elif tech == "F1":
+        rows = _bar_rows(bar_ratio)
+        Fa[:rows, :] = 1.0
+        Fa[H - rows:, :] = 1.0
+        return {"O": O, "Fa": Fa, "dynamic": False, "bar_rows": rows}
+
+    if tech == "F1":
         x1, y1, x2, y2, r = F1_SCREEN
         screen = _aa_rounded_mask(x1, y1, x2, y2, r)
-        outer = _aa_rounded_mask(x1 - 14, y1 - 14, x2 + 14, y2 + 14, r + 10)
-        base = np.array([34, 32, 30], dtype=np.float32)
-        ring = np.array([14, 14, 15], dtype=np.float32)
-        O[:] = base * (1 - outer[:, :, None]) + ring * outer[:, :, None]
+        bezel = _aa_rounded_mask(x1 - 20, y1 - 20, x2 + 20, y2 + 20, r + 14)
+        rim = _aa_rounded_mask(x1 - 24, y1 - 24, x2 + 24, y2 + 24, r + 16)
+        canvas = np.array([28, 26, 25], dtype=np.float32)   # dark charcoal outer canvas
+        metal = np.array([62, 60, 58], dtype=np.float32)    # subtle metallic outer edge
+        body = np.array([14, 14, 15], dtype=np.float32)     # matte black smartphone bezel
+        O[:] = (
+            canvas * (1.0 - rim[:, :, None])
+            + metal * (rim - bezel)[:, :, None]
+            + body * bezel[:, :, None]
+        )
         Fa = 1.0 - screen
-    elif tech == "F2":
+        return {"O": O, "Fa": Fa, "dynamic": False}
+
+    if tech == "F2":
         x1, y1, x2, y2 = F2_WINDOW
-        dim = np.full((H, W), 0.15, dtype=np.float32)
-        dim[y1:y2, x1:x2] = 0.0
+        outer = np.ones((H, W), dtype=np.float32)
+        outer[y1:y2, x1:x2] = 0.0
         br = np.zeros((H, W), dtype=np.uint8)
-        L, t = 72, 4
+        L, t = 84, 9
         for (cx, cy, dx, dy) in [(x1, y1, 1, 1), (x2, y1, -1, 1), (x1, y2, 1, -1), (x2, y2, -1, -1)]:
             cv2.line(br, (cx, cy), (cx + dx * L, cy), 255, t, cv2.LINE_AA)
             cv2.line(br, (cx, cy), (cx, cy + dy * L), 255, t, cv2.LINE_AA)
         ab = br.astype(np.float32) / 255.0
-        Fa = ab + dim * (1.0 - ab)
-        O = (255.0 * ab / np.maximum(Fa, 1e-6))[:, :, None].repeat(3, axis=2)
-    else:
-        raise ValueError(f"Unsupported tech '{tech}' in v{PIPELINE_VERSION} (valid: {VALID_TECHS})")
-    return {"O": O, "Fa": Fa, "dynamic": False}
+        dim = 0.50 * outer
+        Fa_static = ab + dim * (1.0 - ab)
+        O_static = (255.0 * ab / np.maximum(Fa_static, 1e-6))[:, :, None].repeat(3, axis=2)
+        return {
+            "O": O_static,
+            "Fa": np.clip(outer + ab, 0.0, 1.0),  # outer region is dynamic-blurred+dimmed (Fa=1 outside window)
+            "dynamic": True,
+            "outer_mask": outer,
+            "bracket_alpha": ab,
+            "dim_factor": 0.50,
+            "blur_sigma": 6.0,
+        }
+
+    if tech == "G1":
+        x1, y1, x2, y2 = G1_WINDOW
+        outer = np.ones((H, W), dtype=np.float32)
+        outer[y1:y2, x1:x2] = 0.0
+        line = np.zeros((H, W), dtype=np.uint8)
+        cv2.rectangle(line, (x1, y1), (x2 - 1, y2 - 1), 255, 3, cv2.LINE_AA)
+        hl = (line.astype(np.float32) / 255.0) * 0.72
+        Fa = np.clip(outer + hl, 0.0, 1.0)
+        O[:] = np.array([210, 210, 210], dtype=np.float32)
+        return {
+            "O": O,
+            "Fa": Fa,
+            "dynamic": True,
+            "outer_mask": outer,
+            "hairline_alpha": hl,
+            "dim_factor": 0.80,   # ~20% dim over frosted glass
+            "blur_sigma": 22.0,
+        }
+
+    if tech == "M1":
+        x1, y1, x2, y2 = M1_WINDOW
+        Fa[:, :] = 1.0
+        Fa[y1:y2, x1:x2] = 0.0
+        # Warm oat-gray museum matte paper #EAE6DF -> BGR (223, 230, 234)
+        O[:] = np.array([223, 230, 234], dtype=np.float32)
+        # Thin inner bevel double-line
+        bevel_outer = np.array([194, 200, 204], dtype=np.float32)
+        bevel_inner = np.array([164, 170, 174], dtype=np.float32)
+        O_u8 = np.clip(O, 0, 255).astype(np.uint8)
+        cv2.rectangle(O_u8, (x1 - 10, y1 - 10), (x2 + 10, y2 + 10), tuple(int(c) for c in bevel_outer), 2, cv2.LINE_AA)
+        cv2.rectangle(O_u8, (x1 - 2, y1 - 2), (x2 + 2, y2 + 2), tuple(int(c) for c in bevel_inner), 3, cv2.LINE_AA)
+        O = O_u8.astype(np.float32)
+        return {"O": O, "Fa": Fa, "dynamic": False}
+
+    if tech == "FL":
+        x1, y1, x2, y2 = FL_WINDOW
+        Fa[:, :] = 1.0
+        Fa[y1:y2, x1:x2] = 0.0
+        # Full-wrap text-free 35mm cinema filmstrip: dark charcoal body + sprocket holes + subtle frame divider lines
+        O[:] = np.array([22, 22, 24], dtype=np.float32)
+        O_u8 = O.astype(np.uint8)
+        # Top/bottom frame-divider bands (360px each) with subtle dark-gray divider bars
+        cv2.line(O_u8, (x1, y1 - 2), (x2, y1 - 2), (48, 48, 52), 3)
+        cv2.line(O_u8, (x1, y2 + 2), (x2, y2 + 2), (48, 48, 52), 3)
+        # Left & right sprocket rails (pure geometric rounded holes, zero text/numbers)
+        hole_w, hole_h, pitch = 44, 62, 118
+        left_x0 = (x1 - hole_w) // 2
+        right_x0 = x2 + (W - x2 - hole_w) // 2
+        for y0 in range(36, H - hole_h - 10, pitch):
+            for hx0 in (left_x0, right_x0):
+                _fill_rounded_rect(O_u8, hx0, y0, hx0 + hole_w, y0 + hole_h, 10, color=(205, 205, 208), line_type=cv2.LINE_AA)
+        O = O_u8.astype(np.float32)
+        return {"O": O, "Fa": Fa, "dynamic": False}
+
+    if tech == "TP":
+        x1, y1, x2, y2 = TP_WINDOW
+        inner = _rotated_rect_mask(x1, y1, x2, y2, TP_ANGLE_DEG)
+        card = _rotated_rect_mask(
+            x1 - TP_BORDER_PX, y1 - TP_BORDER_PX,
+            x2 + TP_BORDER_PX, y2 + TP_BORDER_PX + 54,  # slightly thicker bottom photo chin
+            TP_ANGLE_DEG,
+        )
+        border_w = np.clip(card - inner, 0.0, 1.0)
+        backdrop_mask = np.clip(1.0 - card, 0.0, 1.0)
+        Fa = np.clip(1.0 - inner, 0.0, 1.0)
+        O[:] = np.array([248, 248, 248], dtype=np.float32) * border_w[:, :, None] + np.array([28, 28, 30], dtype=np.float32) * backdrop_mask[:, :, None]
+        return {
+            "O": O,
+            "Fa": Fa,
+            "dynamic": True,
+            "card_border_alpha": border_w,
+            "backdrop_mask": backdrop_mask,
+            "inner_mask": inner,
+            "dim_factor": 0.42,
+            "blur_sigma": 20.0,
+        }
+
+    if tech == "B2":
+        half_w = B2_BAR_W // 2
+        for cx in B2_BAR_XS:
+            xa, xb = max(0, cx - half_w), min(W, cx + half_w)
+            Fa[:, xa:xb] = 1.0
+            O[:, xa:xb] = np.array([255, 255, 255], dtype=np.float32)
+        return {"O": O, "Fa": Fa, "dynamic": False}
+
+    raise ValueError(f"Unsupported tech '{tech}' in v{PIPELINE_VERSION} (valid: {VALID_TECHS})")
 
 
 def overlay_for_frame(tech, frame_bgr, overlay):
+    """Return (O, Fa) for the given frame. Synthesizes dynamic blurred outer canvas for F2 / G1 / TP."""
+    if not overlay.get("dynamic"):
+        return overlay["O"], overlay["Fa"]
+
+    scene = frame_bgr.astype(np.float32)
+    sigma = float(overlay.get("blur_sigma", 16.0))
+    # Downscale-blur-upscale for fast smooth Gaussian blur on 1080x1920
+    s = 4 if sigma >= 14.0 else 2
+    small = cv2.resize(scene, (TARGET_W // s, TARGET_H // s), interpolation=cv2.INTER_AREA)
+    blurred_s = cv2.GaussianBlur(small, (0, 0), sigma / float(s))
+    blurred = cv2.resize(blurred_s, (TARGET_W, TARGET_H), interpolation=cv2.INTER_LINEAR)
+
+    if tech == "F2":
+        dim_f = float(overlay.get("dim_factor", 0.50))
+        ab = overlay["bracket_alpha"][:, :, None]
+        outer_col = blurred * dim_f
+        O = outer_col * (1.0 - ab) + 255.0 * ab
+        return O, overlay["Fa"]
+
+    if tech == "G1":
+        dim_f = float(overlay.get("dim_factor", 0.80))
+        hl = overlay["hairline_alpha"][:, :, None]
+        # Subtle milky frosted glass tint + 20% dim
+        frosted = blurred * dim_f + 22.0
+        O = np.clip(frosted * (1.0 - hl) + 255.0 * hl, 0.0, 255.0)
+        return O, overlay["Fa"]
+
+    if tech == "TP":
+        dim_f = float(overlay.get("dim_factor", 0.42))
+        bw = overlay["card_border_alpha"][:, :, None]
+        bd = overlay["backdrop_mask"][:, :, None]
+        backdrop_col = blurred * dim_f
+        denom = np.maximum(bw + bd, 1e-6)
+        O = (np.array([250, 250, 250], dtype=np.float32) * bw + backdrop_col * bd) / denom
+        return np.clip(O, 0.0, 255.0), overlay["Fa"]
+
     return overlay["O"], overlay["Fa"]
 
 
-def make_phone_bezel_overlay(frame_bgr, bg_bgr=(34, 32, 30)):
+def make_phone_bezel_overlay(frame_bgr, bg_bgr=(28, 26, 25)):
     ov = build_static_overlay("F1")
     fa = ov["Fa"][:, :, None]
     return np.clip(frame_bgr.astype(np.float32) * (1 - fa) + ov["O"] * fa + 0.5, 0, 255).astype(np.uint8)
@@ -97,16 +313,18 @@ def make_phone_bezel_overlay(frame_bgr, bg_bgr=(34, 32, 30)):
 
 def make_viewfinder_overlay(frame_bgr):
     ov = build_static_overlay("F2")
-    fa = ov["Fa"][:, :, None]
-    return np.clip(frame_bgr.astype(np.float32) * (1 - fa) + ov["O"] * fa + 0.5, 0, 255).astype(np.uint8)
+    O, Fa = overlay_for_frame("F2", frame_bgr, ov)
+    fa = Fa[:, :, None]
+    return np.clip(frame_bgr.astype(np.float32) * (1 - fa) + O * fa + 0.5, 0, 255).astype(np.uint8)
 
 
-def get_frame_border_mask(tech, window_rgba=None):
+def get_frame_border_mask(tech, window_rgba=None, bar_ratio=None):
     """Boolean mask of virtual frame / border pixels (pop-out is measured only here)."""
     mask = np.zeros((TARGET_H, TARGET_W), dtype=bool)
     if tech == "A":
-        mask[:419, :] = True
-        mask[1501:, :] = True
+        rows = _bar_rows(bar_ratio)
+        mask[:rows, :] = True
+        mask[TARGET_H - rows:, :] = True
         return mask
     if tech == "F1":
         x1, y1, x2, y2, r = F1_SCREEN
@@ -117,6 +335,30 @@ def get_frame_border_mask(tech, window_rgba=None):
         x1, y1, x2, y2 = F2_WINDOW
         mask[:, :] = True
         mask[y1:y2, x1:x2] = False
+        return mask
+    if tech == "G1":
+        x1, y1, x2, y2 = G1_WINDOW
+        mask[:, :] = True
+        mask[y1:y2, x1:x2] = False
+        return mask
+    if tech == "M1":
+        x1, y1, x2, y2 = M1_WINDOW
+        mask[:, :] = True
+        mask[y1:y2, x1:x2] = False
+        return mask
+    if tech == "FL":
+        x1, y1, x2, y2 = FL_WINDOW
+        mask[:, :] = True
+        mask[y1:y2, x1:x2] = False
+        return mask
+    if tech == "TP":
+        x1, y1, x2, y2 = TP_WINDOW
+        inner = _rotated_rect_mask(x1, y1, x2, y2, TP_ANGLE_DEG)
+        return inner < 0.5
+    if tech == "B2":
+        half_w = B2_BAR_W // 2
+        for cx in B2_BAR_XS:
+            mask[:, max(0, cx - half_w):min(TARGET_W, cx + half_w)] = True
         return mask
     raise ValueError(f"Unsupported tech '{tech}' in v{PIPELINE_VERSION} (valid: {VALID_TECHS})")
 
@@ -149,11 +391,46 @@ def _to_srgb(x):
     return np.where(x <= 0.0031308, x * 12.92, 1.055 * np.power(x, 1 / 2.4) - 0.055) * 255.0
 
 
+def apply_dual_layer_shadow(O, eff_a, tech, pop_drive, shadow_dir=DEFAULT_SHADOW_DIR):
+    """
+    v4.10.0 Dual-layer physical shadow projected onto overlay layer O (never affects open window where Fa == 0):
+      - Layer 1 Contact Shadow: tight offset (dx=2, dy=4), sigma=3.5
+      - Layer 2 Drop Shadow:    depth-scaled offset (dx=8..18, dy=12..26), sigma=14..22
+    """
+    if tech == "A" or not np.any(eff_a > 0.002):
+        return O
+    sdir = str(shadow_dir or DEFAULT_SHADOW_DIR).strip().lower()
+    if sdir not in VALID_SHADOW_DIRS:
+        raise ValueError(f"Unsupported shadow_dir '{sdir}' (valid: {VALID_SHADOW_DIRS})")
+    sx, sy = _SHADOW_DIR_SIGN[sdir]
+    contact_k, drop_k = _SHADOW_STRENGTH.get(tech, (0.24, 0.20))
+
+    # Layer 1: tight contact shadow
+    M_contact = np.float32([[1.0, 0.0, sx * 2.0], [0.0, 1.0, sy * 4.0]])
+    sh_contact = cv2.GaussianBlur(
+        cv2.warpAffine(eff_a, M_contact, (TARGET_W, TARGET_H)), (0, 0), 3.5
+    )
+
+    # Layer 2: dynamic floating drop shadow scaling with pop_drive
+    dx_drop = sx * (8.0 + 10.0 * pop_drive)
+    dy_drop = sy * (12.0 + 14.0 * pop_drive)
+    sigma_drop = 14.0 + 8.0 * pop_drive
+    M_drop = np.float32([[1.0, 0.0, dx_drop], [0.0, 1.0, dy_drop]])
+    sh_drop = cv2.GaussianBlur(
+        cv2.warpAffine(eff_a, M_drop, (TARGET_W, TARGET_H)), (0, 0), sigma_drop
+    )
+
+    atten = np.clip(sh_contact * contact_k + sh_drop * drop_k, 0.0, 0.55)
+    return O * (1.0 - atten)[:, :, None]
+
+
 def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_rgba=None, border_mask=None,
                        obj_pop_weight=None, decontaminate=True, overlay=None, linear=False,
-                       return_overlap_px=False, pop_region_mask=None):
+                       return_overlap_px=False, pop_region_mask=None,
+                       shadow_dir=DEFAULT_SHADOW_DIR, bar_ratio=None):
     """
-    3-layer RGBA compositing with optional localized pop_region_mask (Mode D).
+    3-layer RGBA compositing with v4.10.0 8-scheme overlays, dual-layer physical shadow,
+    and optional localized pop_region_mask (Mode D).
     Returns (out_bgr, border_overlap_ratio, eff_a[, overlap_px]).
     """
     assert frame_bgr.shape == (TARGET_H, TARGET_W, 3), f"Unexpected frame shape: {frame_bgr.shape}"
@@ -162,7 +439,7 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
     if alpha_f32.shape != (TARGET_H, TARGET_W):
         alpha_f32 = cv2.resize(alpha_f32.astype(np.float32), (TARGET_W, TARGET_H), interpolation=cv2.INTER_LINEAR)
     if overlay is None:
-        overlay = build_static_overlay(tech)
+        overlay = build_static_overlay(tech, bar_ratio=bar_ratio)
     O, Fa = overlay_for_frame(tech, frame_bgr, overlay)
 
     if obj_pop_weight is not None:
@@ -175,7 +452,7 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
         eff_a = np.clip(eff_a * pop_region_mask, 0.0, 1.0).astype(np.float32)
 
     if border_mask is None:
-        border_mask = get_frame_border_mask(tech)
+        border_mask = get_frame_border_mask(tech, bar_ratio=bar_ratio)
     overlap_px = int(np.sum((eff_a > 0.5) & border_mask))
     border_px = int(border_mask.sum())
     border_overlap_ratio = overlap_px / float(border_px) if border_px else 0.0
@@ -183,11 +460,7 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
     region = Fa > 1e-3
     scene = frame_bgr.astype(np.float32)
     pop_drive = min(1.0, border_overlap_ratio * 5.0)
-    if tech != "A" and np.any(eff_a > 0.002):
-        M = np.float32([[1, 0, 6 + 10 * pop_drive], [0, 1, 8 + 14 * pop_drive]])
-        sigma = 9.0 + 5.0 * pop_drive
-        sh = cv2.GaussianBlur(cv2.warpAffine(eff_a, M, (TARGET_W, TARGET_H)), (0, 0), sigma)
-        O = O * (1.0 - np.clip(sh * 0.34, 0.0, 0.45))[:, :, None]
+    O = apply_dual_layer_shadow(O, eff_a, tech, pop_drive, shadow_dir=shadow_dir)
 
     fg = scene
     hit = (eff_a > 0.002) & region

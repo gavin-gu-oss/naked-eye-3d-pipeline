@@ -1,17 +1,17 @@
 ---
 name: naked-eye-3d-pipeline
-description: End-to-end formal production pipeline for Xiaohongshu Naked-Eye 3D pet short videos (Plan B v4.9.0). Use when planning or revising Naked-Eye 3D episodes, generating borderless 9:16 first-frame images, writing 10-second or 20-second clean Block A video prompts, running on-demand batch rendering in Google Colab Web Notebook (L4 primary, A100 fallback only after verifying L4 is unavailable twice, T4 banned, 6-module pipeline/ + models/model_lock.json + standard/premium profiles, direct formal finished-video output with on-demand full-frame review sheets only on failures via --export-review-sheets, MatAnyone 2 + BiRefNet + RAFT FP32 + 12D scorecard + --auto-repair + A/F1/F2 overlays + -16 LUFS loudnorm), running on-demand 11-item visual QC (source defects separated; Item 10 face width & pop-out as reference), or designing high-CTR 3:4 Xiaohongshu covers.
+description: End-to-end formal production pipeline for Xiaohongshu Naked-Eye 3D pet short videos (Plan B v4.10.0). Use when planning or revising Naked-Eye 3D episodes, generating borderless 9:16 first-frame images, writing 10-second or 20-second clean Block A video prompts, running three-platform batch rendering (Colab L4 primary -> Kaggle T4 overflow -> Modal L4 3rd channel with $30/mo hard cap via drivers/scheduler.py & pipeline/modal_app.py; 8 overlay schemes A/F1/F2/G1/M1/FL/TP/B2 + dual-layer physical shadow; direct formal finished-video output with on-demand full-frame review sheets via --export-review-sheets; MatAnyone 2 + BiRefNet + RAFT FP32 + 12D scorecard + --auto-repair + -16 LUFS loudnorm), running on-demand 11-item visual QC, or designing high-CTR 3:4 Xiaohongshu covers.
 ---
 # naked-eye-3d-pipeline
 
-Formal production standard for Xiaohongshu Naked-Eye 3D pet short videos using the **Plan B v4.9.0** architecture: clean borderless AI video generation (Block A) paired with on-demand Colab L4 GPU post-production (Block B) featuring direct finished-video delivery (`--no-export-review-sheets` by default) and exception-triggered full-frame review (`--export-review-sheets` only when a finished video fails inspection).
+Formal production standard for Xiaohongshu Naked-Eye 3D pet short videos using the **Plan B v4.10.0** architecture: clean borderless AI video generation (Block A) paired with three-platform GPU post-production (**Colab L4 primary -> Kaggle T4 overflow -> Modal L4 fill-in**), 8 consolidated overlay schemes with dual-layer physical shadows, direct finished-video delivery (`--no-export-review-sheets` by default), and exception-triggered full-frame review (`--export-review-sheets` only when a finished video fails inspection).
 
 ## When to Use
 
 Trigger this skill whenever the user asks to:
 
 - Plan, rewrite, or batch-produce Naked-Eye 3D pet video episodes (first-frame images, prompts, and Xiaohongshu copy).
-- Run, repair, or extend the Plan B v4.9.0 GPU/CPU post-production pipeline (`notebooks/PlanB_Colab_Runner.ipynb`, `scripts/plan_b_render_v4.py`, `pipeline/*.py`, `profiles/*.json`, `models/model_lock.json`).
+- Run, schedule, repair, or extend the Plan B v4.10.0 GPU/CPU post-production pipeline (`notebooks/PlanB_Colab_Runner.ipynb`, `scripts/plan_b_render_v4.py`, `pipeline/*.py`, `drivers/scheduler.py`, `drivers/modal-run-batch.py`, `profiles/*.json`, `models/model_lock.json`).
 - Perform on-demand full-frame visual QC (`{ep}-全帧复核/`) and 11-item visual review when a finished video fails inspection.
 - Author `frame_fixes.json` targeted patches or run `--auto-repair` / `--patch-frames`.
 - Design high-CTR 3:4 finished Xiaohongshu covers emphasizing cuteness, strong visual hooks, and unmistakable 3D pop-out depth.
@@ -45,32 +45,34 @@ Write Block A in English as a single unbroken live-action continuous shot with e
 - `7.6–10.0s`: Self-initiated solo kitten close-up ending action (licking nose tip, high-five paw tap, sniffing lens, gentle yawn, kneading, shaking off dew, or slow affectionate blink) without retreating. Never prompt human hands touching the cat.
 - **Audio Lock**: Authentic quiet real-world ambient sound and soft cat footsteps/sniffs/purrs only. Strictly prohibit background music and vocals in Block A.
 
-## Step 3: Block B Plan B v4.7.6 GPU Post-Production (Zero-Downgrade)
+## Step 3: Block B Plan B v4.10.0 Three-Platform GPU Post-Production (Zero-Downgrade)
 
-Run on-demand batches in the official Google Colab Web Notebook (`notebooks/PlanB_Colab_Runner.ipynb`) calling `scripts/plan_b_render_v4.py` (backed by 6 `pipeline/` modules). Never silently downgrade to T4, CPU, lower resolution, Lanczos upscaling, `u2net`, `mp4v`, or 30fps frame duplication.
+Route batches across **Colab L4 (Primary)** -> **Kaggle T4 (Overflow, BGM pending)** -> **Modal Serverless L4 (3rd Channel, `$30/mo` hard cap)** via `drivers/scheduler.py` (`_logs/scheduler_locks.json` dedup, Drive pre-check, protected episodes `01/02/03/04/05/06/07/13` untouched, multi-channel coexistence with Colab canonical). Never silently downgrade to CPU, lower resolution, Lanczos upscaling, `u2net`, `mp4v`, or 30fps frame duplication.
 
-- **GPU Priority Policy**: Prefer Colab **L4 (24GB VRAM, 53GB RAM)**. **Colab T4 is strictly banned** (12.7GB host RAM OOMs). Fallback to **A100** is allowed **ONLY after verifying L4 is unavailable twice**. Pure CPU `--patch-frames` (`cpu_patch` mode) requires 0 GPU and strictly blocks GPU model invocation unless `--gpu-patch` or a GPU action is requested (`gpu_patch` mode).
+- **Three-Platform GPU & Cost Policy**:
+  - **Colab (Primary)**: **L4 24GB** minimum (**Colab T4 banned**; A100 only after verifying L4 is unavailable twice). Outputs have no suffix (`3D-XX-最终剪辑版-B块-PlanB.mp4`).
+  - **Kaggle (Overflow)**: Tesla T4 15GB, max 2 concurrent GPU jobs, 30h/wk shared pool, outputs tagged `-Kaggle-T4` (BGM pending).
+  - **Modal (3rd Channel)**: Serverless L4 24GB (`$0.80/hr`, `pipeline/modal_app.py` + `drivers/modal-run-batch.py`), `$30/month` hard spend cap tracked in `_logs/modal_spend.json`, outputs tagged `-Modal-L4` (includes BGM).
+  - Pure CPU `--patch-frames` (`cpu_patch` mode) requires 0 GPU and strictly blocks GPU model invocation unless `--gpu-patch` or a GPU action is requested.
 - **Unified Model Lock (`models/model_lock.json`) & Dual Quality Profiles (`profiles/*.json`)**:
-  - `models/model_lock.json` centralizes pinned commits/revisions for MatAnyone2 (`0079197`), MatAnyone1 (`e5ddc53`), BiRefNet, SAM2.1, Video-Depth-Anything (`v1.3.1`), RAFT Small (`Raft_Small_Weights.DEFAULT`), and Real-ESRGAN (with optional SHA256 check). Actual resolved commits are logged in Stage 3.5, Stage 5, `render-manifest.json`, and `quality-summary.json`.
-  - `profiles/standard.json` (10s batch, max 3 repair rounds) and `profiles/premium.json` (20s premium, max 5 rounds, lazy SAM2). Both explicitly set `visual_score_blocks_delivery: false` (12D scores guide repair priority and never block MP4 output).
+  - `models/model_lock.json` centralizes pinned commits/revisions for MatAnyone2 (`0079197`), MatAnyone1 (`e5ddc53`), BiRefNet, SAM2.1, Video-Depth-Anything (`v1.3.1`), RAFT Small (`Raft_Small_Weights.DEFAULT`), and Real-ESRGAN (with optional SHA256 check).
+  - `profiles/standard.json` (10s batch, max 3 repair rounds) and `profiles/premium.json` (20s premium, max 5 rounds, lazy SAM2). Both set `visual_score_blocks_delivery: false`.
 - **Stage-Isolated Subprocesses + O(1)-RAM Disk Cache + On-Demand Depth**:
   - Stages 1, 2, 3, 3.5, 4, and 5 each run in an isolated child subprocess (`--run-stage`), reclaiming 100% RAM/VRAM between stages.
   - Stage 1: `RealESRGAN_x2plus` FP16 batched (`batch=4`, OOM fallback to `1`); native `1080x1920` reused without re-encoding.
   - Stage 2: `BiRefNet` `1024x1024` FP16 first-frame anchor.
   - Stage 3 (Production): `MatAnyone2` streaming alpha-only lossless PNGs to `pha/00000.png..` (`DiskMatteSource`, O(1) RAM).
-  - Stage 3.5 (Independent Verification): `BiRefNet` FP16 batched full-frame cross-check (`--birefnet-verify`) catching persistent ear/paw misses and background false positives, caching discrepancy reference masks in `ref_pha/`.
+  - Stage 3.5 (Independent Verification): `BiRefNet` FP16 batched full-frame cross-check (`--birefnet-verify`) catching persistent ear/paw misses and background false positives.
   - Stage 4 (On-Demand Depth): `Video-Depth-Anything-Small` (`max_res=960`) automatically skipped when `pop_t`, `pop_frame_start`, or `pop_trigger="border_touch"` is configured.
-- **Stage 5: 3-Layer Compositing, Native FP32 RAFT Flow, 12D Scorecard, Auto-Repair & Single Final MP4 Encode**:
-  - **Consolidated Framing Techniques (v4.6+)**: Only **`A`** (top/bottom `#000000` 21.8% letterbox), **`F1`** (text-free rounded matte black phone bezel), and **`F2`** (text-free 4-corner white viewfinder brackets) are supported (B/C/D/E removed; 25-episode remap: A=13, F1=11, F2=1). Supports localized `pop_region` (`all` | `top_only` | `bottom_only`).
-  - **Optical-Flow Temporal Audit**: `torchvision.models.optical_flow.raft_small` in **native FP32** (`torchvision_raft_small_fp32`, avoiding cuDNN `grid_sample` FP16/FP32 crash; CPU fallback: OpenCV `DISOpticalFlow`) with **on-demand forward-backward occlusion & scene-cut verification** so fast cat movement is never misclassified as flicker.
-  - **12-Dimension S/A/B/C/D Scorecard & 4 Coverage Metrics**: Scores 100% of frames (`0..N-1`), exports 8×5 numbered contact sheets (`{ep}-全帧复核/sheet_*.jpg`) and `[Raw | Alpha | Composited]` suspect triptychs, and tracks 4 explicit coverages (`decode`, `programmatic_qc`, `independent_model_verify`, `human_or_vlm_review`).
-  - **Auto-Repair Closed Loop (`--auto-repair`) & Single Final Encode**: When `--auto-repair` is enabled, the initial pass runs as a fast in-memory preview + 100% QC audit without launching `ffmpeg`; repairs escalate across rounds (`flow_guided_interpolate`/`interpolate_alpha`/`tighten_edge`/`fill_holes` → `re_segment_birefnet` → lazy `sam2_relocate` with explicit VRAM unloading), compare on a unified `refine_alpha` baseline with dual-neighbor non-degradation & anti-BiRefNet self-verification bias rollback guards, log to `{ep}-repair-history.jsonl`, and **encode the final MP4 only once** after repairs finish.
-  - **Manual Frame-Indexed Repair (`--patch-frames`)**: Export `_review_cache` with `--export-review-cache`, author `frame_fixes.json` targeting exact frame indices, and re-run `--patch-frames` (pure CPU unless `--gpu-patch` or GPU actions are used) to patch only target frames in seconds.
-  - **Audio & Atomic Delivery**: `-16 LUFS` loudnorm + `-3 dB` hard limiter (`True Peak <= -1.0 dBTP` after AAC), 3:4 dynamic cover scoring, hard machine QC, and atomic promotion of MP4, covers, QC grid, `{ep}-frame-qc.json`, `{ep}-quality-summary.json`, `{ep}-repair-history.jsonl`, and `{ep}-render-manifest.json`.
+- **Stage 5: 8-Scheme Overlays, Dual-Layer Physical Shadow, Native FP32 RAFT Flow, 12D Scorecard & Single Final MP4 Encode**:
+  - **8 Consolidated Framing Schemes (v4.10.0)**: `A` (configurable `bar_ratio`, default `0.218`), `F1` (centered inset rounded phone bezel), `F2` (tightened 50%-dimmed/blurred 9px viewfinder), `G1` (adaptive frosted glass), `M1` (museum warm oat-gray matte `#EAE6DF`), `FL` (full-wrap text-free 35mm filmstrip), `TP` (6° tilted floating photo card), and `B2` (26px dual white vertical bars, auto-default `pop_trigger="border_touch"`). 25-episode `KNOWN_PRESETS` preserved unchanged. Supports `pop_region` (`all` | `top_only` | `bottom_only`) and `shadow_dir` (`bottom_right` | `bottom_left` | `bottom`).
+  - **Dual-Layer Physical Shadow**: All non-`A` schemes cast contact shadow + depth-scaled drop shadow strictly onto the overlay layer `O` (open window `Fa == 0` stays bit-identical).
+  - **Optical-Flow Temporal Audit**: `torchvision.models.optical_flow.raft_small` in **native FP32** (`torchvision_raft_small_fp32`, CPU fallback OpenCV `DISOpticalFlow`) with on-demand forward-backward occlusion & scene-cut check.
+  - **12D Scorecard, Auto-Repair & Atomic Delivery**: Scores 100% of frames, `-16 LUFS` loudnorm + `-3 dB` hard limiter (`True Peak <= -1.0 dBTP` after AAC), 3:4 cover scoring, hard machine QC, and atomic promotion.
 
 ## Step 4: Formal Direct-Delivery & On-Demand Full-Frame Visual QC (2026-11-30 Policy)
 
-Plan B v4.9.0 has passed full-frame verification across `3D-03`–`3D-07` (8/8 PASS) and is promoted to **formal production**:
+Plan B v4.10.0 continues the formal direct-delivery policy established in v4.9.0:
 
 - **Direct Finished-Video Delivery (Default)**: Routine batches run with `--no-export-review-sheets` (`EXPORT_REVIEW_SHEETS = False`) to directly output finished MP4 deliverables with BGM, covers, and machine QC (`{ep}-quality-summary.json`, `{ep}-frame-qc.json`), without running mandatory full-frame sheet inspection.
 - **Exception-Triggered Full-Frame QC**: Only when a finished video fails visual review or exhibits obvious defects, re-run with `--export-review-sheets` to generate the 6 numbered full-frame review sheets (`{ep}-全帧复核/sheet_01–06.jpg`, `f000`–`f239`) and suspect triptychs for diagnosis and `--patch-frames` repair.

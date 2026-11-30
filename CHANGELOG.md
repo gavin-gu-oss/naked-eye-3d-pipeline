@@ -5,6 +5,18 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.10.0] - 2026-11-30
+
+### Added & Changed
+- **8 套整合遮盖层体系与双层物理阴影（`pipeline/overlays.py`、`pipeline/config.py`、`scripts/plan_b_render_v4.py`）**：
+  - 将 `VALID_TECHS` 扩展为 8 套方案：`A`（可配 `bar_ratio`，默认 `0.218`）、`F1`（修正为居中内缩圆角手机框 `F1_SCREEN=(130, 290, 950, 1630, 68)`，四周留出炭灰外画布方便破框）、`F2`（收紧取景框 `F2_WINDOW=(155, 420, 925, 1480)` + 50% 压暗与轻模糊 + 9px 粗白 L 角标）、`G1`（动态高斯模糊磨砂玻璃框）、`M1`（美术馆暖燕麦灰卡纸 `#EAE6DF` + 内斜切双线）、`FL`（全包无字 35mm 电影胶片框）、`TP`（6° 倾斜悬浮白边照片卡）、`B2`（26px 加粗双白竖线，未显式配置时自动默认 `pop_trigger="border_touch"` 防止切脸）。25 集 `KNOWN_PRESETS` 映射表保持不变。
+  - 所有非 `A` 方案升级为**双层物理阴影**（Layer 1 接触影 `dx=2, dy=4, sigma=3.5` + Layer 2 随 `pop_drive` 缩放的浮动投影 `dx=8..18, dy=12..26, sigma=14..22`），按材质分级调强弱，并支持 `planb_config.json` 配置 `shadow_dir`（`bottom_right` | `bottom_left` | `bottom`）；开放窗口区域 `Fa==0` 保持逐像素零改动。
+- **三平台渲染通道与统一调度（Colab L4 主力 + Kaggle T4 溢出 + Modal L4 补位）**：
+  - `pipeline/config.py` 新增 `CHANNELS`、`CHANNEL_SPECS`、`PROTECTED_EPISODES`、`MODAL_GPU_RATES_USD_HR`、`MODAL_MONTHLY_BUDGET_USD=30.0` 与 `channel_output_filename()`（Colab 无后缀基准版、Kaggle `-Kaggle-T4`、Modal `-Modal-<GPU>`）。
+  - 新增 `pipeline/modal_app.py`（Modal Serverless L4 容器、三 Volume 挂载、与 Colab/Kaggle 一致的 4 个 FP16 模型、直出模式 + 12D 质检 + BGM 混音、抢占缓存重试、`$30/月` 硬预算闸门与 `_logs/modal_spend.json` 记账）。
+  - 新增 `drivers/modal-run-batch.py`（Modal 批量上传/提交/回拉驱动与 `_logs/` 汇总）及 `drivers/scheduler.py`（三平台统一调度器：Colab -> Kaggle -> Modal 路由、云盘既有成品与受保护集 `01/02/03/04/05/06/07/13` 预检保护、`_logs/scheduler_locks.json` 跨通道防重锁、多通道共存以 Colab 为基准不删副本）。
+  - 新增 `docs/modal-setup.md`、`docs/v4.10.0-three-channel-requirements.md` 及 `tests/test_plan_b_v410.py`（已接入 CI `test_plan_b_v44.py`）。
+
 ## [4.9.0] - 2026-11-30
 
 ### Changed & Added

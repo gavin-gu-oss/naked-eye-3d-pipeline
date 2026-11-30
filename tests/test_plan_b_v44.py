@@ -250,22 +250,22 @@ class TestOverlays(unittest.TestCase):
         self.assertEqual(int(out[419, 500, 0]), 128)
 
     def test_f2_brackets_survive(self):
-        self.assertEqual(int(self._comp("F2")[212, 150, 0]), 255)
-        self.assertEqual(int(self._comp("F2")[100, 500, 0]), int(round(128 * 0.85)))   # 15% dim outside
+        self.assertEqual(int(self._comp("F2")[420, 180, 0]), 255)
+        self.assertEqual(int(self._comp("F2")[100, 500, 0]), int(round(128 * 0.50)))   # 50% dim outside
         self.assertEqual(int(self._comp("F2")[900, 500, 0]), 128)                       # window untouched
 
     def test_f1_corners_are_antialiased(self):
         fa = r.build_static_overlay("F1")["Fa"]
-        corner = fa[152:240, 92:170]                                    # along the rounded arc
+        corner = fa[290:360, 130:200]                                   # along the inset rounded arc
         self.assertTrue(np.any((corner > 0.05) & (corner < 0.95)))
 
     def test_popped_subject_covers_bracket(self):
         alpha = self.zero.copy()
-        alpha[150:260, 100:220] = 1.0
+        alpha[370:470, 130:250] = 1.0
         scene = self.scene.copy()
-        scene[150:260, 100:220] = (40, 140, 240)
+        scene[370:470, 130:250] = (40, 140, 240)
         out = r.composite_depth_3d(scene, alpha, None, "F2", 0.5, obj_pop_weight=1.0)[0]
-        np.testing.assert_allclose(out[212, 150].astype(float), (40, 140, 240), atol=3)
+        np.testing.assert_allclose(out[420, 180].astype(float), (40, 140, 240), atol=3)
 
     def test_shadow_never_darkens_the_open_window(self):
         alpha = self.zero.copy()
@@ -358,7 +358,7 @@ class TestMatteRefinement(unittest.TestCase):
     def test_white_fur_on_black_bar_and_f1_bezel(self):
         new, old = self._edge_error((235, 240, 245), (60, 200, 60), "A", 419)
         self.assertLess(new, old * 0.5)
-        new, old = self._edge_error((235, 240, 245), (60, 200, 60), "F1", 152)
+        new, old = self._edge_error((235, 240, 245), (60, 200, 60), "F1", 290)
         self.assertLess(new, old * 0.6)
 
     def test_soft_fur_survives_and_noise_removed(self):
@@ -567,6 +567,10 @@ from test_plan_b_v47 import (  # noqa: E402, F401
     TestBiRefNetCrossCheckAndPopRegionV47,
     TestModulesAndProfilesV47,
     TestOpticalFlowAnd12DScorecardV47,
+)
+from test_plan_b_v410 import (  # noqa: E402, F401
+    TestOverlaysAndShadowsV410,
+    TestThreeChannelSchedulerV410,
 )
 
 if __name__ == "__main__":

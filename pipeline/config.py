@@ -1,6 +1,7 @@
 """
-Plan B v4.7.5 configuration, unified model_lock.json loader, quality profiles (standard/premium),
-25-episode A/F presets, run-mode definitions, and pop-out trigger/region helpers.
+Plan B v4.10.0 configuration, unified model_lock.json loader, quality profiles (standard/premium),
+25-episode presets, 8-scheme overlay registry, 3-platform render channel specs (Colab/Kaggle/Modal),
+run-mode definitions, and pop-out trigger/region helpers.
 """
 import hashlib
 import json
@@ -9,14 +10,125 @@ import os
 from . import PIPELINE_VERSION  # noqa: F401
 
 TARGET_W, TARGET_H = 1080, 1920
-DEFAULT_Z_BY_TECH = {"A": 0.50, "F1": 0.50, "F2": 0.52}
-VALID_TECHS = ("A", "F1", "F2")
+
+# v4.10.0: 8 consolidated overlay schemes (A, F1, F2, G1, M1, FL, TP, B2)
+VALID_TECHS = ("A", "F1", "F2", "G1", "M1", "FL", "TP", "B2")
+DEFAULT_Z_BY_TECH = {
+    "A": 0.50,
+    "F1": 0.50,
+    "F2": 0.52,
+    "G1": 0.50,
+    "M1": 0.50,
+    "FL": 0.50,
+    "TP": 0.50,
+    "B2": 0.50,
+}
+DEFAULT_BAR_RATIO = 0.218
+VALID_SHADOW_DIRS = ("bottom_right", "bottom_left", "bottom")
+DEFAULT_SHADOW_DIR = "bottom_right"
+
 VALID_POP_REGIONS = ("all", "top_only", "bottom_only")
 POP_TRIGGERS = ("median", "p90", "border_touch", "frame_range")
 DEFAULT_POP_TRIGGER = "median"
 RUN_MODES = ("full_render", "cpu_patch", "gpu_patch")
 
-# (tech, default_z, cover_t, nominal_duration_sec) — v4.6.0+ 25-episode remap (A: 13, F1: 11, F2: 1).
+# Three-platform render channel definitions (2026-11-30 verified specs)
+CHANNELS = ("colab", "kaggle", "modal")
+PROTECTED_EPISODES = ("3D-01", "3D-02", "3D-03", "3D-04", "3D-05", "3D-06", "3D-07", "3D-13")
+MODAL_MONTHLY_BUDGET_USD = 30.0
+MODAL_EST_COST_PER_EP_USD = 0.40  # L4 $0.80/hr * ~25-35 min (~$0.3-$0.5/ep)
+
+MODAL_GPU_RATES_USD_HR = {
+    "T4": 0.59,
+    "L4": 0.80,
+    "A10": 1.10,
+    "L40S": 1.95,
+    "A100-40GB": 2.10,
+    "A100-80GB": 2.50,
+    "RTX-PRO-6000": 3.03,
+    "H100": 3.95,
+    "H200": 4.54,
+    "B200": 6.25,
+    "B300": 7.10,
+}
+
+CHANNEL_SPECS = {
+    "colab": {
+        "role": "primary",
+        "priority": 1,
+        "gpu_primary": "L4",
+        "gpu_fallback": "A100",
+        "gpu_banned": ("T4",),
+        "vram_min_gb": 22.0,
+        "billing": "AI Pro 200 compute units/month (L4 ~2.33 units/hr)",
+        "max_concurrent": 1,
+        "bgm_supported": True,
+        "retry_interval_sec": 300,
+        "max_retry_rounds": 5,
+        "naming_suffix": "",
+    },
+    "kaggle": {
+        "role": "overflow",
+        "priority": 2,
+        "gpu_primary": "T4",
+        "gpu_fallback": None,
+        "gpu_banned": (),
+        "vram_min_gb": 10.0,  # Kaggle-side copy override only; repo core stays >=22GB
+        "billing": "Free 30 GPU hrs/week (shared pool with Agent #1)",
+        "max_concurrent": 2,
+        "bgm_supported": False,  # Outputs tagged BGM待补
+        "naming_suffix": "-Kaggle-T4",
+    },
+    "modal": {
+        "role": "third_channel",
+        "priority": 3,
+        "gpu_primary": "L4",
+        "gpu_fallback": "A10",
+        "gpu_banned": (),
+        "vram_min_gb": 22.0,
+        "billing": "Starter $30/month free compute credit (resets 1st, hard spend cap $30)",
+        "monthly_budget_usd": MODAL_MONTHLY_BUDGET_USD,
+        "max_concurrent": 10,
+        "bgm_supported": True,
+        "preemptible": True,
+        "naming_suffix": "-Modal-L4",
+    },
+}
+
+
+def channel_output_filename(ep, channel="colab", gpu=None, kind="mp4"):
+    """
+    Canonical per-channel output filename following v4.10.0 naming rules:
+      - colab:  3D-XX-最终剪辑版-B块-PlanB.mp4
+      - kaggle: 3D-XX-最终剪辑版-B块-PlanB-Kaggle-T4.mp4
+      - modal:  3D-XX-最终剪辑版-B块-PlanB-Modal-<GPU>.mp4 (e.g. -Modal-L4)
+    """
+    ch = str(channel or "colab").strip().lower()
+    if ch not in CHANNELS:
+        raise ValueError(f"Unsupported channel '{ch}' (valid: {CHANNELS})")
+    if ch == "colab":
+        suffix = ""
+    elif ch == "kaggle":
+        g = str(gpu or "T4").strip().upper()
+        suffix = f"-Kaggle-{g}"
+    else:
+        g = str(gpu or "L4").strip().upper()
+        suffix = f"-Modal-{g}"
+
+    if kind == "mp4":
+        return f"{ep}-最终剪辑版-B块-PlanB{suffix}.mp4"
+    if kind == "cover":
+        return f"{ep}-封面底图-PlanB{suffix}.jpg"
+    if kind == "cover3":
+        return f"{ep}-封面3选1-PlanB{suffix}.jpg"
+    if kind == "manifest":
+        return f"{ep}-render-manifest{suffix}.json"
+    if kind == "frame_qc":
+        return f"{ep}-frame-qc{suffix}.json"
+    raise ValueError(f"Unsupported deliverable kind '{kind}'")
+
+
+# (tech, default_z, cover_t, nominal_duration_sec) — 25-episode preset map (preserved unchanged).
 KNOWN_PRESETS = {
     "3D-01": ("A", 0.50, 7.5, 9.0),
     "3D-02": ("F1", 0.50, 16.5, 20.0),
@@ -194,7 +306,7 @@ def load_profile(name="standard"):
         "enable_sam2": bool(data.get("enable_sam2", profile_name == "premium")),
         "auto_skip_depth_on_simple_triggers": bool(data.get("auto_skip_depth_on_simple_triggers", profile_name == "standard")),
         "target_lufs": float(data.get("target_lufs", -16.0)),
-        "visual_score_blocks_delivery": False,  # v4.7.5 policy: 12D visual score NEVER blocks MP4 delivery
+        "visual_score_blocks_delivery": False,  # v4.7.5+ policy: 12D visual score NEVER blocks MP4 delivery
         "grade_thresholds": dict(DEFAULT_GRADE_THRESHOLDS, **(data.get("grade_thresholds") or {})),
         "target_average_score": target_avg,
         "target_frame_score": target_frm,
@@ -208,7 +320,7 @@ def load_profile(name="standard"):
 
 def should_skip_depth_stage(spec, profile=None):
     """
-    v4.7.x: Depth estimation (Video-Depth-Anything) is on-demand, not mandatory.
+    v4.7.x+: Depth estimation (Video-Depth-Anything) is on-demand, not mandatory.
     Skip Stage 4 when:
       - manual pop_t is configured, OR
       - pop_frame_start is configured (exact frame-index pop control), OR

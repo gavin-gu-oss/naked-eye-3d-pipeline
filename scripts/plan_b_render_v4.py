@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """
-Plan B v4.9.0 Formal Production Naked-Eye 3D Renderer (NVIDIA L4 minimum; A100 fallback; T4 banned)
+Plan B v4.10.0 Formal Production Naked-Eye 3D Renderer (Three-Platform: Colab L4 primary / Kaggle T4 overflow / Modal L4)
 
+v4.10.0 = 8 consolidated overlay schemes (A / F1 / F2 / G1 / M1 / FL / TP / B2) + dual-layer physical shadow
+          (contact + depth-scaled drop shadow) + three-platform render channels (Colab + Kaggle + Modal) &
+          unified scheduler (drivers/scheduler.py, pipeline/modal_app.py, drivers/modal-run-batch.py).
 v4.9.0 = Formal direct-delivery production policy (2026-11-30): CLI defaults to direct finished-video output
          (--no-export-review-sheets); full-frame numbered review sheets & suspect triptychs are generated on demand
          (--export-review-sheets) only when a finished video fails visual review.
@@ -69,9 +72,13 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from pipeline.config import (  # noqa: E402
+    CHANNELS,
+    CHANNEL_SPECS,
+    DEFAULT_BAR_RATIO,
     DEFAULT_DIMENSION_WEIGHTS,
     DEFAULT_GRADE_THRESHOLDS,
     DEFAULT_POP_TRIGGER,
+    DEFAULT_SHADOW_DIR,
     DEFAULT_VETO_THRESHOLDS,
     DEFAULT_Z_BY_TECH,
     KNOWN_PRESETS,
@@ -81,7 +88,9 @@ from pipeline.config import (  # noqa: E402
     TARGET_H,
     TARGET_W,
     VALID_POP_REGIONS,
+    VALID_SHADOW_DIRS,
     VALID_TECHS,
+    channel_output_filename,
     load_model_lock,
     load_profile,
     resolve_pinned_deps,
@@ -112,8 +121,15 @@ from pipeline.matting import (  # noqa: E402
     unload_repair_models,
 )
 from pipeline.overlays import (  # noqa: E402
+    B2_BAR_W,
+    B2_BAR_XS,
     F1_SCREEN,
     F2_WINDOW,
+    FL_WINDOW,
+    G1_WINDOW,
+    M1_WINDOW,
+    TP_WINDOW,
+    apply_dual_layer_shadow,
     build_pop_region_mask,
     build_static_overlay,
     composite_depth_3d,
@@ -910,13 +926,22 @@ def resolve_episode_spec(ep, fdir, cli_source_override=None):
         trigger = "frame_range"
     elif pop_t is not None:
         trigger = "manual"
+    elif cfg.get("pop_trigger") is not None:
+        trigger = str(cfg["pop_trigger"])
+    elif tech == "B2":
+        # v4.10.0: B2 vertical bars default to border_touch to avoid mid-face slicing
+        trigger = "border_touch"
     else:
-        trigger = str(cfg.get("pop_trigger", DEFAULT_POP_TRIGGER))
+        trigger = DEFAULT_POP_TRIGGER
     if trigger not in POP_TRIGGERS + ("manual",):
         raise ValueError(f"[{ep}] Unknown pop_trigger '{trigger}' (valid: {POP_TRIGGERS} or pop_t)")
     pop_region = str(cfg.get("pop_region", "all")).strip().lower()
     if pop_region not in VALID_POP_REGIONS:
         raise ValueError(f"[{ep}] Unknown pop_region '{pop_region}' (valid: {VALID_POP_REGIONS})")
+    bar_ratio = float(cfg["bar_ratio"]) if cfg.get("bar_ratio") is not None else None
+    shadow_dir = str(cfg.get("shadow_dir", DEFAULT_SHADOW_DIR)).strip().lower()
+    if shadow_dir not in VALID_SHADOW_DIRS:
+        raise ValueError(f"[{ep}] Unknown shadow_dir '{shadow_dir}' (valid: {VALID_SHADOW_DIRS})")
 
     source_video, source_reason, source_candidates = resolve_source_video(ep, fdir, cfg=cfg, cli_source_override=cli_source_override)
     if len(source_candidates) > 1 and source_reason.startswith("auto"):
@@ -928,6 +953,8 @@ def resolve_episode_spec(ep, fdir, cli_source_override=None):
         "config": cfg,
         "config_source": config_source,
         "tech": tech,
+        "bar_ratio": bar_ratio,
+        "shadow_dir": shadow_dir,
         "manual_z": float(cfg["z_thresh"]) if cfg.get("z_thresh") is not None else None,
         "default_z": DEFAULT_Z_BY_TECH.get(tech, preset_z),
         "cover_t": float(cfg["cover_t"]) if cfg.get("cover_t") is not None else (preset_cover_t if ep in KNOWN_PRESETS else None),
@@ -2069,7 +2096,7 @@ def stage_cache_keys(spec, matting_engine):
     """
     probe = spec.get("probe") or {}
     s1 = _hash_dict({
-        "v": "4.9.0",
+        "v": "4.10.0",
         "source_sha256": spec.get("source_sha256"),
         "sr_strength": round(float(spec.get("sr_strength", DEFAULT_SR_STRENGTH)), 4),
         "stage1_mode": plan_stage1(probe, spec.get("sr_strength", DEFAULT_SR_STRENGTH)) if probe else "unknown",
@@ -2250,7 +2277,7 @@ def _exec_stage35(job, s1, s3, matte_src=None):
         return cached, True
     if matte_src is None:
         matte_src = validate_png_matte_dir(s3["pha_dir"], n_frames, verify_decode=False)
-    border_mask = get_frame_border_mask(spec["tech"])
+    border_mask = get_frame_border_mask(spec["tech"], bar_ratio=spec.get("bar_ratio"))
     ts = time.time()
     payload = stage35_birefnet_verify(
         s1["work_video"], matte_src, verify_json,
@@ -2425,7 +2452,9 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
     sr_info = s1["sr_info"]
     dur_sec = n_frames / fps
 
-    border_mask = get_frame_border_mask(tech)
+    bar_ratio = spec.get("bar_ratio")
+    shadow_dir = spec.get("shadow_dir", DEFAULT_SHADOW_DIR)
+    border_mask = get_frame_border_mask(tech, bar_ratio=bar_ratio)
     pop_region_mask = build_pop_region_mask(spec.get("pop_region", "all"))
     z_thresh = spec["manual_z"] if spec["manual_z"] is not None else spec["default_z"]
     matte = matte_src
@@ -2481,7 +2510,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
     ff_cmd += ["-c:v", "libx264", "-crf", "17", "-preset", "slow", "-g", "48", "-keyint_min", "24", "-pix_fmt", "yuv420p",
                "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", stage["mp4"]]
 
-    overlay = build_static_overlay(tech)
+    overlay = build_static_overlay(tech, bar_ratio=bar_ratio)
     open_window_mask = overlay["Fa"] <= 1e-3
     cover_windows = build_cover_windows(dur_sec, cover_t=spec["cover_t"], custom_window=spec["cover_window"])
     flow_engine = OpticalFlowEngine(prefer_raft=(run_mode != "cpu_patch")) if use_optical_flow else None
@@ -2523,7 +2552,8 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                 comp, _, eff_a, ov_px = composite_depth_3d(
                     fr, alpha_f32, None, tech, z_thresh, border_mask=border_mask,
                     obj_pop_weight=pop_w, overlay=overlay, linear=spec["composite_linear"],
-                    return_overlap_px=True, pop_region_mask=pop_region_mask)
+                    return_overlap_px=True, pop_region_mask=pop_region_mask,
+                    shadow_dir=shadow_dir, bar_ratio=bar_ratio)
                 applied_c = []
                 if frame_rules:
                     comp, applied_c = apply_frame_comp_fixes(i, comp, frame_rules, fdir)
@@ -2676,6 +2706,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                         raw_fr, cand_a, None, tech, z_thresh, border_mask=border_mask,
                         obj_pop_weight=pop_w_f, overlay=overlay, linear=spec["composite_linear"],
                         return_overlap_px=True, pop_region_mask=pop_region_mask,
+                        shadow_dir=shadow_dir, bar_ratio=bar_ratio,
                     )
                     cand_fw = None
                     cand_fw_rel = True
@@ -2919,6 +2950,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                   "source_sha256": spec.get("source_sha256"), "source_size_bytes": os.path.getsize(in_mp4),
                   "source_probe": probe, "preflight_warnings": spec.get("warnings", [])},
         "config": {"config_source": spec["config_source"], "planb_config": spec.get("config"), "tech": tech,
+                   "bar_ratio": bar_ratio, "shadow_dir": shadow_dir,
                    "pop_region": spec.get("pop_region", "all"),
                    "z_thresh": round(float(z_thresh), 4), "auto_depth_enabled": bool(auto_depth and spec["manual_z"] is None),
                    "expected_duration_sec": spec["expected_duration_sec"], "expected_fps": spec["expected_fps"],
