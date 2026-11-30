@@ -31,7 +31,9 @@ except ImportError:  # pragma: no cover - allows offline unit testing without mo
 
 from pipeline.config import (
     MODAL_GPU_RATES_USD_HR,
+    MODAL_GPU_SPEC_MAP,
     MODAL_MONTHLY_BUDGET_USD,
+    MODAL_SUPPORTED_GPUS,
     PIPELINE_VERSION,
     channel_output_filename,
 )
@@ -46,9 +48,19 @@ VOL_BGM_MOUNT = "/vol/bgm"
 REPO_MOUNT = "/root/naked-eye-3d-pipeline"
 
 
+def resolve_modal_gpu(gpu="L4"):
+    """Normalize user GPU tier (T4/L4/A10/A100/H100) -> (canonical_label, modal_gpu_spec)."""
+    g = str(gpu or "L4").strip().upper()
+    if g not in MODAL_GPU_SPEC_MAP:
+        raise ValueError(f"Unsupported Modal GPU '{gpu}' (supported: {MODAL_SUPPORTED_GPUS})")
+    label = "A100" if g.startswith("A100") else g
+    return label, MODAL_GPU_SPEC_MAP[g]
+
+
 def estimate_modal_cost_usd(elapsed_sec, gpu="L4"):
     """Estimate Modal compute cost in USD (per-second billing)."""
-    rate = float(MODAL_GPU_RATES_USD_HR.get(str(gpu).upper(), MODAL_GPU_RATES_USD_HR["L4"]))
+    _, spec = resolve_modal_gpu(gpu) if str(gpu or "L4").strip().upper() in MODAL_GPU_SPEC_MAP else (str(gpu).upper(), str(gpu).upper())
+    rate = float(MODAL_GPU_RATES_USD_HR.get(spec, MODAL_GPU_RATES_USD_HR["L4"]))
     return round((max(0.0, float(elapsed_sec)) / 3600.0) * rate, 4)
 
 
@@ -101,8 +113,10 @@ def record_modal_spend(spend_log_path, ep, gpu, elapsed_sec, status="passed"):
 
 
 def build_modal_render_cmd(ep, base_dir, bgm_dir, cache_dir, profile="standard",
-                           export_review_sheets=False, auto_repair=False, force=False):
-    """Build deterministic Plan B v4.10.0 render CLI invocation inside Modal container."""
+                           export_review_sheets=False, auto_repair=False, force=False,
+                           frame_fixes=None, export_review_cache=False, patch_frames=False,
+                           reanchor_tail=True, allow_t4=False):
+    """Build deterministic Plan B render CLI invocation inside Modal container (supports T4/L4/A10/A100/H100 + A2)."""
     cmd = [
         "python3", "-u", os.path.join(REPO_MOUNT, "scripts", "plan_b_render_v4.py"),
         "--episodes", ep,
@@ -110,7 +124,7 @@ def build_modal_render_cmd(ep, base_dir, bgm_dir, cache_dir, profile="standard",
         "--bgm-dir", bgm_dir,
         "--cache-dir", cache_dir,
         "--profile", profile,
-        "--keep-cache",  # preserve stage checkpoints across preemption retries
+        "--keep-cache",
     ]
     if export_review_sheets:
         cmd.append("--export-review-sheets")
@@ -120,6 +134,16 @@ def build_modal_render_cmd(ep, base_dir, bgm_dir, cache_dir, profile="standard",
         cmd.append("--auto-repair")
     if force:
         cmd.append("--force")
+    if frame_fixes:
+        cmd += ["--frame-fixes", str(frame_fixes)]
+    if export_review_cache:
+        cmd.append("--export-review-cache")
+    if patch_frames:
+        cmd.append("--patch-frames")
+    if not reanchor_tail:
+        cmd.append("--no-reanchor-tail")
+    if allow_t4:
+        cmd.append("--allow-t4")
     return cmd
 
 
@@ -158,30 +182,27 @@ if modal is not None:
         .add_local_dir(_REPO_LOCAL, remote_path=REPO_MOUNT)
     )
 
-    @app.function(
-        image=image,
-        gpu="L4",
-        timeout=3600,
-        retries=modal.Retries(max_retries=2, initial_delay=15.0, backoff_coefficient=2.0),
-        volumes={
-            VOL_SOURCES_MOUNT: vol_sources,
-            VOL_OUTPUTS_MOUNT: vol_outputs,
-            VOL_BGM_MOUNT: vol_bgm,
-        },
-    )
-    def render_episode_modal(
+    _COMMON_VOLUMES = {
+        VOL_SOURCES_MOUNT: vol_sources,
+        VOL_OUTPUTS_MOUNT: vol_outputs,
+        VOL_BGM_MOUNT: vol_bgm,
+    }
+    _COMMON_RETRIES = modal.Retries(max_retries=2, initial_delay=15.0, backoff_coefficient=2.0)
+
+    def _run_episode_modal_impl(
         episode: str,
         gpu_label: str = "L4",
         profile: str = "standard",
         export_review_sheets: bool = False,
         auto_repair: bool = False,
         force: bool = False,
+        frame_fixes: str = "",
+        export_review_cache: bool = False,
+        patch_frames: bool = False,
+        reanchor_tail: bool = True,
     ) -> dict:
-        """
-        Render one episode on Modal L4 Serverless container using the exact Plan B v4.10.0 pipeline.
-        Copies deliverables to /vol/outputs/<ep>/ with -Modal-<GPU> suffix and logs spend.
-        """
         t0 = time.time()
+        gpu_label, _ = resolve_modal_gpu(gpu_label)
         spend_log = os.path.join(VOL_OUTPUTS_MOUNT, "_logs", "modal_spend.json")
         allowed, spent, remaining = check_modal_budget(spend_log)
         if not allowed:
@@ -189,7 +210,6 @@ if modal is not None:
                 f"[MODAL-BUDGET-ABORT] Monthly spend ${spent:.2f} reached/exceeds ${MODAL_MONTHLY_BUDGET_USD:.2f} cap."
             )
 
-        # Copy source folder to fast container-local /tmp workspace so FUSE I/O never bottlenecks
         vol_sources.reload()
         vol_bgm.reload()
         work_base = "/tmp/planb_modal_work"
@@ -197,7 +217,6 @@ if modal is not None:
         os.makedirs(work_base, exist_ok=True)
         os.makedirs(cache_dir, exist_ok=True)
 
-        # Locate episode folder in /vol/sources
         src_ep_dir = None
         for entry in sorted(os.listdir(VOL_SOURCES_MOUNT)):
             full = os.path.join(VOL_SOURCES_MOUNT, entry)
@@ -212,6 +231,11 @@ if modal is not None:
             shutil.rmtree(local_ep_dir)
         shutil.copytree(src_ep_dir, local_ep_dir)
 
+        resolved_fixes = None
+        if frame_fixes:
+            cand = frame_fixes if os.path.isabs(frame_fixes) else os.path.join(local_ep_dir, os.path.basename(frame_fixes))
+            resolved_fixes = cand if os.path.isfile(cand) else frame_fixes
+
         cmd = build_modal_render_cmd(
             episode,
             base_dir=work_base,
@@ -221,6 +245,11 @@ if modal is not None:
             export_review_sheets=export_review_sheets,
             auto_repair=auto_repair,
             force=force,
+            frame_fixes=resolved_fixes,
+            export_review_cache=export_review_cache,
+            patch_frames=patch_frames,
+            reanchor_tail=reanchor_tail,
+            allow_t4=(gpu_label == "T4"),
         )
         status = "passed"
         try:
@@ -232,7 +261,6 @@ if modal is not None:
             vol_outputs.commit()
             raise
 
-        # Stage outputs into /vol/outputs/<ep_folder>/ with -Modal-<GPU> suffix
         out_ep_dir = os.path.join(VOL_OUTPUTS_MOUNT, os.path.basename(src_ep_dir))
         os.makedirs(out_ep_dir, exist_ok=True)
         rename_map = {
@@ -250,14 +278,21 @@ if modal is not None:
                 shutil.copy2(sp, dp)
                 copied_files[dst_name] = dp
 
-        # Also copy quality summary & qc grid
         for fn in os.listdir(local_ep_dir):
             if fn.endswith("-quality-summary.json") or "质检拼图" in fn:
                 shutil.copy2(os.path.join(local_ep_dir, fn), os.path.join(out_ep_dir, fn))
 
+        if export_review_cache:
+            rc_src = os.path.join(local_ep_dir, "_review_cache")
+            rc_dst = os.path.join(out_ep_dir, "_review_cache")
+            if os.path.isdir(rc_src):
+                if os.path.exists(rc_dst):
+                    shutil.rmtree(rc_dst)
+                shutil.copytree(rc_src, rc_dst)
+                copied_files["_review_cache"] = rc_dst
+
         elapsed = time.time() - t0
         est_cost, month_total = record_modal_spend(spend_log, episode, gpu_label, elapsed, status=status)
-        # Clean per-episode cache on success
         shutil.rmtree(cache_dir, ignore_errors=True)
         vol_outputs.commit()
         return {
@@ -273,6 +308,74 @@ if modal is not None:
             "output_dir": out_ep_dir,
         }
 
+    @app.function(image=image, gpu="T4", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
+    def render_episode_modal_t4(
+        episode: str, gpu_label: str = "T4", profile: str = "standard",
+        export_review_sheets: bool = False, auto_repair: bool = False, force: bool = False,
+        frame_fixes: str = "", export_review_cache: bool = False, patch_frames: bool = False,
+        reanchor_tail: bool = True,
+    ) -> dict:
+        return _run_episode_modal_impl(
+            episode, "T4", profile, export_review_sheets, auto_repair, force,
+            frame_fixes, export_review_cache, patch_frames, reanchor_tail,
+        )
+
+    @app.function(image=image, gpu="L4", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
+    def render_episode_modal(
+        episode: str, gpu_label: str = "L4", profile: str = "standard",
+        export_review_sheets: bool = False, auto_repair: bool = False, force: bool = False,
+        frame_fixes: str = "", export_review_cache: bool = False, patch_frames: bool = False,
+        reanchor_tail: bool = True,
+    ) -> dict:
+        return _run_episode_modal_impl(
+            episode, "L4", profile, export_review_sheets, auto_repair, force,
+            frame_fixes, export_review_cache, patch_frames, reanchor_tail,
+        )
+
+    @app.function(image=image, gpu="A10", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
+    def render_episode_modal_a10(
+        episode: str, gpu_label: str = "A10", profile: str = "standard",
+        export_review_sheets: bool = False, auto_repair: bool = False, force: bool = False,
+        frame_fixes: str = "", export_review_cache: bool = False, patch_frames: bool = False,
+        reanchor_tail: bool = True,
+    ) -> dict:
+        return _run_episode_modal_impl(
+            episode, "A10", profile, export_review_sheets, auto_repair, force,
+            frame_fixes, export_review_cache, patch_frames, reanchor_tail,
+        )
+
+    @app.function(image=image, gpu="A100-40GB", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
+    def render_episode_modal_a100(
+        episode: str, gpu_label: str = "A100", profile: str = "standard",
+        export_review_sheets: bool = False, auto_repair: bool = False, force: bool = False,
+        frame_fixes: str = "", export_review_cache: bool = False, patch_frames: bool = False,
+        reanchor_tail: bool = True,
+    ) -> dict:
+        return _run_episode_modal_impl(
+            episode, "A100", profile, export_review_sheets, auto_repair, force,
+            frame_fixes, export_review_cache, patch_frames, reanchor_tail,
+        )
+
+    @app.function(image=image, gpu="H100", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
+    def render_episode_modal_h100(
+        episode: str, gpu_label: str = "H100", profile: str = "standard",
+        export_review_sheets: bool = False, auto_repair: bool = False, force: bool = False,
+        frame_fixes: str = "", export_review_cache: bool = False, patch_frames: bool = False,
+        reanchor_tail: bool = True,
+    ) -> dict:
+        return _run_episode_modal_impl(
+            episode, "H100", profile, export_review_sheets, auto_repair, force,
+            frame_fixes, export_review_cache, patch_frames, reanchor_tail,
+        )
+
+    _GPU_DISPATCH = {
+        "T4": render_episode_modal_t4,
+        "L4": render_episode_modal,
+        "A10": render_episode_modal_a10,
+        "A100": render_episode_modal_a100,
+        "H100": render_episode_modal_h100,
+    }
+
     @app.local_entrypoint()
     def cli_entry(
         episode: str,
@@ -281,13 +384,23 @@ if modal is not None:
         export_review_sheets: bool = False,
         auto_repair: bool = False,
         force: bool = False,
+        frame_fixes: str = "",
+        export_review_cache: bool = False,
+        patch_frames: bool = False,
+        no_reanchor_tail: bool = False,
     ):
-        res = render_episode_modal.remote(
+        gpu_label, _ = resolve_modal_gpu(gpu)
+        fn = _GPU_DISPATCH[gpu_label]
+        res = fn.remote(
             episode=episode,
-            gpu_label=gpu,
+            gpu_label=gpu_label,
             profile=profile,
             export_review_sheets=export_review_sheets,
             auto_repair=auto_repair,
             force=force,
+            frame_fixes=frame_fixes,
+            export_review_cache=export_review_cache,
+            patch_frames=patch_frames,
+            reanchor_tail=not no_reanchor_tail,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))

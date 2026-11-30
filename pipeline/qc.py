@@ -34,6 +34,7 @@ FRAME_QC_THRESHOLDS = {
     "max_flow_warp_mae": 0.12,
     "min_birefnet_recall": 0.80,
     "max_birefnet_fp_ratio": 0.22,
+    "max_border_hard_cut_px": 45,
 }
 
 REVIEW_SHEET_COLS = 8
@@ -193,6 +194,48 @@ class OpticalFlowEngine:
                 pass
 
 
+def detect_border_hard_cut_run(alpha_f32, border_mask, inner_thresh=0.65, outer_thresh=0.08, band_px=3):
+    """
+    Detect unnatural straight horizontal cut-offs right along the open-window / black-bar seam (Fix #4):
+      - Locates horizontal transitions between open window (~border_mask) and border (border_mask).
+      - Flags columns where strong foreground exists immediately inside the open window (>= inner_thresh)
+        yet abruptly drops to <= outer_thresh immediately across the border line.
+      - Returns the longest contiguous horizontal run length in pixels.
+    """
+    if border_mask is None or alpha_f32.shape != border_mask.shape:
+        return 0
+    h, w = border_mask.shape
+    bm = border_mask.astype(bool)
+    max_run = 0
+    transitions = np.where(bm[:-1, :].any(axis=1) != bm[1:, :].any(axis=1))[0]
+    for y in transitions:
+        for is_top in (True, False):
+            if is_top:
+                seam_cols = bm[y, :] & (~bm[y + 1, :])
+                if not seam_cols.any():
+                    continue
+                out_slice = alpha_f32[max(0, y - band_px + 1):y + 1, :]
+                in_slice = alpha_f32[y + 1:min(h, y + 1 + band_px), :]
+            else:
+                seam_cols = (~bm[y, :]) & bm[y + 1, :]
+                if not seam_cols.any():
+                    continue
+                in_slice = alpha_f32[max(0, y - band_px + 1):y + 1, :]
+                out_slice = alpha_f32[y + 1:min(h, y + 1 + band_px), :]
+            if in_slice.size == 0 or out_slice.size == 0:
+                continue
+            cliff = seam_cols & (in_slice.max(axis=0) >= inner_thresh) & (out_slice.max(axis=0) <= outer_thresh)
+            if not cliff.any():
+                continue
+            padded = np.concatenate(([False], cliff, [False]))
+            diff = np.diff(padded.astype(np.int8))
+            starts = np.where(diff == 1)[0]
+            ends = np.where(diff == -1)[0]
+            if len(starts):
+                max_run = max(max_run, int((ends - starts).max()))
+    return int(max_run)
+
+
 def analyze_frame_qc(idx, fps, alpha_f32, prev_alpha_f32, eff_a, border_mask, ov_px, prev_ov_px, obj_pop_w,
                      raw_bgr=None, comp_bgr=None, flow_warp_mae=None, birefnet_metrics=None,
                      open_window_mask=None, flow_reliable=True, scene_cut=False):
@@ -231,6 +274,8 @@ def analyze_frame_qc(idx, fps, alpha_f32, prev_alpha_f32, eff_a, border_mask, ov
     if obj_pop_w > 0.9 and prev_ov_px is not None and prev_ov_px >= FRAME_QC_THRESHOLDS["min_pop_prev_px"]:
         pop_drop = max(0.0, (prev_ov_px - ov_px) / float(prev_ov_px))
 
+    border_hard_cut_px = detect_border_hard_cut_run(eff_a, border_mask) if obj_pop_w > 0.5 else 0
+
     open_window_mae = 0.0
     if raw_bgr is not None and comp_bgr is not None and open_window_mask is not None and open_window_mask.any():
         open_window_mae = float(np.mean(np.abs(comp_bgr[open_window_mask].astype(np.float32) -
@@ -255,6 +300,7 @@ def analyze_frame_qc(idx, fps, alpha_f32, prev_alpha_f32, eff_a, border_mask, ov
         "scene_cut": bool(scene_cut),
         "border_active_px": border_active_px,
         "border_semi_alpha_ratio": round(float(border_semi_ratio), 4),
+        "border_hard_cut_px": int(border_hard_cut_px),
         "floating_blob_px": floating_blob_px,
         "pop_overlap_px": int(ov_px),
         "pop_drop_ratio": round(float(pop_drop), 4),
@@ -314,7 +360,9 @@ def score_frame_12d(rec, profile=None):
 
     # 4. edge_precision (10%)
     ghost_pen = max(0.0, (rec["border_semi_alpha_ratio"] - 0.15) * 14.0) if rec["border_active_px"] >= 200 else 0.0
-    d_edge = _clip10(10.0 - ghost_pen)
+    hard_cut_px = int(rec.get("border_hard_cut_px", 0) or 0)
+    hard_cut_pen = max(0.0, (hard_cut_px - 20) / 15.0) if hard_cut_px >= 25 else 0.0
+    d_edge = _clip10(10.0 - ghost_pen - hard_cut_pen)
 
     # 5. fur_detail (10%)
     d_fur = _clip10(9.4 - min(2.0, ghost_pen * 0.4)) if rec["soft_edge_px"] > 50 else _clip10(8.2)
@@ -337,7 +385,7 @@ def score_frame_12d(rec, profile=None):
     # 7. popout_accuracy (10%)
     drop_pen = 0.0 if scene_cut else max(0.0, (rec["pop_drop_ratio"] - 0.10) * 14.0)
     b_border_pen = max(0.0, (0.85 - rec.get("birefnet_border_iou", 1.0)) * 12.0)
-    d_popout = _clip10(10.0 - drop_pen - b_border_pen)
+    d_popout = _clip10(10.0 - drop_pen - b_border_pen - min(4.0, hard_cut_pen))
 
     # 8. spatial_occlusion (5%)
     d_occlusion = _clip10(9.5 - drop_pen * 0.8)
@@ -389,6 +437,12 @@ def score_frame_12d(rec, profile=None):
     if rec["border_active_px"] >= FRAME_QC_THRESHOLDS["min_border_active_px"] and \
             rec["border_semi_alpha_ratio"] > v_th["max_border_semi_alpha_ratio"]:
         vetoes.append(f"veto_border_ghosting:{rec['border_semi_alpha_ratio']:.2f}>{v_th['max_border_semi_alpha_ratio']}")
+    max_hc_px = int(v_th.get("max_border_hard_cut_px", 45))
+    if hard_cut_px >= max_hc_px:
+        vetoes.append(f"veto_border_hard_cut:{hard_cut_px}px>={max_hc_px}px")
+    max_pd = float(v_th.get("max_pop_drop_ratio", 0.45))
+    if not scene_cut and rec.get("pop_drop_ratio", 0.0) > max_pd:
+        vetoes.append(f"veto_pop_flicker_drop:{rec['pop_drop_ratio']:.2f}>{max_pd:.2f}")
 
     if vetoes:
         grade = "D"
@@ -469,6 +523,9 @@ def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None, expecte
         if rec["border_active_px"] >= th["min_border_active_px"] and rec["border_semi_alpha_ratio"] > th["max_border_semi_alpha_ratio"]:
             reasons.append("border_ghosting")
             sev += (rec["border_semi_alpha_ratio"] - th["max_border_semi_alpha_ratio"]) * 1.5
+        if rec.get("border_hard_cut_px", 0) >= th.get("max_border_hard_cut_px", 45):
+            reasons.append("border_hard_cut")
+            sev += min(2.0, rec["border_hard_cut_px"] / 60.0)
         if rec["floating_blob_px"] >= th["max_floating_blob_px"]:
             reasons.append("floating_blob")
             sev += min(1.0, rec["floating_blob_px"] / 1000.0)
@@ -493,6 +550,12 @@ def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None, expecte
     suspects_sorted = sorted(suspects, key=lambda x: (-x["severity"], x["frame"]))
     avg_score = round(float(np.mean(all_scores)), 2) if all_scores else 0.0
     min_score = round(float(np.min(all_scores)), 2) if all_scores else 0.0
+    active_pop_scores = [
+        r["score_12d"] for r in frame_records
+        if r.get("pop_weight", 0.0) > 0.5 and r.get("pop_overlap_px", 0) >= th["min_border_active_px"]
+    ]
+    active_pop_avg = round(float(np.mean(active_pop_scores)), 2) if active_pop_scores else avg_score
+    active_pop_min = round(float(np.min(active_pop_scores)), 2) if active_pop_scores else min_score
     g_th = (profile or {}).get("grade_thresholds") or DEFAULT_GRADE_THRESHOLDS
     target_avg = float((profile or {}).get("target_average_score", 9.0))
     target_frm = float((profile or {}).get("target_frame_score", 8.5))
@@ -523,6 +586,9 @@ def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None, expecte
         "overall_grade": overall_grade,
         "avg_score_12d": avg_score,
         "min_score_12d": min_score,
+        "active_pop_frame_count": len(active_pop_scores),
+        "active_pop_avg_score_12d": active_pop_avg,
+        "active_pop_min_score_12d": active_pop_min,
         "target_average_score": target_avg,
         "target_frame_score": target_frm,
         "target_average_score_met": bool(avg_score >= target_avg),

@@ -5,6 +5,15 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.11.0] - 2026-11-30
+
+### Added & Improved
+- **#1 黑条区 Alpha 洁净门控（`pipeline/overlays.py`）**：新增 `clean_border_alpha`，在黑条/边框区（`Fa > 1e-3`）将低 alpha 残值（`<= 0.12`）归零、`0.12–0.28` 平滑过渡，同时将 `estimate_foreground` 前景去溢色门槛从 `0.002` 提高至 `0.25`，消除黑条区灰白噪点与狭缝亮边渗色，开窗区逐像素零改动。
+- **#2 MatAnyone 尾段反向重锚融合（`scripts/plan_b_render_v4.py`）**：Stage 2 同一次 BiRefNet 加载顺手生成 85% 特写尾帧引导蒙版 `tail_mask.png`，Stage 3 新增 `matanyone_streaming_tail_reanchor` 与 `fuse_forward_reverse_alpha`，从特写锚点双向传播并在 55%–72% 区间平滑融合（默认开启，可用 `--no-reanchor-tail` 关闭），解决大特写记忆衰减导致的边界硬切与耳尖漏抠。
+- **#4 破框活跃帧 12D 质检增强与硬切/闪断 Veto（`pipeline/qc.py`、`pipeline/config.py`）**：新增 `detect_border_hard_cut_run`（黑条交界 `>= 45px` 直线硬切触发 `veto_border_hard_cut`）及 `veto_pop_flicker_drop`（`pop_drop > 0.45`），并在汇总中单独输出破框活跃帧均分/最低分（`active_pop_avg_score_12d` / `active_pop_min_score_12d`），避免前 5 秒无破框帧稀释后段瑕疵。
+- **A1/A2 Modal 通道五档 GPU 全覆盖与修帧参数透传（`pipeline/config.py`、`pipeline/modal_app.py`、`drivers/modal-run-batch.py`、`scripts/plan_b_render_v4.py`）**：`--gpu` 完整支持 `T4 / L4 / A10 / A100 / H100`（`A100` 映射至 `A100-40GB`，`T4` 自动透传 `--allow-t4` 放行显存检查，Colab 默认仍保持禁 T4）；透传 `--frame-fixes`、`--export-review-cache`（同步回传 `_review_cache/`）、`--patch-frames` 与 `--no-reanchor-tail`。
+- **测试覆盖**：新增 `tests/test_plan_b_v411_fixes.py`。
+
 ## [4.10.1] - 2026-11-30
 
 ### Fixed
