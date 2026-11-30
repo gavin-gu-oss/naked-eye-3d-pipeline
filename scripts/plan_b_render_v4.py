@@ -242,7 +242,7 @@ def _get_host_ram_gb():
 
 
 def verify_gpu_runtime():
-    """Enforce CUDA GPU presence and L4/A100 class VRAM & RAM (T4 16GB/12.7GB RAM banned due to OOM)."""
+    """Enforce CUDA GPU presence and L4/A10/A100/H100 class VRAM & RAM (T4 allowed only with PLANB_ALLOW_T4=1)."""
     global GPU_NAME, VRAM_GB, DEVICE
     import torch
 
@@ -253,13 +253,17 @@ def verify_gpu_runtime():
     VRAM_GB = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
     ram_gb = _get_host_ram_gb()
     ram_info = f", {ram_gb:.1f} GB Host RAM" if ram_gb is not None else ""
-    print(f"[PROOF][GPU] {GPU_NAME} ({VRAM_GB:.1f} GB VRAM{ram_info})", flush=True)
-    assert "T4" not in GPU_NAME.upper() and VRAM_GB >= 22.0, (
-        f"ABORT: Unsupported GPU {GPU_NAME} ({VRAM_GB:.1f} GB VRAM). NVIDIA L4 is the minimum; "
-        "Colab T4 (16GB VRAM / 12.7GB RAM) is banned. Use A100 ONLY after verifying L4 is unavailable twice."
-    )
-    if ram_gb is not None:
-        assert ram_gb >= 20.0, f"ABORT: Insufficient Host RAM ({ram_gb:.1f} GB < 20 GB). Use Colab L4 (53GB RAM)."
+    allow_t4 = os.environ.get("PLANB_ALLOW_T4", "0") == "1"
+    print(f"[PROOF][GPU] {GPU_NAME} ({VRAM_GB:.1f} GB VRAM{ram_info}, allow_t4={allow_t4})", flush=True)
+    if allow_t4:
+        assert VRAM_GB >= 14.0, f"ABORT: Insufficient GPU VRAM ({VRAM_GB:.1f} GB < 14 GB) even with --allow-t4."
+    else:
+        assert "T4" not in GPU_NAME.upper() and VRAM_GB >= 22.0, (
+            f"ABORT: Unsupported GPU {GPU_NAME} ({VRAM_GB:.1f} GB VRAM). NVIDIA L4/A10/A100/H100 required; "
+            "pass --allow-t4 only on explicit Kaggle/Modal T4 channels."
+        )
+        if ram_gb is not None:
+            assert ram_gb >= 20.0, f"ABORT: Insufficient Host RAM ({ram_gb:.1f} GB < 20 GB). Use Colab L4 (53GB RAM)."
     DEVICE = torch.device("cuda")
     return GPU_NAME, VRAM_GB
 
@@ -1607,7 +1611,33 @@ def stage1_prepare_video(in_mp4, out_1080_mp4, probe, sr_strength=DEFAULT_SR_STR
 # =========================================================================================================
 # Stage 2 / 3: first-frame mask + streaming temporal matting
 # =========================================================================================================
-def stage2_birefnet_first_mask(first_bgr, mask_png_path):
+def select_tail_reanchor_frame(n_frames, tail_frac=0.85):
+    """Pick close-up tail anchor frame index for MatAnyone reverse re-anchor (Fix #2)."""
+    n = int(n_frames)
+    if n <= 2:
+        return max(0, n - 1)
+    idx = int(round((n - 1) * float(tail_frac)))
+    return max(1, min(n - 1, idx))
+
+
+def fuse_forward_reverse_alpha(fwd_alpha, rev_alpha, frame_idx, blend_start, blend_end):
+    """
+    Smoothly blend forward-propagated alpha with tail-anchored reverse alpha across [blend_start, blend_end].
+      - frame_idx < blend_start: returns fwd_alpha unchanged.
+      - frame_idx >= blend_end:  returns rev_alpha (anchored on close-up frame, eliminating long-memory drift).
+      - In between: smoothstep ramp from forward -> reverse.
+    """
+    if frame_idx < blend_start:
+        return fwd_alpha.astype(np.float32)
+    if frame_idx >= blend_end or blend_end <= blend_start:
+        return rev_alpha.astype(np.float32)
+    t = (frame_idx - blend_start) / float(blend_end - blend_start)
+    w = t * t * (3.0 - 2.0 * t)
+    return np.clip((1.0 - w) * fwd_alpha.astype(np.float32) + w * rev_alpha.astype(np.float32), 0.0, 1.0).astype(np.float32)
+
+
+def stage2_birefnet_first_mask(first_bgr, mask_png_path, extra_frames=None):
+    """Generate BiRefNet 1024 FP16 mask for frame 0 (and optional extra_frames dict {out_path: bgr} in one load)."""
     import torch
     import torch.nn.functional as F
     from PIL import Image
@@ -1624,13 +1654,16 @@ def stage2_birefnet_first_mask(first_bgr, mask_png_path):
     ).to(DEVICE).eval().half()
     resolved_rev = getattr(birefnet.config, "_commit_hash", None) or PINNED_DEPS["birefnet_rev"]
     print(f"[PROOF][STAGE2] BiRefNet 1024x1024 FP16 loaded (rev={resolved_rev}).", flush=True)
-    rgb = cv2.cvtColor(first_bgr, cv2.COLOR_BGR2RGB)
+    items = [(mask_png_path, first_bgr)] + list((extra_frames or {}).items())
     with torch.no_grad():
-        inp = biref_tf(Image.fromarray(rgb)).unsqueeze(0).half().to(DEVICE)
-        pred = birefnet(inp)[-1].sigmoid().float()
-        pred = F.interpolate(pred, size=(TARGET_H, TARGET_W), mode="bilinear", align_corners=False)
-        cv2.imwrite(mask_png_path, (pred[0, 0].cpu().numpy() > 0.5).astype(np.uint8) * 255)
-    del birefnet, inp, pred
+        for out_p, bgr in items:
+            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            inp = biref_tf(Image.fromarray(rgb)).unsqueeze(0).half().to(DEVICE)
+            pred = birefnet(inp)[-1].sigmoid().float()
+            pred = F.interpolate(pred, size=(TARGET_H, TARGET_W), mode="bilinear", align_corners=False)
+            cv2.imwrite(out_p, (pred[0, 0].cpu().numpy() > 0.5).astype(np.uint8) * 255)
+            del inp, pred
+    del birefnet
     free_vram()
     return mask_png_path, resolved_rev
 
@@ -1737,13 +1770,104 @@ def matanyone_streaming(proc, module_prefix, video_path, mask_png, n_frames, lim
     return out
 
 
+def matanyone_streaming_tail_reanchor(eng, video_path, tail_mask_png, n_frames, anchor_frame,
+                                      tail_start, blend_end, out_pha_dir):
+    """
+    Fix #2: Close-up tail re-anchor pass.
+    Anchors MatAnyone at `anchor_frame` using `tail_mask_png`, propagates backward [anchor_frame -> tail_start]
+    and forward [anchor_frame -> n_frames - 1], then blends smoothly into existing forward PNGs in `out_pha_dir`.
+    """
+    import torch
+    from PIL import Image
+
+    cap = cv2.VideoCapture(video_path)
+    cap.set(cv2.CAP_PROP_POS_FRAMES, int(tail_start))
+    tail_frames = {}
+    for idx in range(tail_start, n_frames):
+        ok, fr = cap.read()
+        if not ok:
+            break
+        tail_frames[idx] = fr
+    cap.release()
+    if anchor_frame not in tail_frames:
+        return {"enabled": False, "reason": "anchor_frame_unreadable"}
+
+    mask_raw = np.array(Image.open(tail_mask_png).convert("L"))
+    tail_alphas = {}
+
+    def _run_branch(seq_indices):
+        proc, prefix, *_ = _load_matanyone(eng)
+        utils = importlib.import_module(f"{prefix}.utils.inference_utils")
+        device_mod = importlib.import_module(f"{prefix}.utils.device")
+        m = mask_raw.copy()
+        if R_DILATE > 0:
+            m = utils.gen_dilate(m, R_DILATE, R_DILATE)
+        if R_ERODE > 0:
+            m = utils.gen_erosion(m, R_ERODE, R_ERODE)
+
+        def _to_t(bgr):
+            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            return (torch.from_numpy(rgb).permute(2, 0, 1).float() / 255.0).to(proc.device)
+
+        try:
+            with torch.inference_mode(), device_mod.safe_autocast():
+                mask_t = torch.from_numpy(m).float().to(proc.device)
+                img0 = _to_t(tail_frames[seq_indices[0]])
+                for ti in range(len(seq_indices) + N_WARMUP):
+                    if ti < N_WARMUP:
+                        image = img0
+                    else:
+                        f_idx = seq_indices[ti - N_WARMUP]
+                        image = img0 if ti == N_WARMUP else _to_t(tail_frames[f_idx])
+                    if ti == 0:
+                        proc.step(image, mask_t, objects=[1])
+                        output_prob = proc.step(image, first_frame_pred=True)
+                    elif ti <= N_WARMUP:
+                        output_prob = proc.step(image, first_frame_pred=True)
+                    else:
+                        output_prob = proc.step(image)
+                    pha = proc.output_prob_to_mask(output_prob)
+                    if ti >= N_WARMUP:
+                        f_idx = seq_indices[ti - N_WARMUP]
+                        a_u8 = (pha.cpu().numpy() * 255).astype(np.uint8)
+                        aligned_a, _ = align_alpha_frame(a_u8)
+                        tail_alphas[f_idx] = aligned_a.astype(np.float32) / 255.0
+        finally:
+            del proc
+            free_vram()
+
+    bwd_seq = list(range(anchor_frame, tail_start - 1, -1))
+    fwd_seq = list(range(anchor_frame, n_frames))
+    if len(bwd_seq) >= 2:
+        _run_branch(bwd_seq)
+    if len(fwd_seq) >= 2:
+        _run_branch(fwd_seq)
+    del tail_frames
+
+    fused_count = 0
+    for f_idx, rev_a in tail_alphas.items():
+        p = os.path.join(out_pha_dir, f"{f_idx:05d}.png")
+        if not os.path.isfile(p):
+            continue
+        fwd_u8 = cv2.imread(p, cv2.IMREAD_GRAYSCALE)
+        if fwd_u8 is None:
+            continue
+        fwd_a = align_alpha_frame(fwd_u8)[0].astype(np.float32) / 255.0
+        fused = fuse_forward_reverse_alpha(fwd_a, rev_a, f_idx, tail_start, blend_end)
+        cv2.imwrite(p, np.clip(fused * 255.0 + 0.5, 0, 255).astype(np.uint8), [int(cv2.IMWRITE_PNG_COMPRESSION), 1])
+        fused_count += 1
+    print(f"[PROOF][STAGE3][REANCHOR] Tail re-anchor fused {fused_count} frames (anchor={anchor_frame}, blend={tail_start}..{blend_end}).", flush=True)
+    return {"enabled": True, "anchor_frame": int(anchor_frame), "blend_start": int(tail_start),
+            "blend_end": int(blend_end), "fused_frames": int(fused_count)}
+
+
 def stage3_temporal_matting(work_video, mask_png, mat_out, n_frames, engine="matanyone2",
-                            out_pha_dir=None, allow_upstream_fallback=False):
+                            out_pha_dir=None, allow_upstream_fallback=False,
+                            tail_mask_png=None, tail_anchor_frame=None):
     """
     Returns (DiskMatteSource | MatteCache, matting_info).
-    v4.5: streams lossless PNGs directly to out_pha_dir (O(1) RAM) when out_pha_dir is given.
-    Silent fallback to memory-heavy upstream process_video is OFF by default (opt-in via allow_upstream_fallback)
-    so an import/config error never silently allocates a 26 GB full-clip float32 tensor.
+    v4.5+: streams lossless PNGs directly to out_pha_dir (O(1) RAM) when out_pha_dir is given.
+    When tail_mask_png is provided, runs a close-up tail re-anchor pass and blends it seamlessly into out_pha_dir.
     """
     ensure_torchvision_read_video_compat()
     configure_matanyone_paths()
@@ -1766,8 +1890,17 @@ def stage3_temporal_matting(work_video, mask_png, mat_out, n_frames, engine="mat
                 )
                 del proc
                 free_vram()
+                reanchor_info = {"enabled": False}
+                if tail_mask_png and os.path.isfile(tail_mask_png) and n_frames >= 48:
+                    anc = int(tail_anchor_frame) if tail_anchor_frame is not None else select_tail_reanchor_frame(n_frames)
+                    t_start = max(1, int(round(n_frames * 0.55)))
+                    b_end = max(t_start + 1, min(anc, int(round(n_frames * 0.72))))
+                    reanchor_info = matanyone_streaming_tail_reanchor(
+                        eng, work_video, tail_mask_png, n_frames, anc, t_start, b_end, out_pha_dir
+                    )
                 info = {"engine": label, "code_ref": ref, "weights": hf, "weights_rev": rev,
                         "weights_resolved_sha": hf_resolved_sha(hf, rev), "mode": mode_tag,
+                        "reanchor_tail": reanchor_info,
                         "elapsed_sec": round(time.time() - t0, 1), "attempts": attempts}
                 return matte_src, info
             frames = matanyone_streaming(proc, prefix, work_video, mask_png, n_frames)
@@ -2201,17 +2334,37 @@ def _exec_stage2(job, s1):
     spec = job["spec"]
     key = job["cache_keys"]["stage2"]
     mask_png = os.path.join(cache_dir, "first_mask.png")
+    tail_mask_png = os.path.join(cache_dir, "tail_mask.png")
+    n_frames = int(s1["n_frames"])
+    want_reanchor = bool(job.get("reanchor_tail", True)) and n_frames >= 48 and (stage2_birefnet_first_mask is _ORIG_STAGE_FUNCS[0])
     cached = _read_stage_done(cache_dir, "stage2", key)
-    if cached and os.path.isfile(mask_png):
+    if cached and os.path.isfile(mask_png) and (not want_reanchor or os.path.isfile(tail_mask_png)):
         print(f"[PROOF][CACHE-HIT] {spec['episode']} stage2 -> first_mask.png", flush=True)
         return cached, True
     first_bgr = cv2.imread(s1["first_frame_png"], cv2.IMREAD_COLOR)
     assert first_bgr is not None, f"Cannot read cached first frame: {s1['first_frame_png']}"
+    extra_frames = None
+    tail_anchor = None
+    if want_reanchor:
+        tail_anchor = select_tail_reanchor_frame(n_frames)
+        cap_t = cv2.VideoCapture(s1["work_video"])
+        cap_t.set(cv2.CAP_PROP_POS_FRAMES, int(tail_anchor))
+        ok_t, tail_bgr = cap_t.read()
+        cap_t.release()
+        if ok_t and tail_bgr is not None:
+            extra_frames = {tail_mask_png: tail_bgr}
+        else:
+            tail_anchor = None
     ts = time.time()
-    _, birefnet_rev = stage2_birefnet_first_mask(first_bgr, mask_png)
+    if extra_frames:
+        _, birefnet_rev = stage2_birefnet_first_mask(first_bgr, mask_png, extra_frames=extra_frames)
+    else:
+        _, birefnet_rev = stage2_birefnet_first_mask(first_bgr, mask_png)
     data = {
         "cache_key": key,
         "mask_png": mask_png,
+        "tail_mask_png": tail_mask_png if (extra_frames and os.path.isfile(tail_mask_png)) else None,
+        "tail_anchor_frame": tail_anchor,
         "birefnet_rev": birefnet_rev,
         "elapsed_sec": round(time.time() - ts, 1),
     }
@@ -2236,11 +2389,14 @@ def _exec_stage3(job, s1, s2):
     ts = time.time()
     mat_out = os.path.join(cache_dir, "mat_out")
     if stage3_temporal_matting is _ORIG_STAGE_FUNCS[1]:
+        use_tail = bool(job.get("reanchor_tail", True))
         matte_src, matting_info = stage3_temporal_matting(
             s1["work_video"], s2["mask_png"], mat_out, n_frames,
             engine=job["matting_engine"],
             out_pha_dir=pha_dir,
             allow_upstream_fallback=bool(job.get("allow_upstream_matting_fallback", False)),
+            tail_mask_png=s2.get("tail_mask_png") if use_tail else None,
+            tail_anchor_frame=s2.get("tail_anchor_frame") if use_tail else None,
         )
     else:
         # Monkeypatched test hook (keeps exact 5-arg v4.4 signature)
@@ -3229,6 +3385,7 @@ def process_episode(
     run_mode=None,
     allow_gpu_repair=None,
     export_review_sheets=True,
+    reanchor_tail=True,
 ):
     t0 = time.time()
     ep, fdir, tech, in_mp4 = spec["episode"], spec["folder"], spec["tech"], spec["source_video"]
@@ -3301,6 +3458,7 @@ def process_episode(
         "max_repair_rounds": eff_max_rounds,
         "enable_sam2": use_sam2 and eff_allow_gpu_repair,
         "export_review_sheets": bool(export_review_sheets),
+        "reanchor_tail": bool(reanchor_tail),
     }
 
     # ---- Stage 1 -----------------------------------------------------------------------------------------
@@ -3573,11 +3731,17 @@ def main():
                         help="Enable lazy SAM2 anomaly relocation for severe persistent misses (falls back to BiRefNet if unavailable)")
     parser.add_argument("--gpu-patch", action="store_true",
                         help="Explicitly allow GPU models (BiRefNet / SAM2) during --patch-frames (GPU Patch mode)")
+    parser.add_argument("--no-reanchor-tail", action="store_true",
+                        help="Disable Fix #2 close-up tail BiRefNet + MatAnyone reverse re-anchor fusion")
+    parser.add_argument("--allow-t4", action="store_true",
+                        help="Explicitly allow T4 16GB GPU on Modal/Kaggle T4 channels (sets PLANB_ALLOW_T4=1)")
     # Internal worker dispatch for isolated stage subprocesses
     parser.add_argument("--run-stage", choices=["stage1", "stage2", "stage3", "stage35", "stage4", "stage5"], default=None,
                         help=argparse.SUPPRESS)
     parser.add_argument("--stage-job", default=None, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.allow_t4:
+        os.environ["PLANB_ALLOW_T4"] = "1"
 
     if args.run_stage:
         assert args.stage_job, "--run-stage requires --stage-job"
@@ -3682,6 +3846,7 @@ def main():
                     run_mode=cli_run_mode,
                     allow_gpu_repair=(cli_run_mode != "cpu_patch"),
                     export_review_sheets=args.export_review_sheets,
+                    reanchor_tail=not args.no_reanchor_tail,
                 )
                 results[ep] = {"status": "passed", "render_key": key}
             except Exception as e:

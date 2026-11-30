@@ -38,11 +38,23 @@ PROTECTED_EPISODES = ("3D-01", "3D-02", "3D-03", "3D-04", "3D-05", "3D-06", "3D-
 MODAL_MONTHLY_BUDGET_USD = 30.0
 MODAL_EST_COST_PER_EP_USD = 0.40  # L4 $0.80/hr * ~25-35 min (~$0.3-$0.5/ep)
 
+MODAL_SUPPORTED_GPUS = ("T4", "L4", "A10", "A100", "H100")
+MODAL_GPU_SPEC_MAP = {
+    "T4": "T4",
+    "L4": "L4",
+    "A10": "A10",
+    "A100": "A100-40GB",
+    "A100-40GB": "A100-40GB",
+    "A100-80GB": "A100-80GB",
+    "H100": "H100",
+}
+
 MODAL_GPU_RATES_USD_HR = {
     "T4": 0.59,
     "L4": 0.80,
     "A10": 1.10,
     "L40S": 1.95,
+    "A100": 2.10,
     "A100-40GB": 2.10,
     "A100-80GB": 2.50,
     "RTX-PRO-6000": 3.03,
@@ -180,6 +192,8 @@ DEFAULT_VETO_THRESHOLDS = {
     "min_alpha_iou": 0.80,
     "max_flow_warp_mae": 0.18,
     "max_border_semi_alpha_ratio": 0.50,
+    "max_border_hard_cut_px": 45,
+    "max_pop_drop_ratio": 0.45,
 }
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

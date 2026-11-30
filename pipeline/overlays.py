@@ -424,13 +424,34 @@ def apply_dual_layer_shadow(O, eff_a, tech, pop_drive, shadow_dir=DEFAULT_SHADOW
     return O * (1.0 - atten)[:, :, None]
 
 
+def clean_border_alpha(eff_a, region, low=0.12, high=0.28):
+    """
+    Border Alpha Clean Gate (Fix #1):
+      - Inside the frame/black-bar region (Fa > 1e-3), snaps low semi-transparent haze (<= low) to 0.0
+        and smoothly ramps (low..high) so thin background slits and mottled fur halos never bleed into
+        pure black bars while preserving crisp fur edges above `high`.
+      - Open-window pixels (~region) remain bit-identically untouched.
+    """
+    low = float(max(0.0, min(0.5, low)))
+    high = float(max(low + 1e-4, min(0.95, high)))
+    if not np.any(region):
+        return eff_a
+    out = eff_a.copy()
+    sub = out[region]
+    ramp = np.clip((sub - low) / (high - low), 0.0, 1.0) * high
+    out[region] = np.where(sub <= low, 0.0, np.where(sub < high, ramp, sub))
+    return out.astype(np.float32)
+
+
 def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_rgba=None, border_mask=None,
                        obj_pop_weight=None, decontaminate=True, overlay=None, linear=False,
                        return_overlap_px=False, pop_region_mask=None,
-                       shadow_dir=DEFAULT_SHADOW_DIR, bar_ratio=None):
+                       shadow_dir=DEFAULT_SHADOW_DIR, bar_ratio=None,
+                       border_alpha_gate=True, border_alpha_low=0.12, border_alpha_high=0.28,
+                       decontam_min_alpha=0.25):
     """
     3-layer RGBA compositing with v4.10.0 8-scheme overlays, dual-layer physical shadow,
-    and optional localized pop_region_mask (Mode D).
+    border alpha clean gate (prevents hazy leaks in black bars), and optional localized pop_region_mask.
     Returns (out_bgr, border_overlap_ratio, eff_a[, overlap_px]).
     """
     assert frame_bgr.shape == (TARGET_H, TARGET_W, 3), f"Unexpected frame shape: {frame_bgr.shape}"
@@ -451,26 +472,32 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
     if pop_region_mask is not None:
         eff_a = np.clip(eff_a * pop_region_mask, 0.0, 1.0).astype(np.float32)
 
+    region = Fa > 1e-3
+    if border_alpha_gate:
+        eff_a = clean_border_alpha(eff_a, region, low=border_alpha_low, high=border_alpha_high)
+
     if border_mask is None:
         border_mask = get_frame_border_mask(tech, bar_ratio=bar_ratio)
     overlap_px = int(np.sum((eff_a > 0.5) & border_mask))
     border_px = int(border_mask.sum())
     border_overlap_ratio = overlap_px / float(border_px) if border_px else 0.0
 
-    region = Fa > 1e-3
     scene = frame_bgr.astype(np.float32)
     pop_drive = min(1.0, border_overlap_ratio * 5.0)
     O = apply_dual_layer_shadow(O, eff_a, tech, pop_drive, shadow_dir=shadow_dir)
 
     fg = scene
-    hit = (eff_a > 0.002) & region
+    min_a = float(max(0.002, decontam_min_alpha))
+    hit = (eff_a > min_a) & region
     if decontaminate and np.any(hit):
         fg = scene.copy()
         ys, xs = np.where(hit)
         pad = 120
         y0, y1 = max(0, ys.min() - pad), min(TARGET_H, ys.max() + pad + 1)
         x0, x1 = max(0, xs.min() - pad), min(TARGET_W, xs.max() + pad + 1)
-        fg[y0:y1, x0:x1] = estimate_foreground(frame_bgr[y0:y1, x0:x1], alpha_f32[y0:y1, x0:x1])
+        est_fg = estimate_foreground(frame_bgr[y0:y1, x0:x1], alpha_f32[y0:y1, x0:x1])
+        use_est = (eff_a[y0:y1, x0:x1] > min_a)[:, :, None]
+        fg[y0:y1, x0:x1] = np.where(use_est, est_fg, scene[y0:y1, x0:x1])
 
     fa3, ea3 = Fa[:, :, None], eff_a[:, :, None]
     if linear:

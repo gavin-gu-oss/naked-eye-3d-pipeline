@@ -14,6 +14,21 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-11-30 19:26] v4.11.0 升级：黑条 Alpha 洁净门控 + MatAnyone 尾段反向重锚 + 破框硬切/闪断 12D Veto + Modal 五档 GPU 与修帧透传
+- **更新时间**：2026-11-30 19:26（UTC+8）
+- **更新人**：Gemini（按顾朋审定方案 1+2+4 及 3D 项目问题清单 A1/A2 实施）
+- **版本 / Commit**：`v4.11.0`（推送至 `main`）
+- **更新内容**：
+  1. **黑条区 Alpha 洁净门控（`pipeline/overlays.py`）**：新增 `clean_border_alpha`（黑条区 `<=0.12` 归零、`0.12–0.28` 平滑过渡）并将 `estimate_foreground` 去溢色门槛提至 `0.25`，消除下黑条灰白噪点与狭缝渗色。
+  2. **MatAnyone 尾段反向重锚融合（`scripts/plan_b_render_v4.py`）**：Stage 2 顺手产出 85% 特写帧 `tail_mask.png`，Stage 3 双向传播并通过 `fuse_forward_reverse_alpha` 在 55%–72% 平滑融合（默认开启，支持 `--no-reanchor-tail`），修复大特写边界硬切与耳尖漏抠。
+  3. **破框硬切/闪断 12D Veto（`pipeline/qc.py`、`pipeline/config.py`）**：新增 `detect_border_hard_cut_run`（`>=45px` 直线硬切触发 `veto_border_hard_cut`）、`veto_pop_flicker_drop`（`>0.45`）及破框活跃帧独立统计（`active_pop_avg_score_12d` / `active_pop_min_score_12d`）。
+  4. **Modal 五档 GPU（T4/L4/A10/A100/H100）与修帧透传（`pipeline/modal_app.py`、`drivers/modal-run-batch.py`、`pipeline/config.py`、`scripts/plan_b_render_v4.py`）**：支持 `T4 / L4 / A10 / A100 / H100` 完整调度与计费（`T4` 自动附带 `--allow-t4`，Colab 默认仍禁 T4），新增 `--frame-fixes`、`--export-review-cache`、`--patch-frames`、`--no-reanchor-tail` 透传。
+  5. **单元测试与版本同步**：新增 `tests/test_plan_b_v411_fixes.py`，版本号升级至 `4.11.0`。
+- **更新原因**：针对 3D-23 实片暴露的大特写边缘硬切、下黑条噪点与 12D 均分稀释问题，以及 2026-11-30 问题清单 A1/A2 中 Modal 缺多卡支持（需覆盖 T4/L4/A10/A100/H100）和无法透传修帧/留底参数的缺口。
+- **变更文件**：`pipeline/__init__.py`、`pipeline/config.py`、`pipeline/overlays.py`、`pipeline/qc.py`、`pipeline/modal_app.py`、`drivers/modal-run-batch.py`、`scripts/plan_b_render_v4.py`、`tests/test_plan_b_v41.py`、`tests/test_plan_b_v47.py`、`tests/test_plan_b_v410.py`、`tests/test_plan_b_v411_fixes.py`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：渲染管线与 Modal 通道升级至 `v4.11.0`，向后兼容全部历史 CLI 与云盘已成片；回滚点为 `v4.10.1`。
+- **验收状态**：本机全量 `py_compile` 与纯 Python 单元测试（Modal 五档 GPU、参数透传、Veto 配置、调度器）全部通过；推送后由 GitHub Actions `cpu-regression` 自动执行全套回归测试。
+
 ### [2026-11-30 17:48] v4.10.1 热修复：修复 GitHub Actions `cpu-regression` 两项测试断言失败
 - **更新时间**：2026-11-30 17:48（UTC+8）
 - **更新人**：Gemini（按顾朋反馈的 CI 失败截图定位并修复）

@@ -30,6 +30,7 @@ if _REPO_ROOT not in sys.path:
 from pipeline.config import (  # noqa: E402
     MODAL_EST_COST_PER_EP_USD,
     MODAL_MONTHLY_BUDGET_USD,
+    MODAL_SUPPORTED_GPUS,
     PIPELINE_VERSION,
     PROTECTED_EPISODES,
     channel_output_filename,
@@ -108,9 +109,18 @@ def main():
     parser.add_argument("--episodes", nargs="+", required=True, help="Episode IDs (e.g. 3D-08 3D-09)")
     parser.add_argument("--base-dir", required=True, help="Local/Drive series root containing 3D-XX folders")
     parser.add_argument("--bgm-dir", default=None, help="Optional BGM folder to sync to planb-bgm Volume")
-    parser.add_argument("--gpu", default="L4", choices=["L4", "A10"], help="Modal GPU tier (default L4 $0.80/hr)")
+    parser.add_argument("--gpu", default="L4", choices=list(MODAL_SUPPORTED_GPUS),
+                        help="Modal GPU tier: T4 / L4 / A10 / A100 / H100 (default L4 $0.80/hr)")
     parser.add_argument("--profile", default="standard", choices=["standard", "premium"])
     parser.add_argument("--export-review-sheets", action="store_true", default=False)
+    parser.add_argument("--export-review-cache", action="store_true", default=False,
+                        help="Persist _review_cache for future fast --patch-frames")
+    parser.add_argument("--frame-fixes", default=None,
+                        help="Optional path to frame_fixes.json (uploaded with source if external)")
+    parser.add_argument("--patch-frames", action="store_true", default=False,
+                        help="Fast frame-indexed repair mode using cached mattes")
+    parser.add_argument("--no-reanchor-tail", action="store_true", default=False,
+                        help="Disable MatAnyone close-up tail re-anchor fusion")
     parser.add_argument("--auto-repair", action="store_true", default=False)
     parser.add_argument("--force", action="store_true", default=False)
     parser.add_argument("--skip-upload", action="store_true", help="Skip uploading sources/BGM to Modal Volumes")
@@ -153,6 +163,10 @@ def main():
                 run_records.append({"episode": ep, "status": "failed", "error": f"volume_upload_failed(rc={rc_up})"})
                 continue
 
+        if args.frame_fixes and os.path.isfile(args.frame_fixes) and not args.skip_upload:
+            _run([modal_bin, "volume", "put", VOL_SOURCES_NAME, args.frame_fixes,
+                  f"/{folder_name}/{os.path.basename(args.frame_fixes)}"], dry_run=args.dry_run)
+
         run_cmd = [
             modal_bin, "run", os.path.join(_REPO_ROOT, "pipeline", "modal_app.py"),
             "--episode", ep,
@@ -161,6 +175,14 @@ def main():
         ]
         if args.export_review_sheets:
             run_cmd.append("--export-review-sheets")
+        if args.export_review_cache:
+            run_cmd.append("--export-review-cache")
+        if args.frame_fixes:
+            run_cmd += ["--frame-fixes", os.path.basename(args.frame_fixes)]
+        if args.patch_frames:
+            run_cmd.append("--patch-frames")
+        if args.no_reanchor_tail:
+            run_cmd.append("--no-reanchor-tail")
         if args.auto_repair:
             run_cmd.append("--auto-repair")
         if args.force:
