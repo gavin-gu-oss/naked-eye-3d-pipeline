@@ -111,9 +111,9 @@ CHANNEL_SPECS = {
 def channel_output_filename(ep, channel="colab", gpu=None, kind="mp4"):
     """
     Canonical per-channel output filename following v4.10.0 naming rules:
-      - colab:  3D-XX-最终剪辑版-B块-PlanB.mp4
-      - kaggle: 3D-XX-最终剪辑版-B块-PlanB-Kaggle-T4.mp4
-      - modal:  3D-XX-最终剪辑版-B块-PlanB-Modal-<GPU>.mp4 (e.g. -Modal-L4)
+      - colab:  3D-XX-最终剪辑版-B块.mp4
+      - kaggle: 3D-XX-最终剪辑版-B块-Kaggle-T4.mp4
+      - modal:  3D-XX-最终剪辑版-B块-Modal-<GPU>.mp4 (e.g. -Modal-L4)
     """
     ch = str(channel or "colab").strip().lower()
     if ch not in CHANNELS:
@@ -128,11 +128,11 @@ def channel_output_filename(ep, channel="colab", gpu=None, kind="mp4"):
         suffix = f"-Modal-{g}"
 
     if kind == "mp4":
-        return f"{ep}-最终剪辑版-B块-PlanB{suffix}.mp4"
+        return f"{ep}-最终剪辑版-B块{suffix}.mp4"
     if kind == "cover":
-        return f"{ep}-封面底图-PlanB{suffix}.jpg"
+        return f"{ep}-封面底图{suffix}.jpg"
     if kind == "cover3":
-        return f"{ep}-封面3选1-PlanB{suffix}.jpg"
+        return f"{ep}-封面3选1.jpg"
     if kind == "manifest":
         return f"{ep}-render-manifest{suffix}.json"
     if kind == "frame_qc":

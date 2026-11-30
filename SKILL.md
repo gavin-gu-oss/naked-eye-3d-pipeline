@@ -50,7 +50,7 @@ Write Block A in English as a single unbroken live-action continuous shot with e
 Route batches across **Colab L4 (Primary)** -> **Kaggle T4 (Overflow, BGM pending)** -> **Modal Serverless L4 (3rd Channel, `$30/mo` hard cap)** via `drivers/scheduler.py` (`_logs/scheduler_locks.json` dedup, Drive pre-check, protected episodes `01/02/03/04/05/06/07/13` untouched, multi-channel coexistence with Colab canonical). Never silently downgrade to CPU, lower resolution, Lanczos upscaling, `u2net`, `mp4v`, or 30fps frame duplication.
 
 - **Three-Platform GPU & Cost Policy**:
-  - **Colab (Primary)**: **L4 24GB** minimum (**Colab T4 banned**; A100 only after verifying L4 is unavailable twice). Outputs have no suffix (`3D-XX-最终剪辑版-B块-PlanB.mp4`).
+  - **Colab (Primary)**: **L4 24GB** minimum (**Colab T4 banned**; A100 only after verifying L4 is unavailable twice). Outputs have no suffix (`3D-XX-最终剪辑版-B块.mp4`).
   - **Kaggle (Overflow)**: Tesla T4 15GB, max 2 concurrent GPU jobs, 30h/wk shared pool, outputs tagged `-Kaggle-T4` (BGM pending).
   - **Modal (3rd Channel)**: Serverless L4 24GB (`$0.80/hr`, `pipeline/modal_app.py` + `drivers/modal-run-batch.py`), `$30/month` hard spend cap tracked in `_logs/modal_spend.json`, outputs tagged `-Modal-L4` (includes BGM).
   - Pure CPU `--patch-frames` (`cpu_patch` mode) requires 0 GPU and strictly blocks GPU model invocation unless `--gpu-patch` or a GPU action is requested.

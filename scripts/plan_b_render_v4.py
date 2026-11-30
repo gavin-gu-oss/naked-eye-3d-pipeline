@@ -3328,9 +3328,9 @@ def render_key(spec, bgm_path, matting_engine, auto_depth, repo_sha, frame_fixes
 def deliverable_paths(fdir, ep, dur_sec):
     grid = qc_grid_fps(dur_sec)
     return {
-        "mp4": os.path.join(fdir, f"{ep}-最终剪辑版-B块-PlanB.mp4"),
-        "cover": os.path.join(fdir, f"{ep}-封面底图-PlanB.jpg"),
-        "cover3": os.path.join(fdir, f"{ep}-封面3选1-PlanB.jpg"),
+        "mp4": os.path.join(fdir, f"{ep}-最终剪辑版-B块.mp4"),
+        "cover": os.path.join(fdir, f"{ep}-封面底图.jpg"),
+        "cover3": os.path.join(fdir, f"{ep}-封面3选1.jpg"),
         "grid": os.path.join(fdir, f"{ep}-质检拼图-{grid:g}fps.jpg"),
         "frame_qc": os.path.join(fdir, f"{ep}-frame-qc.json"),
         "manifest": os.path.join(fdir, f"{ep}-render-manifest.json"),
