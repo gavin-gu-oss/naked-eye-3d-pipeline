@@ -63,7 +63,7 @@ def _run(cmd, dry_run=False):
     return res.returncode
 
 
-def plan_modal_batch(episodes, base_dir, gpu="L4", spend_log_path=None, budget_usd=MODAL_MONTHLY_BUDGET_USD, force=False):
+def plan_modal_batch(episodes, base_dir, gpu="L40S", spend_log_path=None, budget_usd=MODAL_MONTHLY_BUDGET_USD, force=False):
     """
     Pure planning helper (unit-tested):
       - Filters protected episodes unless force=True.
@@ -109,8 +109,8 @@ def main():
     parser.add_argument("--episodes", nargs="+", required=True, help="Episode IDs (e.g. 3D-08 3D-09)")
     parser.add_argument("--base-dir", required=True, help="Local/Drive series root containing 3D-XX folders")
     parser.add_argument("--bgm-dir", default=None, help="Optional BGM folder to sync to planb-bgm Volume")
-    parser.add_argument("--gpu", default="L4", choices=list(MODAL_SUPPORTED_GPUS),
-                        help="Modal GPU tier: T4 / L4 / A10 / A100 / H100 (default L4 $0.80/hr)")
+    parser.add_argument("--gpu", default="L40S", choices=list(MODAL_SUPPORTED_GPUS),
+                        help="Modal GPU tier: L40S (primary) / L4 (secondary) / A100 / A10 / H100 (approval backups) / T4")
     parser.add_argument("--profile", default="standard", choices=["standard", "premium"])
     parser.add_argument("--export-review-sheets", action="store_true", default=False)
     parser.add_argument("--export-review-cache", action="store_true", default=False,
@@ -121,7 +121,8 @@ def main():
                         help="Fast frame-indexed repair mode using cached mattes")
     parser.add_argument("--no-reanchor-tail", action="store_true", default=False,
                         help="Disable MatAnyone close-up tail re-anchor fusion")
-    parser.add_argument("--auto-repair", action="store_true", default=False)
+    parser.add_argument("--auto-repair", dest="auto_repair", action="store_true", default=True)
+    parser.add_argument("--no-auto-repair", dest="auto_repair", action="store_false")
     parser.add_argument("--force", action="store_true", default=False)
     parser.add_argument("--skip-upload", action="store_true", help="Skip uploading sources/BGM to Modal Volumes")
     parser.add_argument("--dry-run", action="store_true", help="Print planned commands without calling Modal")
@@ -183,8 +184,8 @@ def main():
             run_cmd.append("--patch-frames")
         if args.no_reanchor_tail:
             run_cmd.append("--no-reanchor-tail")
-        if args.auto_repair:
-            run_cmd.append("--auto-repair")
+        if not args.auto_repair:
+            run_cmd.append("--no-auto-repair")
         if args.force:
             run_cmd.append("--force")
 

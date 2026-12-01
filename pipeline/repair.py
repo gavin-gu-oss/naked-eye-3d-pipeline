@@ -146,8 +146,8 @@ def plan_auto_repair_actions(suspect_details, n_frames, round_idx=1, enable_sam2
 
         rules = []
         temporal_issue = bool(reasons & {"alpha_flicker", "flow_flicker", "pop_drop", "fg_area_jump"})
-        biref_issue = bool(reasons & {"birefnet_miss", "birefnet_fp"})
-        edge_issue = bool(reasons & {"border_ghosting", "floating_blob"})
+        biref_issue = bool(reasons & {"birefnet_miss", "birefnet_fp", "border_hard_cut"})
+        edge_issue = bool(reasons & {"border_ghosting", "floating_blob", "border_hard_cut"})
 
         if round_idx == 1:
             if temporal_issue and span_len <= 4:

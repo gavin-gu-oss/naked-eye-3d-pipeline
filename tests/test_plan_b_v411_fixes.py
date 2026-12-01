@@ -131,13 +131,14 @@ class TestModalA1A2FiveGpusAndFlags(unittest.TestCase):
         self.assertEqual(DEFAULT_VETO_THRESHOLDS["max_border_hard_cut_px"], 45)
         self.assertAlmostEqual(DEFAULT_VETO_THRESHOLDS["max_pop_drop_ratio"], 0.45)
 
-    def test_all_five_gpus_supported_and_priced(self):
-        self.assertEqual(MODAL_SUPPORTED_GPUS, ("T4", "L4", "A10", "A100", "H100"))
+    def test_all_six_gpus_supported_and_priced(self):
+        self.assertEqual(MODAL_SUPPORTED_GPUS, ("L40S", "L4", "A100", "A10", "H100", "T4"))
         for gpu in MODAL_SUPPORTED_GPUS:
             label, spec = resolve_modal_gpu(gpu)
             self.assertEqual(label, gpu)
             self.assertIn(spec, MODAL_GPU_RATES_USD_HR)
             self.assertGreater(estimate_modal_cost_usd(600, gpu=gpu), 0.0)
+        self.assertEqual(resolve_modal_gpu("L40S"), ("L40S", "L40S"))
         self.assertEqual(resolve_modal_gpu("A100"), ("A100", "A100-40GB"))
         self.assertEqual(resolve_modal_gpu("H100"), ("H100", "H100"))
 
