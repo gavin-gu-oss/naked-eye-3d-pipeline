@@ -112,9 +112,9 @@ def filter_vda_requirements(lines, excluded=VDA_EXCLUDED_PKGS):
     return out
 
 
-def resolve_modal_gpu(gpu="L4"):
-    """Normalize user GPU tier (T4/L4/A10/A100/H100) -> (canonical_label, modal_gpu_spec)."""
-    g = str(gpu or "L4").strip().upper()
+def resolve_modal_gpu(gpu="L40S"):
+    """Normalize user GPU tier (L40S/L4/A100/A10/H100/T4) -> (canonical_label, modal_gpu_spec)."""
+    g = str(gpu or "L40S").strip().upper()
     if g not in MODAL_GPU_SPEC_MAP:
         raise ValueError(f"Unsupported Modal GPU '{gpu}' (supported: {MODAL_SUPPORTED_GPUS})")
     label = "A100" if g.startswith("A100") else g
@@ -177,10 +177,10 @@ def record_modal_spend(spend_log_path, ep, gpu, elapsed_sec, status="passed"):
 
 
 def build_modal_render_cmd(ep, base_dir, bgm_dir, cache_dir, profile="standard",
-                           export_review_sheets=False, auto_repair=False, force=False,
+                           export_review_sheets=False, auto_repair=True, force=False,
                            frame_fixes=None, export_review_cache=False, patch_frames=False,
                            reanchor_tail=True, allow_t4=False):
-    """Build deterministic Plan B render CLI invocation inside Modal container (supports T4/L4/A10/A100/H100 + A2)."""
+    """Build deterministic Plan B render CLI invocation inside Modal container (supports L40S/L4/A100/A10/H100/T4 + Plan B+)."""
     cmd = [
         "python3", "-u", os.path.join(REPO_MOUNT, "scripts", "plan_b_render_v4.py"),
         "--episodes", ep,
@@ -196,6 +196,8 @@ def build_modal_render_cmd(ep, base_dir, bgm_dir, cache_dir, profile="standard",
         cmd.append("--no-export-review-sheets")
     if auto_repair:
         cmd.append("--auto-repair")
+    else:
+        cmd.append("--no-auto-repair")
     if force:
         cmd.append("--force")
     if frame_fixes:
@@ -266,10 +268,10 @@ if modal is not None:
 
     def _run_episode_modal_impl(
         episode: str,
-        gpu_label: str = "L4",
+        gpu_label: str = "L40S",
         profile: str = "standard",
         export_review_sheets: bool = False,
-        auto_repair: bool = False,
+        auto_repair: bool = True,
         force: bool = False,
         frame_fixes: str = "",
         export_review_cache: bool = False,
@@ -345,6 +347,7 @@ if modal is not None:
             f"{episode}-封面3选1.jpg": channel_output_filename(episode, "modal", gpu_label, "cover3"),
             f"{episode}-render-manifest.json": channel_output_filename(episode, "modal", gpu_label, "manifest"),
             f"{episode}-frame-qc.json": channel_output_filename(episode, "modal", gpu_label, "frame_qc"),
+            f"{episode}-质检结果图.jpg": channel_output_filename(episode, "modal", gpu_label, "qc_card"),
         }
         copied_files = {}
         for src_name, dst_name in rename_map.items():
@@ -355,17 +358,25 @@ if modal is not None:
                 copied_files[dst_name] = dp
 
         for fn in os.listdir(local_ep_dir):
-            if fn.endswith("-quality-summary.json") or "质检拼图" in fn:
+            if fn.endswith("-quality-summary.json") or fn.endswith("-repair-history.jsonl") or "质检拼图" in fn:
                 shutil.copy2(os.path.join(local_ep_dir, fn), os.path.join(out_ep_dir, fn))
 
-        if export_review_cache:
-            rc_src = os.path.join(local_ep_dir, "_review_cache")
+        # Copy review sheets & _review_cache whenever exported (explicitly or auto-triggered by NEEDS_REVIEW gate)
+        rev_src = os.path.join(local_ep_dir, f"{episode}-全帧复核")
+        if os.path.isdir(rev_src):
+            rev_dst = os.path.join(out_ep_dir, f"{episode}-全帧复核")
+            if os.path.exists(rev_dst):
+                shutil.rmtree(rev_dst)
+            shutil.copytree(rev_src, rev_dst)
+            copied_files[f"{episode}-全帧复核"] = rev_dst
+
+        rc_src = os.path.join(local_ep_dir, "_review_cache")
+        if os.path.isdir(rc_src):
             rc_dst = os.path.join(out_ep_dir, "_review_cache")
-            if os.path.isdir(rc_src):
-                if os.path.exists(rc_dst):
-                    shutil.rmtree(rc_dst)
-                shutil.copytree(rc_src, rc_dst)
-                copied_files["_review_cache"] = rc_dst
+            if os.path.exists(rc_dst):
+                shutil.rmtree(rc_dst)
+            shutil.copytree(rc_src, rc_dst)
+            copied_files["_review_cache"] = rc_dst
 
         elapsed = time.time() - t0
         est_cost, month_total = record_modal_spend(spend_log, episode, gpu_label, elapsed, status=status)
@@ -384,10 +395,22 @@ if modal is not None:
             "output_dir": out_ep_dir,
         }
 
+    @app.function(image=image, gpu="L40S", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
+    def render_episode_modal_l40s(
+        episode: str, gpu_label: str = "L40S", profile: str = "standard",
+        export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
+        frame_fixes: str = "", export_review_cache: bool = False, patch_frames: bool = False,
+        reanchor_tail: bool = True,
+    ) -> dict:
+        return _run_episode_modal_impl(
+            episode, "L40S", profile, export_review_sheets, auto_repair, force,
+            frame_fixes, export_review_cache, patch_frames, reanchor_tail,
+        )
+
     @app.function(image=image, gpu="T4", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
     def render_episode_modal_t4(
         episode: str, gpu_label: str = "T4", profile: str = "standard",
-        export_review_sheets: bool = False, auto_repair: bool = False, force: bool = False,
+        export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
         frame_fixes: str = "", export_review_cache: bool = False, patch_frames: bool = False,
         reanchor_tail: bool = True,
     ) -> dict:
@@ -399,7 +422,7 @@ if modal is not None:
     @app.function(image=image, gpu="L4", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
     def render_episode_modal(
         episode: str, gpu_label: str = "L4", profile: str = "standard",
-        export_review_sheets: bool = False, auto_repair: bool = False, force: bool = False,
+        export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
         frame_fixes: str = "", export_review_cache: bool = False, patch_frames: bool = False,
         reanchor_tail: bool = True,
     ) -> dict:
@@ -411,7 +434,7 @@ if modal is not None:
     @app.function(image=image, gpu="A10", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
     def render_episode_modal_a10(
         episode: str, gpu_label: str = "A10", profile: str = "standard",
-        export_review_sheets: bool = False, auto_repair: bool = False, force: bool = False,
+        export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
         frame_fixes: str = "", export_review_cache: bool = False, patch_frames: bool = False,
         reanchor_tail: bool = True,
     ) -> dict:
@@ -423,7 +446,7 @@ if modal is not None:
     @app.function(image=image, gpu="A100-40GB", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
     def render_episode_modal_a100(
         episode: str, gpu_label: str = "A100", profile: str = "standard",
-        export_review_sheets: bool = False, auto_repair: bool = False, force: bool = False,
+        export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
         frame_fixes: str = "", export_review_cache: bool = False, patch_frames: bool = False,
         reanchor_tail: bool = True,
     ) -> dict:
@@ -435,7 +458,7 @@ if modal is not None:
     @app.function(image=image, gpu="H100", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
     def render_episode_modal_h100(
         episode: str, gpu_label: str = "H100", profile: str = "standard",
-        export_review_sheets: bool = False, auto_repair: bool = False, force: bool = False,
+        export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
         frame_fixes: str = "", export_review_cache: bool = False, patch_frames: bool = False,
         reanchor_tail: bool = True,
     ) -> dict:
@@ -445,20 +468,21 @@ if modal is not None:
         )
 
     _GPU_DISPATCH = {
-        "T4": render_episode_modal_t4,
+        "L40S": render_episode_modal_l40s,
         "L4": render_episode_modal,
-        "A10": render_episode_modal_a10,
         "A100": render_episode_modal_a100,
+        "A10": render_episode_modal_a10,
         "H100": render_episode_modal_h100,
+        "T4": render_episode_modal_t4,
     }
 
     @app.local_entrypoint()
     def cli_entry(
         episode: str,
-        gpu: str = "L4",
+        gpu: str = "L40S",
         profile: str = "standard",
         export_review_sheets: bool = False,
-        auto_repair: bool = False,
+        auto_repair: bool = True,
         force: bool = False,
         frame_fixes: str = "",
         export_review_cache: bool = False,

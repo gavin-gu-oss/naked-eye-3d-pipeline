@@ -572,6 +572,16 @@ from test_plan_b_v410 import (  # noqa: E402, F401
     TestOverlaysAndShadowsV410,
     TestThreeChannelSchedulerV410,
 )
+from test_plan_b_v411_fixes import (  # noqa: E402, F401
+    TestFix1BorderAlphaGate,
+    TestFix2TailReanchor,
+    TestFix4HardCutAndActivePopQC,
+    TestModalA1A2FiveGpusAndFlags,
+)
+from test_plan_b_v412_planb_plus import (  # noqa: E402, F401
+    TestV412GpuChannelPolicy,
+    TestV412PlanBPlusQualityGateAndCard,
+)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

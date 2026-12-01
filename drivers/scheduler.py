@@ -151,22 +151,19 @@ def build_dispatch_plan(
     base_dir,
     colab_available=True,
     colab_units_remaining=100.0,
-    kaggle_slots_free=2,
+    kaggle_slots_free=0,
     kaggle_weekly_hours_remaining=20.0,
     modal_available=True,
+    modal_gpu="L40S",
     modal_spend_log=None,
     modal_budget_usd=MODAL_MONTHLY_BUDGET_USD,
     lock_path=None,
     force=False,
 ):
     """
-    Pure unified 3-channel routing engine (unit-tested):
-      Priority: Colab L4 -> Kaggle T4 -> Modal L4.
-    Enforces:
-      - Protected episodes skip unless force=True
-      - Existing deliverable skip unless force=True
-      - Active lock skip (prevents duplicate cross-channel dispatch)
-      - Cost gates: Colab units >= 1.5, Kaggle free slots > 0 & weekly hrs >= 0.5, Modal monthly spend <= $30.00
+    Pure unified 3-channel routing engine (v4.12.0):
+      Priority: Modal (L40S -> L4) -> Colab (L4 -> A100) -> Kaggle T4 (on-demand when kaggle_slots_free > 0).
+      Backup GPUs (Modal A100/A10/H100; Colab H100/G4) require explicit user approval before switching.
     """
     locks_data = load_locks(lock_path) if lock_path else {"locks": {}}
     active_locks = locks_data.get("locks", {})
@@ -181,6 +178,7 @@ def build_dispatch_plan(
     kaggle_slots = max(0, int(kaggle_slots_free))
     kaggle_hrs = float(kaggle_weekly_hours_remaining)
     modal_proj = float(modal_spent)
+    m_gpu = str(modal_gpu or "L40S").strip().upper()
 
     for ep in episodes:
         inv = inspect_episode_deliverables(base_dir, ep)
@@ -196,7 +194,20 @@ def build_dispatch_plan(
             skipped.append({"episode": ep, "reason": f"locked_by_{active_locks[ep].get('channel')}"})
             continue
 
-        # Route 1: Colab L4 (primary)
+        # Route 1: Modal primary (L40S -> L4, $30/month cap)
+        if modal_available and (modal_proj + MODAL_EST_COST_PER_EP_USD) <= float(modal_budget_usd):
+            assignments.append({
+                "episode": ep,
+                "channel": "modal",
+                "gpu": m_gpu,
+                "output_filename": channel_output_filename(ep, "modal", m_gpu, "mp4"),
+                "bgm_included": True,
+                "est_quota": f"~${MODAL_EST_COST_PER_EP_USD:.2f} Modal credit",
+            })
+            modal_proj = round(modal_proj + MODAL_EST_COST_PER_EP_USD, 4)
+            continue
+
+        # Route 2: Colab secondary (L4 -> A100)
         if colab_available and colab_units >= 1.5:
             assignments.append({
                 "episode": ep,
@@ -209,7 +220,7 @@ def build_dispatch_plan(
             colab_units -= 1.0
             continue
 
-        # Route 2: Kaggle T4 (overflow)
+        # Route 3: Kaggle T4 (on-demand when explicitly enabled via kaggle_slots_free > 0)
         if kaggle_slots > 0 and kaggle_hrs >= 0.5:
             assignments.append({
                 "episode": ep,
@@ -223,19 +234,6 @@ def build_dispatch_plan(
             kaggle_slots -= 1
             kaggle_hrs -= 0.35
             bgm_pending_eps.append(ep)
-            continue
-
-        # Route 3: Modal L4 (third channel, $30/month cap)
-        if modal_available and (modal_proj + MODAL_EST_COST_PER_EP_USD) <= float(modal_budget_usd):
-            assignments.append({
-                "episode": ep,
-                "channel": "modal",
-                "gpu": "L4",
-                "output_filename": channel_output_filename(ep, "modal", "L4", "mp4"),
-                "bgm_included": True,
-                "est_quota": f"~${MODAL_EST_COST_PER_EP_USD:.2f} Modal credit",
-            })
-            modal_proj = round(modal_proj + MODAL_EST_COST_PER_EP_USD, 4)
             continue
 
         deferred.append({"episode": ep, "reason": "all_channels_exhausted_or_capped"})
@@ -265,7 +263,7 @@ def main():
     parser.add_argument("--base-dir", required=True, help="Series root folder containing 3D-XX subfolders")
     parser.add_argument("--colab-unavailable", action="store_true", help="Mark Colab L4 as currently unavailable")
     parser.add_argument("--colab-units", type=float, default=114.41, help="Remaining Colab compute units")
-    parser.add_argument("--kaggle-slots", type=int, default=2, help="Free Kaggle concurrent GPU slots (max 2)")
+    parser.add_argument("--kaggle-slots", type=int, default=0, help="On-demand Kaggle T4 concurrent slots (default 0; pass 1-2 when explicitly using Kaggle)")
     parser.add_argument("--kaggle-hours", type=float, default=20.0, help="Remaining Kaggle weekly GPU hours")
     parser.add_argument("--modal-unavailable", action="store_true", help="Disable Modal fallback")
     parser.add_argument("--force", action="store_true", help="Ignore existing deliverables & protected list")

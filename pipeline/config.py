@@ -32,21 +32,27 @@ POP_TRIGGERS = ("median", "p90", "border_touch", "frame_range")
 DEFAULT_POP_TRIGGER = "median"
 RUN_MODES = ("full_render", "cpu_patch", "gpu_patch")
 
-# Three-platform render channel definitions (2026-11-30 verified specs)
-CHANNELS = ("colab", "kaggle", "modal")
+# Three-platform render channel definitions (2026-12-01 v4.12.0 policy):
+#   - Modal (primary): L40S -> L4; approval-required backups: A100, A10, H100 (no T4)
+#   - Colab (secondary): L4 -> A100; approval-required backups: H100, G4 (no T4)
+#   - Kaggle (on-demand): T4 preserved when explicitly requested by user
+CHANNELS = ("modal", "colab", "kaggle")
 PROTECTED_EPISODES = ("3D-01", "3D-02", "3D-03", "3D-04", "3D-05", "3D-06", "3D-07", "3D-13")
 MODAL_MONTHLY_BUDGET_USD = 30.0
-MODAL_EST_COST_PER_EP_USD = 0.40  # L4 $0.80/hr * ~25-35 min (~$0.3-$0.5/ep)
+MODAL_EST_COST_PER_EP_USD = 0.30  # L40S $1.95/hr (~$0.22-$0.30/ep) / L4 $0.80/hr
 
-MODAL_SUPPORTED_GPUS = ("T4", "L4", "A10", "A100", "H100")
+MODAL_SUPPORTED_GPUS = ("L40S", "L4", "A100", "A10", "H100", "T4")
+MODAL_AUTO_GPUS = ("L40S", "L4")
+MODAL_APPROVAL_GPUS = ("A100", "A10", "H100")
 MODAL_GPU_SPEC_MAP = {
-    "T4": "T4",
+    "L40S": "L40S",
     "L4": "L4",
     "A10": "A10",
     "A100": "A100-40GB",
     "A100-40GB": "A100-40GB",
     "A100-80GB": "A100-80GB",
     "H100": "H100",
+    "T4": "T4",
 }
 
 MODAL_GPU_RATES_USD_HR = {
@@ -65,11 +71,27 @@ MODAL_GPU_RATES_USD_HR = {
 }
 
 CHANNEL_SPECS = {
-    "colab": {
+    "modal": {
         "role": "primary",
         "priority": 1,
+        "gpu_primary": "L40S",
+        "gpu_fallback": "L4",
+        "gpu_approval_backups": MODAL_APPROVAL_GPUS,
+        "gpu_banned": ("T4",),
+        "vram_min_gb": 22.0,
+        "billing": "Starter $30/month free compute credit (resets 1st, hard spend cap $30)",
+        "monthly_budget_usd": MODAL_MONTHLY_BUDGET_USD,
+        "max_concurrent": 10,
+        "bgm_supported": True,
+        "preemptible": True,
+        "naming_suffix": "-Modal-L40S",
+    },
+    "colab": {
+        "role": "secondary",
+        "priority": 2,
         "gpu_primary": "L4",
         "gpu_fallback": "A100",
+        "gpu_approval_backups": ("H100", "G4"),
         "gpu_banned": ("T4",),
         "vram_min_gb": 22.0,
         "billing": "AI Pro 200 compute units/month (L4 ~2.33 units/hr)",
@@ -80,40 +102,27 @@ CHANNEL_SPECS = {
         "naming_suffix": "",
     },
     "kaggle": {
-        "role": "overflow",
-        "priority": 2,
+        "role": "on_demand",
+        "priority": 3,
         "gpu_primary": "T4",
         "gpu_fallback": None,
+        "gpu_approval_backups": (),
         "gpu_banned": (),
-        "vram_min_gb": 10.0,  # Kaggle-side copy override only; repo core stays >=22GB
-        "billing": "Free 30 GPU hrs/week (shared pool with Agent #1)",
+        "vram_min_gb": 10.0,  # Kaggle-side T4 opt-in only; core default stays >=22GB
+        "billing": "Free 30 GPU hrs/week (shared pool with Agent #1; on-demand when user specifies)",
         "max_concurrent": 2,
         "bgm_supported": False,  # Outputs tagged BGM待补
         "naming_suffix": "-Kaggle-T4",
-    },
-    "modal": {
-        "role": "third_channel",
-        "priority": 3,
-        "gpu_primary": "L4",
-        "gpu_fallback": "A10",
-        "gpu_banned": (),
-        "vram_min_gb": 22.0,
-        "billing": "Starter $30/month free compute credit (resets 1st, hard spend cap $30)",
-        "monthly_budget_usd": MODAL_MONTHLY_BUDGET_USD,
-        "max_concurrent": 10,
-        "bgm_supported": True,
-        "preemptible": True,
-        "naming_suffix": "-Modal-L4",
     },
 }
 
 
 def channel_output_filename(ep, channel="colab", gpu=None, kind="mp4"):
     """
-    Canonical per-channel output filename following v4.10.0 naming rules:
+    Canonical per-channel output filename following v4.12.0 naming rules:
       - colab:  3D-XX-最终剪辑版-B块.mp4
       - kaggle: 3D-XX-最终剪辑版-B块-Kaggle-T4.mp4
-      - modal:  3D-XX-最终剪辑版-B块-Modal-<GPU>.mp4 (e.g. -Modal-L4)
+      - modal:  3D-XX-最终剪辑版-B块-Modal-<GPU>.mp4 (e.g. -Modal-L40S / -Modal-L4)
     """
     ch = str(channel or "colab").strip().lower()
     if ch not in CHANNELS:
@@ -124,7 +133,7 @@ def channel_output_filename(ep, channel="colab", gpu=None, kind="mp4"):
         g = str(gpu or "T4").strip().upper()
         suffix = f"-Kaggle-{g}"
     else:
-        g = str(gpu or "L4").strip().upper()
+        g = str(gpu or "L40S").strip().upper()
         suffix = f"-Modal-{g}"
 
     if kind == "mp4":
@@ -137,6 +146,8 @@ def channel_output_filename(ep, channel="colab", gpu=None, kind="mp4"):
         return f"{ep}-render-manifest{suffix}.json"
     if kind == "frame_qc":
         return f"{ep}-frame-qc{suffix}.json"
+    if kind == "qc_card":
+        return f"{ep}-质检结果图{suffix}.jpg"
     raise ValueError(f"Unsupported deliverable kind '{kind}'")
 
 
@@ -194,6 +205,14 @@ DEFAULT_VETO_THRESHOLDS = {
     "max_border_semi_alpha_ratio": 0.50,
     "max_border_hard_cut_px": 45,
     "max_pop_drop_ratio": 0.45,
+}
+
+# v4.12.0 Plan B+ episode-level quality gate thresholds (user confirmed 2026-12-01: <=2 residual D frames allowed)
+DEFAULT_QUALITY_GATE_THRESHOLDS = {
+    "max_residual_d_frames": 2,
+    "min_active_pop_avg": 8.5,
+    "max_contiguous_bad_run": 4,
+    "max_tail_recall_drift": 0.12,
 }
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

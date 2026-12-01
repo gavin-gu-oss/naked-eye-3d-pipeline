@@ -18,10 +18,26 @@ import numpy as np
 from .config import (
     DEFAULT_DIMENSION_WEIGHTS,
     DEFAULT_GRADE_THRESHOLDS,
+    DEFAULT_QUALITY_GATE_THRESHOLDS,
     DEFAULT_VETO_THRESHOLDS,
     TARGET_H,
     TARGET_W,
 )
+
+DIMENSION_LABELS_ZH = {
+    "subject_completeness": "主体完整度",
+    "background_false_positive": "背景防误抠",
+    "subject_miss": "主体防漏抠",
+    "edge_precision": "边缘精度",
+    "fur_detail": "毛发细节",
+    "temporal_consistency": "时序稳定性",
+    "popout_accuracy": "破框准确度",
+    "spatial_occlusion": "空间遮挡",
+    "source_fidelity": "原画保真度",
+    "lighting_shadow": "光影阴影",
+    "sharpness": "画面清晰度",
+    "composite_naturalness": "合成自然度",
+}
 
 FRAME_QC_THRESHOLDS = {
     "min_alpha_iou": 0.88,
@@ -580,12 +596,18 @@ def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None, expecte
         "human_or_vlm_review_coverage": 0.0,
     }
 
+    dim_averages = {}
+    for dim_key in DEFAULT_DIMENSION_WEIGHTS:
+        vals = [float(r["dimensions"][dim_key]) for r in frame_records if r.get("dimensions") and dim_key in r["dimensions"]]
+        dim_averages[dim_key] = round(float(np.mean(vals)), 2) if vals else 0.0
+
     return {
         "episode": ep,
         "total_frames": len(frame_records),
         "overall_grade": overall_grade,
         "avg_score_12d": avg_score,
         "min_score_12d": min_score,
+        "dimension_averages": dim_averages,
         "active_pop_frame_count": len(active_pop_scores),
         "active_pop_avg_score_12d": active_pop_avg,
         "active_pop_min_score_12d": active_pop_min,
@@ -603,6 +625,254 @@ def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None, expecte
         "thresholds": th,
         "frames": frame_records,
     }
+
+
+def evaluate_episode_quality_gate(frame_qc, thresholds=None):
+    """
+    v4.12.0 Plan B+ episode-level quality gate (non-blocking delivery; triggers review sheet + cache export on NEEDS_REVIEW):
+      - residual D-grade frames <= 2 (user-confirmed tolerance)
+      - active_pop_avg_score_12d >= 8.5
+      - longest contiguous C/D bad run <= 4 frames
+      - tail 30% BiRefNet recall drift vs front 30% <= 0.12
+    """
+    th = dict(DEFAULT_QUALITY_GATE_THRESHOLDS)
+    if thresholds:
+        th.update(thresholds)
+
+    records = frame_qc.get("frames") or []
+    grade_counts = frame_qc.get("grade_counts") or {}
+    residual_d = int(grade_counts.get("D", 0))
+    active_pop_avg = float(frame_qc.get("active_pop_avg_score_12d", frame_qc.get("avg_score_12d", 0.0)))
+
+    max_bad_run = cur_run = 0
+    for r in records:
+        if r.get("grade") in ("C", "D"):
+            cur_run += 1
+            if cur_run > max_bad_run:
+                max_bad_run = cur_run
+        else:
+            cur_run = 0
+
+    tail_drift = None
+    if len(records) >= 10:
+        k = max(3, int(len(records) * 0.30))
+        front_rec = [float(r["birefnet_recall"]) for r in records[:k] if r.get("birefnet_recall") is not None]
+        tail_rec = [float(r["birefnet_recall"]) for r in records[-k:] if r.get("birefnet_recall") is not None]
+        if front_rec and tail_rec:
+            tail_drift = round(max(0.0, float(np.mean(front_rec)) - float(np.mean(tail_rec))), 4)
+
+    reasons = []
+    if residual_d > int(th["max_residual_d_frames"]):
+        reasons.append(f"residual_d_frames:{residual_d}>{int(th['max_residual_d_frames'])}")
+    if active_pop_avg < float(th["min_active_pop_avg"]):
+        reasons.append(f"active_pop_avg_low:{active_pop_avg:.2f}<{float(th['min_active_pop_avg']):.2f}")
+    if max_bad_run > int(th["max_contiguous_bad_run"]):
+        reasons.append(f"contiguous_bad_run:{max_bad_run}>{int(th['max_contiguous_bad_run'])}")
+    if tail_drift is not None and tail_drift > float(th["max_tail_recall_drift"]):
+        reasons.append(f"tail_recall_drift:{tail_drift:.3f}>{float(th['max_tail_recall_drift']):.3f}")
+
+    status = "PASS" if not reasons else "NEEDS_REVIEW"
+    return {
+        "status": status,
+        "passed": status == "PASS",
+        "reasons": reasons,
+        "metrics": {
+            "residual_d_frames": residual_d,
+            "active_pop_avg_score_12d": round(active_pop_avg, 2),
+            "max_contiguous_bad_run": int(max_bad_run),
+            "tail_recall_drift": tail_drift,
+        },
+        "thresholds": th,
+    }
+
+
+def _load_cjk_font(size):
+    """Load a clean CJK font via Pillow on macOS or Linux (Modal/Colab), falling back cleanly if unavailable."""
+    from PIL import ImageFont
+
+    candidates = (
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    )
+    for p in candidates:
+        if os.path.isfile(p):
+            try:
+                return ImageFont.truetype(p, size), ("DejaVu" not in p)
+            except Exception:
+                continue
+    return ImageFont.load_default(), False
+
+
+def render_qc_summary_card(
+    ep,
+    frame_qc,
+    auto_repair_summary,
+    quality_gate,
+    out_path,
+    keyframes=None,
+    tech=None,
+    gpu_name=None,
+):
+    """
+    v4.12.0 Final QC Result Card ({ep}-质检结果图.jpg):
+      Compact, scannable visual report showing:
+        1. Final result badge (PASS / NEEDS_REVIEW), overall grade & 12D average score
+        2. Issue & repair summary (initial suspects -> repaired -> residual D/suspects)
+        3. All 12D per-dimension scores with color-coded progress bars
+        4. Whole-clip quality gate metrics & optional 4-keyframe strip
+    """
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    dim_avgs = frame_qc.get("dimension_averages") or {}
+    if not dim_avgs and frame_qc.get("frames"):
+        for k in DEFAULT_DIMENSION_WEIGHTS:
+            vals = [float(r["dimensions"][k]) for r in frame_qc["frames"] if r.get("dimensions") and k in r["dimensions"]]
+            dim_avgs[k] = round(float(np.mean(vals)), 2) if vals else 0.0
+
+    init_sus = int((auto_repair_summary or {}).get("initial_suspect_count", frame_qc.get("suspect_count", 0)))
+    repaired_n = len((auto_repair_summary or {}).get("accepted_frames") or ())
+    final_sus = int(frame_qc.get("suspect_count", 0))
+    residual_d = int((frame_qc.get("grade_counts") or {}).get("D", 0))
+    gate_status = (quality_gate or {}).get("status", "PASS")
+    gate_passed = gate_status == "PASS"
+    avg_12d = float(frame_qc.get("avg_score_12d", 0.0))
+    pop_avg = float(frame_qc.get("active_pop_avg_score_12d", avg_12d))
+    overall_grade = str(frame_qc.get("overall_grade", "?"))
+    total_frames = int(frame_qc.get("total_frames", 0))
+    max_d_allowed = int(((quality_gate or {}).get("thresholds") or {}).get("max_residual_d_frames", 2))
+
+    if init_sus == 0:
+        repair_verdict_zh, repair_verdict_en = "初检全过，无需修复", "Clean on first pass"
+    elif final_sus == 0:
+        repair_verdict_zh, repair_verdict_en = f"发现 {init_sus} 帧问题，已全部修好", f"All {init_sus} issues repaired"
+    elif gate_passed:
+        repair_verdict_zh = f"发现 {init_sus} 帧，已修 {repaired_n} 帧（残留 D 级 {residual_d} 帧 <= {max_d_allowed}，达标）"
+        repair_verdict_en = f"Found {init_sus}, fixed {repaired_n}, residual D={residual_d}<={max_d_allowed} (PASS)"
+    else:
+        repair_verdict_zh = f"发现 {init_sus} 帧，已修 {repaired_n} 帧，仍残留 D 级 {residual_d} 帧（建议复核）"
+        repair_verdict_en = f"Found {init_sus}, fixed {repaired_n}, residual D={residual_d} (NEEDS REVIEW)"
+
+    try:
+        from PIL import Image, ImageDraw
+
+        has_kf = bool(keyframes)
+        W = 1200
+        H = 1480 if has_kf else 1040
+        img = Image.new("RGB", (W, H), (18, 22, 30))
+        draw = ImageDraw.Draw(img)
+        f_title, has_cjk = _load_cjk_font(34)
+        f_h2, _ = _load_cjk_font(24)
+        f_body, _ = _load_cjk_font(20)
+        f_small, _ = _load_cjk_font(17)
+
+        def _txt(zh, en):
+            return zh if has_cjk else en
+
+        # Header card
+        draw.rounded_rectangle((32, 28, W - 32, 168), radius=16, fill=(28, 34, 46), outline=(54, 64, 84), width=2)
+        title_str = _txt(f"{ep}  最终质检结果报告", f"{ep}  Final QC Result")
+        draw.text((56, 46), title_str, fill=(242, 246, 255), font=f_title)
+        sub_parts = [f"Frames: {total_frames}"]
+        if tech:
+            sub_parts.append(f"Tech: {tech}")
+        if gpu_name:
+            sub_parts.append(f"GPU: {gpu_name}")
+        draw.text((58, 102), "  |  ".join(sub_parts), fill=(156, 168, 192), font=f_body)
+
+        # Status badge (PASS green / NEEDS_REVIEW amber-red)
+        badge_bg = (22, 138, 78) if gate_passed else (204, 82, 38)
+        badge_label = _txt("PASS · 通过" if gate_passed else "NEEDS REVIEW · 需复核", gate_status)
+        draw.rounded_rectangle((W - 360, 44, W - 56, 152), radius=14, fill=badge_bg)
+        draw.text((W - 336, 56), badge_label, fill=(255, 255, 255), font=f_h2)
+        draw.text((W - 336, 98), f"12D: {avg_12d:.2f} / 10   ({overall_grade})", fill=(240, 255, 245), font=f_body)
+
+        # Process & Repair summary card
+        draw.rounded_rectangle((32, 188, W - 32, 336), radius=16, fill=(25, 31, 42), outline=(48, 58, 76), width=1)
+        draw.text((56, 204), _txt("质检与修复过程", "QC & Auto-Repair Summary"), fill=(180, 198, 226), font=f_h2)
+        draw.text((56, 244), _txt(repair_verdict_zh, repair_verdict_en), fill=(240, 245, 255), font=f_body)
+        gate_m = (quality_gate or {}).get("metrics") or {}
+        meta_line = _txt(
+            f"破框段均分: {pop_avg:.2f}   |   最长连续异常: {gate_m.get('max_contiguous_bad_run', 0)} 帧   |   "
+            f"初检疑点: {init_sus} 帧 -> 修好: {repaired_n} 帧 -> 最终疑点: {final_sus} 帧 (D级: {residual_d})",
+            f"Pop Avg: {pop_avg:.2f} | Max Bad Run: {gate_m.get('max_contiguous_bad_run', 0)} | "
+            f"Init: {init_sus} -> Fixed: {repaired_n} -> Final: {final_sus} (D={residual_d})",
+        )
+        draw.text((56, 286), meta_line, fill=(166, 180, 204), font=f_small)
+
+        # 12D Dimension scorecard (2 columns x 6 rows)
+        draw.rounded_rectangle((32, 356, W - 32, 916), radius=16, fill=(25, 31, 42), outline=(48, 58, 76), width=1)
+        draw.text((56, 374), _txt("12 维质检各项得分（全片均值）", "12D Per-Dimension Average Scores"), fill=(180, 198, 226), font=f_h2)
+        dim_keys = list(DEFAULT_DIMENSION_WEIGHTS.keys())
+        col_x = [56, 618]
+        bar_w = 240
+        for i, dk in enumerate(dim_keys):
+            col = i // 6
+            row = i % 6
+            x0 = col_x[col]
+            y0 = 426 + row * 78
+            sc = float(dim_avgs.get(dk, 0.0))
+            lbl = _txt(DIMENSION_LABELS_ZH.get(dk, dk), dk.replace("_", " ").title())
+            draw.text((x0, y0), lbl, fill=(228, 234, 246), font=f_body)
+            bx = x0 + 188
+            by = y0 + 6
+            draw.rounded_rectangle((bx, by, bx + bar_w, by + 18), radius=9, fill=(44, 52, 68))
+            fill_w = max(8, int(round(bar_w * min(1.0, max(0.0, sc / 10.0)))))
+            bar_col = (46, 196, 114) if sc >= 9.0 else ((238, 180, 42) if sc >= 8.0 else (232, 76, 61))
+            draw.rounded_rectangle((bx, by, bx + fill_w, by + 18), radius=9, fill=bar_col)
+            draw.text((bx + bar_w + 16, y0 - 1), f"{sc:.2f}", fill=bar_col, font=f_body)
+
+        # Final conclusion bar
+        draw.rounded_rectangle((32, 934, W - 32, 1016), radius=14, fill=(28, 35, 48), outline=badge_bg, width=2)
+        reasons_list = (quality_gate or {}).get("reasons") or []
+        reason_txt = ", ".join(reasons_list) if reasons_list else _txt("全部指标达标，可直接交付", "All gate checks passed")
+        draw.text(
+            (56, 958),
+            _txt(f"最终结论：{gate_status}  —  {reason_txt}", f"Final Verdict: {gate_status} - {reason_txt}"),
+            fill=(242, 246, 255),
+            font=f_body,
+        )
+
+        # Optional 4-keyframe strip for whole-clip visual check
+        if has_kf:
+            draw.rounded_rectangle((32, 1036, W - 32, H - 28), radius=16, fill=(25, 31, 42), outline=(48, 58, 76), width=1)
+            draw.text((56, 1052), _txt("整片关键瞬间抽览（开场 / 破框 / 峰值 / 收尾）", "Whole-Clip Keyframes"), fill=(180, 198, 226), font=f_h2)
+            kf_list = list(keyframes)[:4]
+            tile_w, tile_h = 250, 330
+            gap = 28
+            start_x = 56
+            for idx_k, (kf_label, bgr) in enumerate(kf_list):
+                if bgr is None:
+                    continue
+                rgb = bgr[:, :, ::-1] if bgr.ndim == 3 else np.stack([bgr] * 3, axis=-1)
+                pil_kf = Image.fromarray(rgb.astype(np.uint8)).resize((tile_w, tile_h))
+                px = start_x + idx_k * (tile_w + gap)
+                py = 1096
+                img.paste(pil_kf, (px, py))
+                draw.rectangle((px, py, px + tile_w, py + 30), fill=(16, 20, 28))
+                draw.text((px + 10, py + 5), str(kf_label), fill=(235, 240, 250), font=f_small)
+
+        img.save(out_path, format="JPEG", quality=92)
+        return out_path
+    except Exception:
+        # Pure OpenCV fallback when Pillow is unavailable
+        canvas = np.full((920, 1100, 3), (30, 22, 18), dtype=np.uint8)
+        color = (78, 180, 46) if gate_passed else (38, 82, 204)
+        cv2.putText(canvas, f"{ep} Final QC: {gate_status} | 12D={avg_12d:.2f} ({overall_grade})", (32, 60),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, color, 2, cv2.LINE_AA)
+        cv2.putText(canvas, repair_verdict_en, (32, 110),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.72, (235, 240, 248), 2, cv2.LINE_AA)
+        for i, dk in enumerate(DEFAULT_DIMENSION_WEIGHTS.keys()):
+            y = 165 + i * 56
+            sc = float(dim_avgs.get(dk, 0.0))
+            cv2.putText(canvas, f"{dk}: {sc:.2f}", (40, y),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.65, (220, 228, 240), 1, cv2.LINE_AA)
+        cv2.imwrite(out_path, canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+        return out_path
 
 
 def build_all_frame_review_sheets(thumbs_bgr, out_dir, suspect_set=None, fixed_set=None,

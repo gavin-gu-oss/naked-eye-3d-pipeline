@@ -14,6 +14,20 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-12-01 14:45] v4.12.0 升级：Modal L40S 选卡策略 + 方案 B+ 三层质量闭环 + 最终质检结果图交付
+- **更新时间**：2026-12-01 14:45（UTC+8）
+- **更新人**：Gemini（按顾朋审定方案及 `docs/2026-12-01-gpu-and-frame-qc.md` 实施）
+- **版本 / Commit**：`v4.12.0`（基于 `9ea82ef` 提交至 `main`）
+- **更新内容**：
+  1. **GPU 选卡与通道优先级（`pipeline/config.py`、`pipeline/modal_app.py`、`drivers/modal-run-batch.py`、`drivers/scheduler.py`）**：Modal 升为首选并新增 `L40S` 支持（第一选择 `L40S`、第二选择 `L4`，备选 `A100/A10/H100` 需用户审批）；Colab 顺位 `L4 → A100`（备选 `H100/G4` 需审批）；Kaggle 不淘汰 T4，保留完整驱动作为按需指定通道（默认 `--kaggle-slots 0`）。
+  2. **方案 B+ 三层质量闭环（`pipeline/repair.py`、`pipeline/qc.py`、`scripts/plan_b_render_v4.py`）**：CLI 与 Modal 默认开启 `--auto-repair`（`defer_encode` 先审后编），二遍编码无修复帧时跳过重复光流计算；将 `border_hard_cut` 接入自动修复主路径；新增 `evaluate_episode_quality_gate`（残留 D 级帧允许 `≤ 2` 帧、破框段均分 `≥ 8.5`、连续异常段 `≤ 4` 帧、尾段漂移 `≤ 0.12`），判定 `NEEDS_REVIEW` 时自动导出全帧复核表与 `_review_cache/`。
+  3. **最终质检结果图（`pipeline/qc.py`、`scripts/plan_b_render_v4.py`、`pipeline/modal_app.py`）**：新增 `render_qc_summary_card` 生成 `{ep}-质检结果图.jpg`（Modal 自动带 `-Modal-<GPU>` 后缀），一图展示初检问题/修复结果/残留数、12D 各项得分条形图、最终结论与 4 关键帧抽览。
+  4. **测试与版本同步**：版本号升至 `4.12.0`，新增 `tests/test_plan_b_v412_planb_plus.py` 并同步 `v41`/`v47`/`v410`/`v411` 测试。
+- **更新原因**：针对 3D-08 起批次成片质量下滑问题，将原本默认关闭的先审后修闭环常态化，补齐 `border_hard_cut` 自动修复与整片质量闸门，并按用户要求新增一目了然的最终质检结果图与 L40S 主通道选卡配置。
+- **变更文件**：`pipeline/__init__.py`、`pipeline/config.py`、`pipeline/repair.py`、`pipeline/qc.py`、`pipeline/modal_app.py`、`scripts/plan_b_render_v4.py`、`drivers/modal-run-batch.py`、`drivers/scheduler.py`、`tests/test_plan_b_v41.py`、`tests/test_plan_b_v47.py`、`tests/test_plan_b_v410.py`、`tests/test_plan_b_v411_fixes.py`、`tests/test_plan_b_v412_planb_plus.py`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：核心管线与调度器升级至 `v4.12.0`，向后兼容所有历史 CLI、Notebook、云盘已成片与 Kaggle T4 按需通道；回滚点 `9ea82ef`。
+- **验收状态**：本机全量 `py_compile`、离线纯 Python 单测及质检结果图渲染自检通过；推送后由 GitHub Actions `cpu-regression` 执行含 `cv2` 的全套回归测试，随后可于 `3D-08` 单集实测 L40S 效果。
+
 ### [2026-11-30 20:53] v4.11.1 热修复：Modal VDA 镜像排除 `numpy` 解决 `numpy==1.24.0` 版本冲突
 - **更新时间**：2026-11-30 20:53（UTC+8）
 - **更新人**：Gemini（按顾朋指令实施，并同步整合二哈 `v4.11.1-audio-policy.patch`）

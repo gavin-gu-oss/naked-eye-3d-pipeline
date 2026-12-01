@@ -151,7 +151,9 @@ from pipeline.qc import (  # noqa: E402
     OpticalFlowEngine,
     analyze_frame_qc,
     build_all_frame_review_sheets,
+    evaluate_episode_quality_gate,
     export_suspect_triptych,
+    render_qc_summary_card,
     score_frame_12d,
     summarize_frame_qc,
 )
@@ -2982,14 +2984,17 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
         unload_repair_models(biref_cache, keep_keys=("birefnet_resolved_rev", "sam2_resolved_rev"))
 
     if defer_encode:
-        print(f"[PROOF][SINGLE-ENCODE] Encoding final MP4 once (accepted_repairs={len(auto_repair_summary['accepted_frames'])})...", flush=True)
+        had_repairs = len(auto_repair_summary["accepted_frames"]) > 0
+        print(f"[PROOF][SINGLE-ENCODE] Encoding final MP4 once (accepted_repairs={len(auto_repair_summary['accepted_frames'])}, recompute_flow={had_repairs})...", flush=True)
         ts_enc = time.time()
-        best_per_win, edge_jitter, overlap_px_frames, frame_qc_records, thumbs_bgr, applied_fixes_log = _run_composite_pass(
-            working_matte, encode_mp4=True
+        best_per_win, edge_jitter, overlap_px_frames, pass2_qc_records, thumbs_bgr, applied_fixes_log = _run_composite_pass(
+            working_matte, compute_flow=had_repairs, encode_mp4=True
         )
         timings["composite_sec"] = round(time.time() - ts_enc, 1)
         timings["composite_ms_per_frame"] = round(1000 * timings["composite_sec"] / max(1, n_frames), 1)
-        frame_qc = summarize_frame_qc(ep, frame_qc_records, profile=profile, expected_frames=n_frames)
+        if had_repairs:
+            frame_qc_records = pass2_qc_records
+            frame_qc = summarize_frame_qc(ep, frame_qc_records, profile=profile, expected_frames=n_frames)
         auto_repair_summary["final_suspect_count"] = frame_qc["suspect_count"]
 
     flow_backend = flow_engine.backend if flow_engine is not None else "disabled"
@@ -3003,7 +3008,32 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
         biref_cache.clear()
         free_vram()
 
-    # ---- v4.9.0 full-frame QC report + on-demand numbered review sheets & suspect triptychs ----
+    # ---- v4.12.0 Plan B+ quality gate & final QC result card ----
+    quality_gate = evaluate_episode_quality_gate(frame_qc)
+    frame_qc["quality_gate"] = quality_gate
+    if not quality_gate["passed"]:
+        export_review_sheets_on = True
+        print(f"[WARN][QUALITY-GATE] {ep} -> NEEDS_REVIEW ({quality_gate['reasons']}); auto-enabling full-frame review sheets & _review_cache.", flush=True)
+    else:
+        print(f"[PROOF][QUALITY-GATE] {ep} -> PASS (metrics={quality_gate['metrics']}).", flush=True)
+
+    # Extract 4 representative keyframes (start / pop_start / peak_pop / end) for the final QC result card
+    qc_keyframes = []
+    if thumbs_bgr:
+        n_th = len(thumbs_bgr)
+        pop_start_idx = int(round((pop_info.get("pop_start_sec") or 0.0) * fps)) if pop_info.get("pop_start_sec") is not None else (n_th // 3)
+        pop_start_idx = max(0, min(n_th - 1, pop_start_idx))
+        peak_idx = int(np.argmax(overlap_px_frames)) if overlap_px_frames else (2 * n_th // 3)
+        peak_idx = max(0, min(n_th - 1, peak_idx))
+        for lbl, fi in ((f"Start #{0:03d}", 0), (f"Pop #{pop_start_idx:03d}", pop_start_idx),
+                        (f"Peak #{peak_idx:03d}", peak_idx), (f"End #{n_th - 1:03d}", n_th - 1)):
+            qc_keyframes.append((lbl, thumbs_bgr[fi]))
+    render_qc_summary_card(
+        ep, frame_qc, auto_repair_summary, quality_gate, stage["qc_card"],
+        keyframes=qc_keyframes, tech=tech, gpu_name=env_meta.get("gpu_name", GPU_NAME),
+    )
+
+    # ---- full-frame QC report + on-demand (or NEEDS_REVIEW auto-triggered) numbered review sheets ----
     all_fixed_frames = sorted(set(fixes_meta["fixed_frames"]) | set(auto_repair_summary["accepted_frames"]))
     frame_grades = {int(r["frame"]): r.get("grade", "") for r in frame_qc["frames"]}
     if export_review_sheets_on:
@@ -3062,11 +3092,14 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
             "edge_alpha_jitter_mean": round(float(np.mean(edge_jitter)), 5) if edge_jitter else 0.0,
             "edge_alpha_jitter_p95": round(float(np.percentile(edge_jitter, 95)), 5) if edge_jitter else 0.0,
             "occlusion_rule": "virtual_frame_pop_out",
+            "quality_gate": quality_gate,
             "scorecard_12d": {
                 "profile": profile_name,
                 "overall_grade": frame_qc["overall_grade"],
                 "avg_score_12d": frame_qc["avg_score_12d"],
                 "min_score_12d": frame_qc["min_score_12d"],
+                "dimension_averages": frame_qc.get("dimension_averages", {}),
+                "active_pop_avg_score_12d": frame_qc.get("active_pop_avg_score_12d"),
                 "grade_counts": frame_qc["grade_counts"],
                 "veto_frame_count": frame_qc["veto_frame_count"],
                 "optical_flow_backend": flow_backend,
@@ -3187,6 +3220,8 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
             "target_frame_score_met": frame_qc["target_frame_score_met"],
             "visual_score_blocks_delivery": False,
         },
+        "quality_gate": quality_gate,
+        "dimension_averages": frame_qc.get("dimension_averages", {}),
         "coverage": frame_qc["coverage"],
         "elapsed_sec": total_elapsed,
         "timings": timings,
@@ -3196,7 +3231,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
     with open(stage_quality_summary, "w", encoding="utf-8") as f:
         json.dump(quality_summary, f, ensure_ascii=False, indent=2)
 
-    atomic_promote([(stage[k], finals[k]) for k in ("mp4", "cover", "cover3", "grid", "frame_qc", "manifest")], require_all=True)
+    atomic_promote([(stage[k], finals[k]) for k in ("mp4", "cover", "cover3", "grid", "qc_card", "frame_qc", "manifest")], require_all=True)
     atomic_promote([(stage_quality_summary, quality_summary_final)], require_all=False)
     if os.path.isfile(stage_repair_history):
         atomic_promote([(stage_repair_history, repair_history_final)], require_all=False)
@@ -3332,6 +3367,7 @@ def deliverable_paths(fdir, ep, dur_sec):
         "cover": os.path.join(fdir, f"{ep}-封面底图.jpg"),
         "cover3": os.path.join(fdir, f"{ep}-封面3选1.jpg"),
         "grid": os.path.join(fdir, f"{ep}-质检拼图-{grid:g}fps.jpg"),
+        "qc_card": os.path.join(fdir, f"{ep}-质检结果图.jpg"),
         "frame_qc": os.path.join(fdir, f"{ep}-frame-qc.json"),
         "manifest": os.path.join(fdir, f"{ep}-render-manifest.json"),
     }
@@ -3608,10 +3644,12 @@ def process_episode(
     else:
         manifest = _exec_stage5(job, s1, s2, s3, s4, matte_src=matte_src, s35=s35)
 
-    if export_review_cache_flag:
+    gate_needs_review = (manifest.get("qc", {}).get("quality_gate", {}).get("status") == "NEEDS_REVIEW")
+    if export_review_cache_flag or gate_needs_review:
         dst_rc = os.path.join(fdir, REVIEW_CACHE_DIRNAME)
         copied = export_review_cache(cache_dir, dst_rc)
-        print(f"[PROOF][REVIEW-CACHE] Exported {len(copied)} item(s) -> {dst_rc}", flush=True)
+        tag = "AUTO-GATE" if (gate_needs_review and not export_review_cache_flag) else "REVIEW-CACHE"
+        print(f"[PROOF][{tag}] Exported {len(copied)} item(s) -> {dst_rc}", flush=True)
 
     # On full success, clean up local episode cache unless --keep-cache was requested (on failure, cache is
     # deliberately preserved so --only-failed resumes without re-running completed GPU stages).
@@ -3730,8 +3768,10 @@ def main():
                         help="Enable RAFT/DIS optical-flow temporal audit (default from profile)")
     parser.add_argument("--no-optical-flow", dest="optical_flow", action="store_false",
                         help="Disable optical-flow temporal audit")
-    parser.add_argument("--auto-repair", action="store_true",
-                        help="Enable automatic multi-round suspect-frame repair with before/after rollback & repair-history.jsonl")
+    parser.add_argument("--auto-repair", dest="auto_repair", action="store_true", default=True,
+                        help="Enable Plan B+ pre-encode auto-repair closed loop with rollback (default: enabled)")
+    parser.add_argument("--no-auto-repair", dest="auto_repair", action="store_false",
+                        help="Disable automatic multi-round suspect-frame repair")
     parser.add_argument("--max-repair-rounds", type=int, default=None,
                         help="Override max auto-repair rounds (default from profile: standard=3, premium=5)")
     parser.add_argument("--enable-sam2", action="store_true", default=None,

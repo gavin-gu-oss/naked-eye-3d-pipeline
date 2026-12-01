@@ -5,6 +5,21 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.12.0] - 2026-12-01
+
+### Added & Changed
+- **GPU 选卡与三通道优先级更新（`pipeline/config.py`、`pipeline/modal_app.py`、`drivers/modal-run-batch.py`、`drivers/scheduler.py`）**：
+  - **Modal 升为首选通道**：新增 `L40S`（48GB / `$1.95/hr`）注册与调度支持，自动顺位 `L40S → L4`，备选 `A100 / A10 / H100` 标记为需用户审批启用，禁用 T4；默认 GPU 切为 `L40S`。
+  - **Colab 降为第二通道**：自动顺位 `L4 → A100`，备选 `H100 / G4` 标记为需用户审批启用，禁用 T4。
+  - **Kaggle 保留为按需通道**：不淘汰 T4，完整保留驱动与 `--allow-t4` 支持，默认自动调度不主动派单（`--kaggle-slots 0`），用户单独指定时随时可用。
+- **方案 B+ 三层质量闭环（`pipeline/repair.py`、`pipeline/qc.py`、`scripts/plan_b_render_v4.py`）**：
+  - **合成前先审后编常态化**：CLI 与 Modal 默认开启 `--auto-repair`（走 `defer_encode` 先审后修再编码，支持 `--no-auto-repair` 关闭），并在无采纳修复帧时跳过第二遍编码的重复光流计算。
+  - **补齐边框硬切自动修复**：`pipeline/repair.py` 将 `border_hard_cut` 纳入自动修复主路径（Round 1 优先融合 Stage 3.5 `ref_pha` + 收边填洞，Round 2 升级 GPU BiRefNet 重抠）。
+  - **整片质量分级闸门（`evaluate_episode_quality_gate`）**：按用户拍板标准（残留 D 级帧 `≤ 2` 帧、破框核心段均分 `≥ 8.5`、最长连续异常段 `≤ 4` 帧、尾段召回漂移 `≤ 0.12`）输出 `PASS` / `NEEDS_REVIEW`；判定 `NEEDS_REVIEW` 时自动触发导出全帧编号复核表、疑点三联图与 `_review_cache/`（供 `--patch-frames` 秒修）。
+- **新增最终质检结果图交付物（`{ep}-质检结果图.jpg` / `-Modal-<GPU>.jpg`）**：
+  - `pipeline/qc.py` 新增 `render_qc_summary_card` 与 12 维全片均值统计（`dimension_averages`），单张清晰图呈现最终结论（PASS / NEEDS_REVIEW）、总等级与 12D 均分、初检异常数 → 自动修好数 → 最终残留数、12 项中文维度得分进度条以及开场/破框/峰值/收尾 4 张关键帧抽览。
+- **测试覆盖**：新增 `tests/test_plan_b_v412_planb_plus.py` 并同步更新 `v41`/`v47`/`v410`/`v411` 测试套件。
+
 ## [4.11.1] - 2026-11-30
 
 ### Changed & Fixed
