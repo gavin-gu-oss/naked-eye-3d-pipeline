@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Offline (CPU, no torch) regression tests for Plan B v4.5.0:
+Offline (CPU, no torch) regression tests for OutFrame-GG v4.5.0:
   - O(1)-RAM DiskMatteSource & strict PNG matte directory validation
   - Stage-level disk cache keys, cache-hit resume, and invalidation on input/config change
   - Real child-subprocess stage isolation (--run-stage stage1 / stage5)
   - ResourceMonitor background sampling & log persistence
   - Colab Python 3.13 dependency hygiene (find_spec check, cloned repo path wiring)
   - Colab Notebook Cell 3 live streaming output (Popen + python -u + resource monitor; no swallowed subprocess.run)
-Run: python -m unittest -v tests/test_plan_b_v41.py tests/test_plan_b_v44.py tests/test_plan_b_v45.py
+Run: python -m unittest -v tests/test_outframe_v41.py tests/test_outframe_v44.py tests/test_outframe_v45.py
 """
 import json
 import os
@@ -24,9 +24,9 @@ import numpy as np
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
 
-import plan_b_render_v4 as r  # noqa: E402
+import outframe_render as r  # noqa: E402
 
-H, W = r.TARGET_H, r.TARGET_W
+H, W = r.REF_H, r.REF_W          # tests author coordinates on the 1080x1920 reference canvas
 HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 
 
@@ -55,11 +55,11 @@ class TestDiskMatteSource(unittest.TestCase):
             self.assertFalse(hasattr(src, "frames"))
             for k in range(5):
                 f_u8 = src.frame_u8(k)
-                self.assertEqual(f_u8.shape, (H, W))
+                self.assertEqual(f_u8.shape, (r.TARGET_H, r.TARGET_W))     # aligned to the analysis canvas
                 self.assertEqual(int(f_u8[100, 100]), k * 40)
                 self.assertAlmostEqual(float(src.alpha(k)[100, 100]), (k * 40) / 255.0, places=4)
             # subject_border_overlap works transparently with DiskMatteSource
-            bm = r.get_frame_border_mask("A")
+            bm = r.get_frame_border_mask("A", size=(r.REF_W, r.REF_H))
             ov = r.subject_border_overlap(src, bm)
             self.assertEqual(len(ov), 5)
             self.assertEqual(int(ov[0]), 0)
@@ -117,7 +117,7 @@ class TestDependencyHygieneAndMonitor(unittest.TestCase):
         mod = "email.mime.audio"
         was_loaded = mod in sys.modules
         self.assertTrue(r._spec_exists("json"))
-        self.assertFalse(r._spec_exists("_nonexistent_planb_pkg_xyz"))
+        self.assertFalse(r._spec_exists("_nonexistent_outframe_pkg_xyz"))
         if not was_loaded:
             self.assertNotIn(mod, sys.modules)
 
@@ -157,7 +157,7 @@ class TestDependencyHygieneAndMonitor(unittest.TestCase):
 
 class TestNotebookAndDocsV45(unittest.TestCase):
     def test_notebook_streams_logs_live_and_records_resource_monitor(self):
-        nb_path = os.path.join(REPO_ROOT, "notebooks", "PlanB_Colab_Runner.ipynb")
+        nb_path = os.path.join(REPO_ROOT, "notebooks", "OutFrame_GG_Colab_Runner.ipynb")
         with open(nb_path, "r", encoding="utf-8") as f:
             nb = json.load(f)
         code = ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"]

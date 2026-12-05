@@ -1,5 +1,5 @@
 """
-Plan B v4.10.0 — Modal Serverless Third Render Channel (pipeline/modal_app.py).
+OutFrame-GG v4.10.0 — Modal Serverless Third Render Channel (pipeline/modal_app.py).
 
 Workspace: gavin409477287 (Starter plan, $30/month free compute credit, hard spend cap $30).
 GPU: L4 24GB ($0.80/hr, ~$0.30-$0.50 per 10s episode); optional A10 fallback ($1.10/hr).
@@ -9,9 +9,9 @@ Delivery: Direct formal mode (--no-export-review-sheets), 12D QC, BGM mix (-15 d
           outputs renamed with -Modal-<GPU> suffix (e.g. 3D-XX-最终剪辑版-B块-Modal-L4.mp4).
 
 Volumes:
-  - planb-sources -> /vol/sources  (episode folders containing raw 3D-XX-初版成片*.mp4 & planb_config.json)
-  - planb-outputs -> /vol/outputs  (finished -Modal-<GPU>.mp4, covers, manifests, frame-qc.json, _logs)
-  - planb-bgm     -> /vol/bgm      (instrumental BGM library)
+  - outframe-sources -> /vol/sources  (episode folders containing raw 3D-XX-初版成片*.mp4 & outframe_config.json)
+  - outframe-outputs -> /vol/outputs  (finished -Modal-<GPU>.mp4, covers, manifests, frame-qc.json, _logs)
+  - outframe-bgm     -> /vol/bgm      (instrumental BGM library)
 
 Usage:
   modal deploy pipeline/modal_app.py
@@ -46,10 +46,10 @@ from pipeline.config import (
     resolve_pinned_deps,
 )
 
-APP_NAME = "planb-naked-eye-3d"
-VOL_SOURCES_NAME = "planb-sources"
-VOL_OUTPUTS_NAME = "planb-outputs"
-VOL_BGM_NAME = "planb-bgm"
+APP_NAME = "outframe-gg"
+VOL_SOURCES_NAME = "outframe-sources"
+VOL_OUTPUTS_NAME = "outframe-outputs"
+VOL_BGM_NAME = "outframe-bgm"
 VOL_SOURCES_MOUNT = "/vol/sources"
 VOL_OUTPUTS_MOUNT = "/vol/outputs"
 VOL_BGM_MOUNT = "/vol/bgm"
@@ -110,6 +110,9 @@ def filter_vda_requirements(lines, excluded=VDA_EXCLUDED_PKGS):
             continue
         out.append(line)
     return out
+
+
+MODAL_EPISODE_TIMEOUT_SEC = 7200   # v4.16.2: SeedVR2 base plate adds GPU time per episode (was 3600)
 
 
 def resolve_modal_gpu(gpu="L40S"):
@@ -180,9 +183,9 @@ def build_modal_render_cmd(ep, base_dir, bgm_dir, cache_dir, profile="standard",
                            export_review_sheets=False, auto_repair=True, force=False,
                            frame_fixes=None, export_review_cache=False, patch_frames=False,
                            reanchor_tail=True, allow_t4=False):
-    """Build deterministic Plan B render CLI invocation inside Modal container (supports L40S/L4/A100/A10/H100/T4 + Plan B+)."""
+    """Build deterministic OutFrame-GG render CLI invocation inside Modal container (supports L40S/L4/A100/A10/H100/T4 + OutFrame-GG+)."""
     cmd = [
-        "python3", "-u", os.path.join(REPO_MOUNT, "scripts", "plan_b_render_v4.py"),
+        "python3", "-u", os.path.join(REPO_MOUNT, "scripts", "outframe_render.py"),
         "--episodes", ep,
         "--base-dir", base_dir,
         "--bgm-dir", bgm_dir,
@@ -247,7 +250,7 @@ if modal is not None:
         .run_commands(_VDA_FILTER_INSTALL_CMD)
         .env({
             "PYTHONPATH": f"{REPO_MOUNT}:/root",
-            "PLANB_MODEL_LOCK": f"{REPO_MOUNT}/models/model_lock.json",
+            "OUTFRAME_MODEL_LOCK": f"{REPO_MOUNT}/models/model_lock.json",
         })
         .add_local_dir(
             _REPO_LOCAL,
@@ -290,7 +293,7 @@ if modal is not None:
 
         vol_sources.reload()
         vol_bgm.reload()
-        work_base = "/tmp/planb_modal_work"
+        work_base = "/tmp/outframe_modal_work"
         cache_dir = os.path.join(VOL_OUTPUTS_MOUNT, "_cache", episode)
         os.makedirs(work_base, exist_ok=True)
         os.makedirs(cache_dir, exist_ok=True)
@@ -395,7 +398,7 @@ if modal is not None:
             "output_dir": out_ep_dir,
         }
 
-    @app.function(image=image, gpu="L40S", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
+    @app.function(image=image, gpu="L40S", timeout=MODAL_EPISODE_TIMEOUT_SEC, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
     def render_episode_modal_l40s(
         episode: str, gpu_label: str = "L40S", profile: str = "standard",
         export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
@@ -407,7 +410,7 @@ if modal is not None:
             frame_fixes, export_review_cache, patch_frames, reanchor_tail,
         )
 
-    @app.function(image=image, gpu="T4", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
+    @app.function(image=image, gpu="T4", timeout=MODAL_EPISODE_TIMEOUT_SEC, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
     def render_episode_modal_t4(
         episode: str, gpu_label: str = "T4", profile: str = "standard",
         export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
@@ -419,7 +422,7 @@ if modal is not None:
             frame_fixes, export_review_cache, patch_frames, reanchor_tail,
         )
 
-    @app.function(image=image, gpu="L4", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
+    @app.function(image=image, gpu="L4", timeout=MODAL_EPISODE_TIMEOUT_SEC, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
     def render_episode_modal(
         episode: str, gpu_label: str = "L4", profile: str = "standard",
         export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
@@ -431,7 +434,7 @@ if modal is not None:
             frame_fixes, export_review_cache, patch_frames, reanchor_tail,
         )
 
-    @app.function(image=image, gpu="A10", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
+    @app.function(image=image, gpu="A10", timeout=MODAL_EPISODE_TIMEOUT_SEC, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
     def render_episode_modal_a10(
         episode: str, gpu_label: str = "A10", profile: str = "standard",
         export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
@@ -443,7 +446,7 @@ if modal is not None:
             frame_fixes, export_review_cache, patch_frames, reanchor_tail,
         )
 
-    @app.function(image=image, gpu="A100-40GB", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
+    @app.function(image=image, gpu="A100-40GB", timeout=MODAL_EPISODE_TIMEOUT_SEC, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
     def render_episode_modal_a100(
         episode: str, gpu_label: str = "A100", profile: str = "standard",
         export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
@@ -455,7 +458,7 @@ if modal is not None:
             frame_fixes, export_review_cache, patch_frames, reanchor_tail,
         )
 
-    @app.function(image=image, gpu="H100", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
+    @app.function(image=image, gpu="H100", timeout=MODAL_EPISODE_TIMEOUT_SEC, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
     def render_episode_modal_h100(
         episode: str, gpu_label: str = "H100", profile: str = "standard",
         export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,

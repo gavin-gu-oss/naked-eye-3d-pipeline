@@ -1,5 +1,5 @@
 """
-Plan B v4.10.0 configuration, unified model_lock.json loader, quality profiles (standard/premium),
+OutFrame-GG v4.10.0 configuration, unified model_lock.json loader, quality profiles (standard/premium),
 25-episode presets, 8-scheme overlay registry, 3-platform render channel specs (Colab/Kaggle/Modal),
 run-mode definitions, and pop-out trigger/region helpers.
 """
@@ -9,7 +9,21 @@ import os
 
 from . import PIPELINE_VERSION  # noqa: F401
 
-TARGET_W, TARGET_H = 1080, 1920
+# v4.14.0 resolution model:
+#   REF       1080x1920  geometry/threshold authoring units (overlay designs, QC pixel thresholds are written in these)
+#   WORK       720x1280  working canvas for every analysis stage (matting, verification, depth, composite, QC, repair)
+#   DELIVERY  1080x1920  final deliverable; produced by layered upscaling: base plate super-resolved (or native 1080p
+#                        source), matte guided-upsampled, overlay drawn natively at 1080, then composited once.
+REF_W, REF_H = 1080, 1920
+WORK_W, WORK_H = 720, 1280
+DELIVERY_W, DELIVERY_H = 1080, 1920
+TARGET_W, TARGET_H = WORK_W, WORK_H          # compositing canvas of the analysis stages (name kept for compatibility)
+GEOM_SCALE = WORK_W / float(REF_W)            # 0.6667: REF px -> WORK px
+
+
+def canvas_scale(width):
+    """Scale factor from REF (1080-wide) units to a canvas of the given width."""
+    return float(width) / float(REF_W)
 
 # v4.10.0: 8 consolidated overlay schemes (A, F1, F2, G1, M1, FL, TP, B2)
 VALID_TECHS = ("A", "F1", "F2", "G1", "M1", "FL", "TP", "B2")
@@ -28,8 +42,8 @@ VALID_SHADOW_DIRS = ("bottom_right", "bottom_left", "bottom")
 DEFAULT_SHADOW_DIR = "bottom_right"
 
 VALID_POP_REGIONS = ("all", "top_only", "bottom_only")
-POP_TRIGGERS = ("median", "p90", "border_touch", "frame_range")
-DEFAULT_POP_TRIGGER = "median"
+POP_TRIGGERS = ("approach", "median", "p90", "border_touch", "frame_range")
+DEFAULT_POP_TRIGGER = "approach"      # v4.16.0: break out while touching the frame at the surge of the approach
 RUN_MODES = ("full_render", "cpu_patch", "gpu_patch")
 
 # Three-platform render channel definitions (2026-12-01 v4.12.0 policy):
@@ -185,7 +199,7 @@ DEFAULT_DIMENSION_WEIGHTS = {
     "background_false_positive": 0.10,
     "subject_miss": 0.10,
     "edge_precision": 0.10,
-    "fur_detail": 0.10,
+    "fine_detail": 0.10,
     "temporal_consistency": 0.15,
     "popout_accuracy": 0.10,
     "spatial_occlusion": 0.05,
@@ -207,7 +221,7 @@ DEFAULT_VETO_THRESHOLDS = {
     "max_pop_drop_ratio": 0.45,
 }
 
-# v4.12.0 Plan B+ episode-level quality gate thresholds (user confirmed 2026-12-01: <=2 residual D frames allowed)
+# v4.12.0 OutFrame-GG+ episode-level quality gate thresholds (user confirmed 2026-12-01: <=2 residual D frames allowed)
 DEFAULT_QUALITY_GATE_THRESHOLDS = {
     "max_residual_d_frames": 2,
     "min_active_pop_avg": 8.5,
@@ -222,7 +236,7 @@ DEFAULT_MODEL_LOCK_PATH = os.path.join(_REPO_ROOT, "models", "model_lock.json")
 
 def load_model_lock(path=None):
     """Load unified model version lock file (models/model_lock.json) with safe defaults."""
-    lock_path = path or os.environ.get("PLANB_MODEL_LOCK") or DEFAULT_MODEL_LOCK_PATH
+    lock_path = path or os.environ.get("OUTFRAME_MODEL_LOCK") or DEFAULT_MODEL_LOCK_PATH
     data = {}
     if lock_path and os.path.isfile(lock_path):
         with open(lock_path, "r", encoding="utf-8") as f:
@@ -239,30 +253,30 @@ def load_model_lock(path=None):
         "lock_path": lock_path if (lock_path and os.path.isfile(lock_path)) else None,
         "matanyone2": {
             "repository": m2.get("repository", "https://github.com/pq-yang/MatAnyone2.git"),
-            "source_commit": os.environ.get("PLANB_MATANYONE2_REF", m2.get("source_commit", "0079197")),
+            "source_commit": os.environ.get("OUTFRAME_MATANYONE2_REF", m2.get("source_commit", "0079197")),
             "hf_repository": m2.get("hf_repository", "PeiqingYang/MatAnyone2"),
-            "weights_revision": os.environ.get("PLANB_MATANYONE2_HF_REV", m2.get("weights_revision", "main")),
+            "weights_revision": os.environ.get("OUTFRAME_MATANYONE2_HF_REV", m2.get("weights_revision", "main")),
         },
         "matanyone1": {
             "repository": m1.get("repository", "https://github.com/pq-yang/MatAnyone.git"),
-            "source_commit": os.environ.get("PLANB_MATANYONE1_REF", m1.get("source_commit", "e5ddc53")),
+            "source_commit": os.environ.get("OUTFRAME_MATANYONE1_REF", m1.get("source_commit", "e5ddc53")),
             "hf_repository": m1.get("hf_repository", "PeiqingYang/MatAnyone"),
-            "weights_revision": os.environ.get("PLANB_MATANYONE1_HF_REV", m1.get("weights_revision", "main")),
+            "weights_revision": os.environ.get("OUTFRAME_MATANYONE1_HF_REV", m1.get("weights_revision", "main")),
         },
         "birefnet": {
             "repository": bf.get("repository", "ZhengPeng7/BiRefNet"),
-            "revision": os.environ.get("PLANB_BIREFNET_REV", bf.get("revision", "main")),
+            "revision": os.environ.get("OUTFRAME_BIREFNET_REV", bf.get("revision", "main")),
             "precision": bf.get("precision", "fp16"),
         },
         "sam2": {
-            "repository": os.environ.get("PLANB_SAM2_REPO", s2.get("repository", "facebook/sam2.1-hiera-small")),
-            "revision": os.environ.get("PLANB_SAM2_REV", s2.get("revision", "main")),
+            "repository": os.environ.get("OUTFRAME_SAM2_REPO", s2.get("repository", "facebook/sam2.1-hiera-small")),
+            "revision": os.environ.get("OUTFRAME_SAM2_REV", s2.get("revision", "main")),
         },
         "video_depth_anything": {
             "repository": vda.get("repository", "https://github.com/DepthAnything/Video-Depth-Anything.git"),
-            "source_ref": os.environ.get("PLANB_VDA_REF", vda.get("source_ref", "v1.3.1")),
+            "source_ref": os.environ.get("OUTFRAME_VDA_REF", vda.get("source_ref", "v1.3.1")),
             "hf_repository": vda.get("hf_repository", "depth-anything/Video-Depth-Anything-Small"),
-            "weights_revision": os.environ.get("PLANB_VDA_HF_REV", vda.get("weights_revision", "main")),
+            "weights_revision": os.environ.get("OUTFRAME_VDA_HF_REV", vda.get("weights_revision", "main")),
         },
         "raft_small": {
             "weights_enum": raft.get("weights_enum", "Raft_Small_Weights.DEFAULT"),
@@ -270,7 +284,7 @@ def load_model_lock(path=None):
         },
         "realesrgan": {
             "url": esr.get("url", "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth"),
-            "sha256": os.environ.get("PLANB_ESRGAN_SHA256") or esr.get("sha256"),
+            "sha256": os.environ.get("OUTFRAME_ESRGAN_SHA256") or esr.get("sha256"),
         },
     }
 
@@ -298,6 +312,10 @@ def resolve_pinned_deps(model_lock=None):
         "sam2_repo": lk["sam2"]["repository"],
         "sam2_rev": lk["sam2"]["revision"],
         "raft_weights": lk["raft_small"]["weights_enum"],
+        "seedvr2_repo": lk.get("seedvr2", {}).get("repository"),
+        "seedvr2_ref": lk.get("seedvr2", {}).get("source_commit"),
+        "vitmatte_repo": lk.get("vitmatte", {}).get("repository"),
+        "vitmatte_rev": lk.get("vitmatte", {}).get("revision"),
     }
 
 
@@ -314,6 +332,14 @@ def verify_file_sha256(path, expected_sha256, chunk_size=1024 * 1024):
     if expected_sha256:
         return actual.lower() == str(expected_sha256).strip().lower(), actual
     return True, actual
+
+
+LEGACY_DIMENSION_KEYS = {"fur_detail": "fine_detail"}     # v4.14.0: subject-agnostic dimension names
+
+
+def _migrate_dimension_keys(weights):
+    """Accept profiles written before v4.14.0 (e.g. "fur_detail") by mapping them to the current names."""
+    return {LEGACY_DIMENSION_KEYS.get(k, k): v for k, v in dict(weights).items()}
 
 
 def load_profile(name="standard"):
@@ -345,7 +371,7 @@ def load_profile(name="standard"):
         "target_frame_score": target_frm,
         "min_average_score": target_avg,
         "min_frame_score": target_frm,
-        "dimension_weights": dict(DEFAULT_DIMENSION_WEIGHTS, **(data.get("dimension_weights") or {})),
+        "dimension_weights": dict(DEFAULT_DIMENSION_WEIGHTS, **_migrate_dimension_keys(data.get("dimension_weights") or {})),
         "veto_thresholds": dict(DEFAULT_VETO_THRESHOLDS, **(data.get("veto_thresholds") or {})),
     }
     return out

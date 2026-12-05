@@ -1,4 +1,4 @@
-# Single source of truth: PINNED_PIP_PKGS in scripts/plan_b_render_v4.py (tests enforce they match).
+# Single source of truth: PINNED_PIP_PKGS in scripts/outframe_render.py (tests enforce they match).
 # torch / torchvision / numpy / opencv come from the Colab image (CUDA-matched); MatAnyone2 / MatAnyone are
 # installed by the script with --no-deps at the pinned commits.
 torch>=2.1.0,<3.0.0

@@ -1,5 +1,5 @@
 """
-Plan B v4.7.5 Frame-Indexed Targeted Repair & Auto-Repair Closed Loop (with Rollback + repair_history.jsonl).
+OutFrame-GG v4.7.5 Frame-Indexed Targeted Repair & Auto-Repair Closed Loop (with Rollback + repair_history.jsonl).
 
 Capabilities:
   - Strict CPU vs GPU isolation (`allow_gpu=False` NEVER triggers BiRefNet or SAM2)
@@ -389,7 +389,8 @@ def apply_frame_alpha_fixes(idx, alpha_f32, frame_bgr, rules, matte, fdir, n_fra
             if align_fn is not None:
                 aligned, _ = align_fn(g)
             else:
-                aligned = cv2.resize(g, (TARGET_W, TARGET_H), interpolation=cv2.INTER_LINEAR) if g.shape != (TARGET_H, TARGET_W) else g
+                ah, aw = a.shape[:2]
+                aligned = cv2.resize(g, (aw, ah), interpolation=cv2.INTER_LINEAR) if g.shape != (ah, aw) else g
             rep_a = aligned.astype(np.float32) / 255.0
             blend = float(np.clip(rule.get("blend", 1.0), 0.0, 1.0))
             a = np.clip(rep_a * blend + a * (1.0 - blend), 0.0, 1.0).astype(np.float32)
@@ -408,8 +409,9 @@ def apply_frame_comp_fixes(idx, comp_bgr, rules, fdir):
             img = cv2.imread(p, cv2.IMREAD_COLOR)
             if img is None:
                 raise FileNotFoundError(f"replace_frame image not readable for frame {idx}: {p}")
-            if img.shape[:2] != (TARGET_H, TARGET_W):
-                img = cv2.resize(img, (TARGET_W, TARGET_H), interpolation=cv2.INTER_LINEAR)
+            ch, cw = comp_bgr.shape[:2]
+            if img.shape[:2] != (ch, cw):
+                img = cv2.resize(img, (cw, ch), interpolation=cv2.INTER_LINEAR)
             out = img
             applied.append(f"replace_frame({os.path.basename(p)})")
     return out, applied
@@ -421,7 +423,9 @@ def export_review_cache(cache_dir, dst_dir):
     copied = []
     for name in ("stage1.done.json", "stage2.done.json", "stage3.done.json", "stage35.done.json",
                  "stage4.done.json", "stage35_birefnet_verify.json", "stage4_depth.json",
-                 "first_frame.png", "first_mask.png", "stage1_1080.mp4", "source_reuse.mp4"):
+                 "first_frame.png", "first_mask.png", "stage1_1080.mp4", "source_reuse.mp4",
+                 "stage1b.done.json", "stage1_work.mp4", "stage1b_base_1080.mp4", "source_reuse.mov",
+                 "source_reuse.mkv", "source_reuse.webm"):
         src = os.path.join(cache_dir, name)
         if os.path.isfile(src):
             shutil.copy2(src, os.path.join(dst_dir, name))
@@ -447,7 +451,9 @@ def restore_review_cache(src_dir, cache_dir, done_path_fn):
     os.makedirs(cache_dir, exist_ok=True)
     for name in ("stage1.done.json", "stage2.done.json", "stage3.done.json", "stage35.done.json",
                  "stage4.done.json", "stage35_birefnet_verify.json", "stage4_depth.json",
-                 "first_frame.png", "first_mask.png", "stage1_1080.mp4", "source_reuse.mp4"):
+                 "first_frame.png", "first_mask.png", "stage1_1080.mp4", "source_reuse.mp4",
+                 "stage1b.done.json", "stage1_work.mp4", "stage1b_base_1080.mp4", "source_reuse.mov",
+                 "source_reuse.mkv", "source_reuse.webm"):
         src = os.path.join(src_dir, name)
         if os.path.isfile(src):
             shutil.copy2(src, os.path.join(cache_dir, name))
@@ -462,6 +468,7 @@ def restore_review_cache(src_dir, cache_dir, done_path_fn):
                 tf.extractall(target_d)
     for sname, keys_to_rebase in (
         ("stage1", ("work_video", "first_frame_png")),
+        ("stage1b", ("base_video",)),
         ("stage2", ("mask_png",)),
         ("stage3", ("pha_dir",)),
         ("stage35", ("verify_json", "ref_pha_dir")),
