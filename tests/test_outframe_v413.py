@@ -211,7 +211,7 @@ class TestV413SrDetailStabilization(unittest.TestCase):
 
 class TestV413FocusPull(unittest.TestCase):
     def setUp(self):
-        h, w = r.TARGET_H, r.TARGET_W
+        h, w = r.REF_H, r.REF_W
         self.bg = _textured(h, w, 1.0, 7, 30, 220).astype(np.uint8)
         self.bg[..., 2] = 20                           # background has almost no red
         yy, xx = np.mgrid[0:h, 0:w]
@@ -238,7 +238,7 @@ class TestV413FocusPull(unittest.TestCase):
         self.assertLess(float(out[ring][:, 2].mean()), 40.0)   # red fur did not bleed into the background
 
     def test_pipeline_composite_keeps_subject_and_returns_reference(self):
-        ov = build_static_overlay("M1")
+        ov = build_static_overlay("M1", size=(r.REF_W, r.REF_H))
         res = composite_depth_3d(self.img, self.alpha, None, "M1", 0.5, obj_pop_weight=1.0, overlay=ov,
                                  focus_pull=0.6, return_overlap_px=True, return_background=True)
         self.assertEqual(len(res), 5)
@@ -263,8 +263,8 @@ class TestV413FocusPull(unittest.TestCase):
 
     def test_qc_scores_focus_pull_against_intended_background(self):
         tech = "A"
-        ov = build_static_overlay(tech)
-        border = get_frame_border_mask(tech)
+        ov = build_static_overlay(tech, size=(r.REF_W, r.REF_H))
+        border = get_frame_border_mask(tech, size=(r.REF_W, r.REF_H))
         win = ov["Fa"] <= 1e-3
         out_fp, _, eff_fp, ov_fp, ref = composite_depth_3d(
             self.img, self.alpha, None, tech, 0.5, obj_pop_weight=1.0, overlay=ov, focus_pull=1.0,
@@ -343,13 +343,15 @@ class TestV413SpecAndCacheKeys(unittest.TestCase):
         return {"source_sha256": "x", "sr_strength": 0.7, "sr_temporal": sr_temporal,
                 "probe": {"width": w, "height": h, "codec": "h264", "rotation": 0}}
 
-    def test_sr_temporal_changes_stage1_key_only_when_sr_runs(self):
-        k = lambda w, h, t: r.stage_cache_keys(self._spec(w, h, t), "matanyone2")["stage1"]  # noqa: E731
-        self.assertNotEqual(k(720, 1280, True), k(720, 1280, False))
-        self.assertEqual(k(1080, 1920, True), k(1080, 1920, False))
+    def test_sr_temporal_changes_base_plate_key_only_when_sr_runs(self):
+        k = lambda w, h, t, st="stage1b": r.stage_cache_keys(self._spec(w, h, t), "matanyone2")[st]  # noqa: E731
+        self.assertNotEqual(k(720, 1280, True), k(720, 1280, False))      # 720p source -> Real-ESRGAN base plate
+        self.assertEqual(k(1080, 1920, True), k(1080, 1920, False))       # native 1080p source -> reused
+        self.assertEqual(k(720, 1280, True, "stage1"), k(720, 1280, False, "stage1"))   # matting never re-runs
+        self.assertEqual(k(720, 1280, True, "stage2"), k(720, 1280, False, "stage2"))
 
     def test_version(self):
-        self.assertEqual(r.PIPELINE_VERSION, "4.13.0")
+        self.assertEqual(r.PIPELINE_VERSION, "4.14.0")
 
 
 if __name__ == "__main__":

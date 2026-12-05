@@ -28,6 +28,8 @@ from .config import (
     DEFAULT_BAR_RATIO,
     DEFAULT_SHADOW_DIR,
     PIPELINE_VERSION,
+    REF_H,
+    REF_W,
     TARGET_H,
     TARGET_W,
     VALID_POP_REGIONS,
@@ -35,7 +37,7 @@ from .config import (
     VALID_TECHS,
 )
 
-# Geometry constants (1080x1920)
+# Geometry constants, authored in REF units (1080x1920); every canvas size is derived from them (v4.14.0)
 F1_SCREEN = (130, 290, 950, 1630, 68)       # (x1, y1, x2, y2, radius) centered inset phone screen
 F2_WINDOW = (155, 420, 925, 1480)           # (x1, y1, x2, y2) tightened high-contrast viewfinder
 G1_WINDOW = (130, 380, 950, 1500)           # (x1, y1, x2, y2) adaptive frosted glass sharp inner window
@@ -65,10 +67,16 @@ _SHADOW_DIR_SIGN = {
 }
 
 
-def _bar_rows(bar_ratio=None):
+def _canvas(size=None):
+    """(W, H, scale) for a canvas; default = analysis canvas (TARGET)."""
+    w, h = (TARGET_W, TARGET_H) if size is None else (int(size[0]), int(size[1]))
+    return w, h, w / float(REF_W)
+
+
+def _bar_rows(bar_ratio=None, height=None):
     ratio = DEFAULT_BAR_RATIO if bar_ratio is None else float(bar_ratio)
     ratio = max(0.05, min(0.40, ratio))
-    return int(round(TARGET_H * ratio))
+    return int(round((TARGET_H if height is None else height) * ratio))
 
 
 def _fill_rounded_rect(m, xa, ya, xb, yb, rad, color=255, line_type=cv2.LINE_8):
@@ -78,16 +86,16 @@ def _fill_rounded_rect(m, xa, ya, xb, yb, rad, color=255, line_type=cv2.LINE_8):
         cv2.circle(m, (cx, cy), rad, color, -1, lineType=line_type)
 
 
-def _aa_rounded_mask(xa, ya, xb, yb, rad, ss=4):
-    """Anti-aliased rounded-rectangle coverage (supersampled), float32 0..1."""
-    m = np.zeros((TARGET_H * ss, TARGET_W * ss), dtype=np.uint8)
+def _aa_rounded_mask(xa, ya, xb, yb, rad, ss=4, w=REF_W, h=REF_H):
+    """Anti-aliased rounded-rectangle coverage (supersampled), float32 0..1 (REF canvas by default)."""
+    m = np.zeros((h * ss, w * ss), dtype=np.uint8)
     _fill_rounded_rect(m, xa * ss, ya * ss, xb * ss + ss - 1, yb * ss + ss - 1, rad * ss)
-    return cv2.resize(m, (TARGET_W, TARGET_H), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+    return cv2.resize(m, (w, h), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
 
 
-def _rotated_rect_mask(x1, y1, x2, y2, angle_deg, ss=2):
-    """Anti-aliased rotated rectangle mask (float32 0..1) centered on the rectangle midpoint."""
-    H, W = TARGET_H * ss, TARGET_W * ss
+def _rotated_rect_mask(x1, y1, x2, y2, angle_deg, ss=2, w=REF_W, h=REF_H):
+    """Anti-aliased rotated rectangle mask (float32 0..1) centered on the rectangle midpoint (REF canvas by default)."""
+    H, W = h * ss, w * ss
     cx = 0.5 * (x1 + x2) * ss
     cy = 0.5 * (y1 + y2) * ss
     rw = (x2 - x1) * ss
@@ -96,15 +104,15 @@ def _rotated_rect_mask(x1, y1, x2, y2, angle_deg, ss=2):
     pts = np.round(box).astype(np.int32)
     m = np.zeros((H, W), dtype=np.uint8)
     cv2.fillConvexPoly(m, pts, 255, lineType=cv2.LINE_AA)
-    return cv2.resize(m, (TARGET_W, TARGET_H), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+    return cv2.resize(m, (w, h), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
 
 
-def build_pop_region_mask(pop_region="all", target_h=TARGET_H, target_w=TARGET_W, feather_px=24):
+def build_pop_region_mask(pop_region="all", target_h=TARGET_H, target_w=TARGET_W, feather_px=None):
     """
     v4.7.0+ Mode D localized pop-out spatial mask (float32 HxW in [0, 1]):
       - 'all':         full frame (1.0 everywhere)
-      - 'top_only':    upper half pops out over top border (e.g. ears/head), lower half stays behind bottom bar
-      - 'bottom_only': lower half pops out over bottom border (e.g. paws), upper half stays behind top bar
+      - 'top_only':    upper half pops out over top border (e.g. head / top of an object), lower half stays behind bottom bar
+      - 'bottom_only': lower half pops out over bottom border (e.g. feet / base of an object), upper half stays behind top bar
     """
     reg = str(pop_region or "all").strip().lower()
     if reg not in VALID_POP_REGIONS:
@@ -113,6 +121,8 @@ def build_pop_region_mask(pop_region="all", target_h=TARGET_H, target_w=TARGET_W
         return None
     mid = target_h // 2
     y = np.arange(target_h, dtype=np.float32)
+    if feather_px is None:
+        feather_px = 24.0 * target_w / float(REF_W)
     half_f = max(1.0, float(feather_px))
     if reg == "top_only":
         ramp = np.clip((mid + half_f - y) / (2.0 * half_f), 0.0, 1.0)
@@ -121,19 +131,46 @@ def build_pop_region_mask(pop_region="all", target_h=TARGET_H, target_w=TARGET_W
     return np.repeat(ramp[:, None], target_w, axis=1).astype(np.float32)
 
 
-def build_static_overlay(tech, window_rgba=None, bar_ratio=None):
+_OVERLAY_ARRAY_KEYS = ("O", "Fa", "outer_mask", "bracket_alpha", "hairline_alpha",
+                       "card_border_alpha", "backdrop_mask", "inner_mask")
+
+
+def build_static_overlay(tech, window_rgba=None, bar_ratio=None, size=None):
     """
-    Build overlay descriptor for any of the 8 v4.10.0 schemes.
-    Returns dict {O: float32 HxWx3, Fa: float32 HxW, dynamic: bool, ...}.
-    For dynamic schemes (F2, G1, TP), overlay_for_frame() synthesizes the per-frame blurred outer canvas
-    while preserving Fa == 0 inside the sharp open inner window.
+    Build overlay descriptor for any of the 8 schemes on a canvas of `size` (W, H); default = analysis canvas.
+    v4.14.0: designs are drawn once at REF 1080x1920 and area-downsampled to smaller canvases (anti-aliased lines,
+    identical proportions), so the 720p analysis canvas and the 1080p delivery canvas show the same frame.
+    Returns dict {O: float32 HxWx3, Fa: float32 HxW, dynamic: bool, scale: float, ...}.
     """
-    H, W = TARGET_H, TARGET_W
+    w, h, sc = _canvas(size)
+    ref = _build_overlay_ref(tech, bar_ratio=bar_ratio)
+    ref["scale"] = sc
+    if (w, h) == (REF_W, REF_H):
+        return ref
+    out = dict(ref)
+    for k in _OVERLAY_ARRAY_KEYS:
+        if k in ref and isinstance(ref[k], np.ndarray):
+            out[k] = cv2.resize(ref[k], (w, h), interpolation=cv2.INTER_AREA).astype(np.float32)
+    if tech == "A":                                      # keep letterbox bars pixel-exact on every canvas
+        rows = _bar_rows(bar_ratio, height=h)
+        fa = np.zeros((h, w), dtype=np.float32)
+        fa[:rows, :] = 1.0
+        fa[h - rows:, :] = 1.0
+        out["Fa"], out["bar_rows"] = fa, rows
+        out["O"] = np.zeros((h, w, 3), dtype=np.float32)
+    if "blur_sigma" in out:
+        out["blur_sigma"] = float(ref["blur_sigma"]) * sc
+    return out
+
+
+def _build_overlay_ref(tech, bar_ratio=None):
+    """Overlay drawn at REF resolution (1080x1920)."""
+    H, W = REF_H, REF_W
     O = np.zeros((H, W, 3), dtype=np.float32)
     Fa = np.zeros((H, W), dtype=np.float32)
 
     if tech == "A":
-        rows = _bar_rows(bar_ratio)
+        rows = _bar_rows(bar_ratio, height=H)
         Fa[:rows, :] = 1.0
         Fa[H - rows:, :] = 1.0
         return {"O": O, "Fa": Fa, "dynamic": False, "bar_rows": rows}
@@ -271,12 +308,13 @@ def overlay_for_frame(tech, frame_bgr, overlay):
         return overlay["O"], overlay["Fa"]
 
     scene = frame_bgr.astype(np.float32)
+    fh, fw = scene.shape[:2]
     sigma = float(overlay.get("blur_sigma", 16.0))
-    # Downscale-blur-upscale for fast smooth Gaussian blur on 1080x1920
-    s = 4 if sigma >= 14.0 else 2
-    small = cv2.resize(scene, (TARGET_W // s, TARGET_H // s), interpolation=cv2.INTER_AREA)
+    # Downscale-blur-upscale for a fast smooth Gaussian blur on any canvas size
+    s = 4 if sigma >= 14.0 * fw / float(REF_W) else 2
+    small = cv2.resize(scene, (fw // s, fh // s), interpolation=cv2.INTER_AREA)
     blurred_s = cv2.GaussianBlur(small, (0, 0), sigma / float(s))
-    blurred = cv2.resize(blurred_s, (TARGET_W, TARGET_H), interpolation=cv2.INTER_LINEAR)
+    blurred = cv2.resize(blurred_s, (fw, fh), interpolation=cv2.INTER_LINEAR)
 
     if tech == "F2":
         dim_f = float(overlay.get("dim_factor", 0.50))
@@ -318,14 +356,24 @@ def make_viewfinder_overlay(frame_bgr):
     return np.clip(frame_bgr.astype(np.float32) * (1 - fa) + O * fa + 0.5, 0, 255).astype(np.uint8)
 
 
-def get_frame_border_mask(tech, window_rgba=None, bar_ratio=None):
-    """Boolean mask of virtual frame / border pixels (pop-out is measured only here)."""
-    mask = np.zeros((TARGET_H, TARGET_W), dtype=bool)
+def get_frame_border_mask(tech, window_rgba=None, bar_ratio=None, size=None):
+    """Boolean mask of virtual frame / border pixels (pop-out is measured only here) on a canvas of `size`."""
+    w, h, _ = _canvas(size)
     if tech == "A":
-        rows = _bar_rows(bar_ratio)
+        mask = np.zeros((h, w), dtype=bool)
+        rows = _bar_rows(bar_ratio, height=h)
         mask[:rows, :] = True
-        mask[TARGET_H - rows:, :] = True
+        mask[h - rows:, :] = True
         return mask
+    ref = _border_mask_ref(tech, bar_ratio=bar_ratio)
+    if (w, h) == (REF_W, REF_H):
+        return ref
+    return cv2.resize(ref.astype(np.float32), (w, h), interpolation=cv2.INTER_AREA) >= 0.5
+
+
+def _border_mask_ref(tech, bar_ratio=None):
+    TARGET_H, TARGET_W = REF_H, REF_W                    # noqa: N806 (geometry is authored at REF)
+    mask = np.zeros((TARGET_H, TARGET_W), dtype=bool)
     if tech == "F1":
         x1, y1, x2, y2, r = F1_SCREEN
         inner = np.zeros((TARGET_H, TARGET_W), dtype=np.uint8)
@@ -372,12 +420,13 @@ def _blur_fusion_step(image, F, B, alpha, r):
     return np.clip(F, 0.0, 1.0), blurred_B
 
 
-def estimate_foreground(image_bgr_u8, alpha):
+def estimate_foreground(image_bgr_u8, alpha, scale=None):
     """Forte & Pitie (2021) approximate fast foreground colour estimation (two-pass blur fusion). Float 0..255."""
     img = image_bgr_u8.astype(np.float32) / 255.0
     a = alpha.astype(np.float32)
-    F, B = _blur_fusion_step(img, img, img, a, 90)
-    F, _ = _blur_fusion_step(img, F, B, a, 6)
+    k = float(scale) if scale is not None else 1.0
+    F, B = _blur_fusion_step(img, img, img, a, max(3, int(round(90 * k))))
+    F, _ = _blur_fusion_step(img, F, B, a, max(2, int(round(6 * k))))
     return F * 255.0
 
 
@@ -404,20 +453,22 @@ def apply_dual_layer_shadow(O, eff_a, tech, pop_drive, shadow_dir=DEFAULT_SHADOW
         raise ValueError(f"Unsupported shadow_dir '{sdir}' (valid: {VALID_SHADOW_DIRS})")
     sx, sy = _SHADOW_DIR_SIGN[sdir]
     contact_k, drop_k = _SHADOW_STRENGTH.get(tech, (0.24, 0.20))
+    h, w = eff_a.shape[:2]
+    k = w / float(REF_W)                               # offsets/blur authored in REF px
 
     # Layer 1: tight contact shadow
-    M_contact = np.float32([[1.0, 0.0, sx * 2.0], [0.0, 1.0, sy * 4.0]])
+    M_contact = np.float32([[1.0, 0.0, sx * 2.0 * k], [0.0, 1.0, sy * 4.0 * k]])
     sh_contact = cv2.GaussianBlur(
-        cv2.warpAffine(eff_a, M_contact, (TARGET_W, TARGET_H)), (0, 0), 3.5
+        cv2.warpAffine(eff_a, M_contact, (w, h)), (0, 0), 3.5 * k
     )
 
     # Layer 2: dynamic floating drop shadow scaling with pop_drive
-    dx_drop = sx * (8.0 + 10.0 * pop_drive)
-    dy_drop = sy * (12.0 + 14.0 * pop_drive)
-    sigma_drop = 14.0 + 8.0 * pop_drive
+    dx_drop = sx * (8.0 + 10.0 * pop_drive) * k
+    dy_drop = sy * (12.0 + 14.0 * pop_drive) * k
+    sigma_drop = (14.0 + 8.0 * pop_drive) * k
     M_drop = np.float32([[1.0, 0.0, dx_drop], [0.0, 1.0, dy_drop]])
     sh_drop = cv2.GaussianBlur(
-        cv2.warpAffine(eff_a, M_drop, (TARGET_W, TARGET_H)), (0, 0), sigma_drop
+        cv2.warpAffine(eff_a, M_drop, (w, h)), (0, 0), sigma_drop
     )
 
     atten = np.clip(sh_contact * contact_k + sh_drop * drop_k, 0.0, 0.55)
@@ -428,8 +479,8 @@ def clean_border_alpha(eff_a, region, low=0.12, high=0.28):
     """
     Border Alpha Clean Gate (Fix #1):
       - Inside the frame/black-bar region (Fa > 1e-3), snaps low semi-transparent haze (<= low) to 0.0
-        and smoothly ramps (low..high) so thin background slits and mottled fur halos never bleed into
-        pure black bars while preserving crisp fur edges above `high`.
+        and smoothly ramps (low..high) so thin background slits and mottled soft-edge halos never bleed into
+        pure black bars while preserving crisp soft edges above `high`.
       - Open-window pixels (~region) remain bit-identically untouched.
     """
     low = float(max(0.0, min(0.5, low)))
@@ -444,7 +495,7 @@ def clean_border_alpha(eff_a, region, low=0.12, high=0.28):
 
 
 FOCUS_PULL_DEFAULT = 0.6          # [focus_pull] 0 = off, 1 = strongest; scaled by the eased pop weight per frame
-FOCUS_PULL_SIGMA_MAX = 5.0        # px at 1080x1920 when focus_pull * pop == 1
+FOCUS_PULL_SIGMA_MAX = 5.0        # REF px (1080-wide) when focus_pull * pop == 1; scaled to the canvas
 FOCUS_PULL_DIM_MAX = 0.10         # background brightness reduction when focus_pull * pop == 1
 
 
@@ -467,10 +518,10 @@ def focus_pull_schedule(pop_weights, fps, ramp_sec=0.4):
 
 def focus_pull_background(frame_bgr, alpha_f32, amount, sigma_max=FOCUS_PULL_SIGMA_MAX, dim_max=FOCUS_PULL_DIM_MAX):
     """
-    v4.13.0 pop-moment focus pull: defocus and slightly dim everything that is NOT the subject, so the cat reads as
+    v4.13.0 pop-moment focus pull: defocus and slightly dim everything that is NOT the subject, so the subject reads as
     being in front of the frame (depth-of-field + brightness separation cues).
-      - Subject-excluded normalized convolution: blur(scene * (1-a)) / blur(1-a), so fur colour never bleeds into the
-        blurred background (no halo around ears/whiskers).
+      - Subject-excluded normalized convolution: blur(scene * (1-a)) / blur(1-a), so subject colour never bleeds into the
+        blurred background (no halo around thin parts or fine strands).
       - Computed at half resolution (the result is a blur anyway).
       - Returns float32 BGR; pixels with alpha == 1 are returned unchanged.
     """
@@ -479,6 +530,7 @@ def focus_pull_background(frame_bgr, alpha_f32, amount, sigma_max=FOCUS_PULL_SIG
     if amt <= 0.01:
         return scene
     h, w = alpha_f32.shape
+    sigma_max = sigma_max * w / float(REF_W)            # authored in REF px
     a = np.clip(alpha_f32.astype(np.float32), 0.0, 1.0)
     wbg = 1.0 - a
     hw, hh = w // 2, h // 2
@@ -509,20 +561,23 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
     border alpha clean gate (prevents hazy leaks in black bars), and optional localized pop_region_mask.
     Returns (out_bgr, border_overlap_ratio, eff_a[, overlap_px]).
     """
-    assert frame_bgr.shape == (TARGET_H, TARGET_W, 3), f"Unexpected frame shape: {frame_bgr.shape}"
+    assert frame_bgr.ndim == 3 and frame_bgr.shape[2] == 3, f"Unexpected frame shape: {frame_bgr.shape}"
+    CH, CW = frame_bgr.shape[:2]                        # canvas: 720x1280 analysis or 1080x1920 delivery
+    k = CW / float(REF_W)
     if tech not in VALID_TECHS:
         raise ValueError(f"Unsupported tech '{tech}' in v{PIPELINE_VERSION} (valid: {VALID_TECHS})")
-    if alpha_f32.shape != (TARGET_H, TARGET_W):
-        alpha_f32 = cv2.resize(alpha_f32.astype(np.float32), (TARGET_W, TARGET_H), interpolation=cv2.INTER_LINEAR)
+    if alpha_f32.shape != (CH, CW):
+        alpha_f32 = cv2.resize(alpha_f32.astype(np.float32), (CW, CH), interpolation=cv2.INTER_LINEAR)
     if overlay is None:
-        overlay = build_static_overlay(tech, bar_ratio=bar_ratio)
+        overlay = build_static_overlay(tech, bar_ratio=bar_ratio, size=(CW, CH))
+    assert overlay["Fa"].shape == (CH, CW), f"Overlay canvas {overlay['Fa'].shape} != frame canvas {(CH, CW)}"
     O, Fa = overlay_for_frame(tech, frame_bgr, overlay)
 
     if obj_pop_weight is not None:
         eff_a = np.clip(alpha_f32 * float(obj_pop_weight), 0.0, 1.0).astype(np.float32)
     else:
-        depth_1080 = cv2.resize(depth_f32, (TARGET_W, TARGET_H), interpolation=cv2.INTER_LINEAR)
-        eff_a = np.clip(alpha_f32 * np.clip((depth_1080 - (z_thresh - 0.04)) / 0.08, 0.0, 1.0), 0.0, 1.0).astype(np.float32)
+        depth_c = cv2.resize(depth_f32, (CW, CH), interpolation=cv2.INTER_LINEAR)
+        eff_a = np.clip(alpha_f32 * np.clip((depth_c - (z_thresh - 0.04)) / 0.08, 0.0, 1.0), 0.0, 1.0).astype(np.float32)
 
     if pop_region_mask is not None:
         eff_a = np.clip(eff_a * pop_region_mask, 0.0, 1.0).astype(np.float32)
@@ -532,7 +587,7 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
         eff_a = clean_border_alpha(eff_a, region, low=border_alpha_low, high=border_alpha_high)
 
     if border_mask is None:
-        border_mask = get_frame_border_mask(tech, bar_ratio=bar_ratio)
+        border_mask = get_frame_border_mask(tech, bar_ratio=bar_ratio, size=(CW, CH))
     overlap_px = int(np.sum((eff_a > 0.5) & border_mask))
     border_px = int(border_mask.sum())
     border_overlap_ratio = overlap_px / float(border_px) if border_px else 0.0
@@ -550,10 +605,10 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
     if decontaminate and np.any(hit):
         fg = scene.copy()
         ys, xs = np.where(hit)
-        pad = 120
-        y0, y1 = max(0, ys.min() - pad), min(TARGET_H, ys.max() + pad + 1)
-        x0, x1 = max(0, xs.min() - pad), min(TARGET_W, xs.max() + pad + 1)
-        est_fg = estimate_foreground(frame_bgr[y0:y1, x0:x1], alpha_f32[y0:y1, x0:x1])
+        pad = int(round(120 * k))
+        y0, y1 = max(0, ys.min() - pad), min(CH, ys.max() + pad + 1)
+        x0, x1 = max(0, xs.min() - pad), min(CW, xs.max() + pad + 1)
+        est_fg = estimate_foreground(frame_bgr[y0:y1, x0:x1], alpha_f32[y0:y1, x0:x1], scale=k)
         use_est = (eff_a[y0:y1, x0:x1] > min_a)[:, :, None]
         fg[y0:y1, x0:x1] = np.where(use_est, est_fg, scene[y0:y1, x0:x1])
 

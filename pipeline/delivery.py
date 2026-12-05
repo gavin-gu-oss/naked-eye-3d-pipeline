@@ -8,7 +8,7 @@ import shutil
 import cv2
 import numpy as np
 
-from .config import TARGET_H, TARGET_W
+from .config import DELIVERY_H, DELIVERY_W, REF_W, TARGET_H, TARGET_W
 
 BGM_GAIN_DB = -15.0
 TARGET_LUFS = -16.0
@@ -17,8 +17,9 @@ TARGET_TP_DB = -2.0
 LIMITER_DB = -3.0
 MAX_TRUE_PEAK_DBTP = -1.0
 
-COVER_H = 1440
-COVER_OFFSETS = list(range(0, TARGET_H - COVER_H + 1, 40))
+COVER_H_DELIVERY = 1440                                      # 3:4 cover on the 1080-wide deliverable
+COVER_H = int(round(COVER_H_DELIVERY * TARGET_W / float(DELIVERY_W)))   # same 3:4 window on the analysis canvas
+COVER_OFFSETS = list(range(0, TARGET_H - COVER_H + 1, max(1, int(round(40 * TARGET_W / float(REF_W))))))
 
 
 def final_video_encode_args(crf=17, preset="slow"):
@@ -102,7 +103,12 @@ def build_cover_windows(dur_sec, cover_t=None, custom_window=None):
 
 
 def score_cover_crops(comp_bgr, alpha_f, eff_a, border_mask, tech, s=4):
-    hs, ws = TARGET_H // s, TARGET_W // s
+    CH, CW = comp_bgr.shape[:2]                          # canvas-agnostic (720p analysis or 1080p reference)
+    k = CW / float(REF_W)
+    cover_h = int(round(COVER_H_DELIVERY * CW / float(DELIVERY_W)))
+    offsets = COVER_OFFSETS if (CH, CW) == (TARGET_H, TARGET_W) else \
+        list(range(0, CH - cover_h + 1, max(1, int(round(40 * k)))))
+    hs, ws = CH // s, CW // s
     gray = cv2.cvtColor(cv2.resize(comp_bgr, (ws, hs), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
     lap = cv2.Laplacian(gray, cv2.CV_64F)
     a = cv2.resize(alpha_f.astype(np.float32), (ws, hs), interpolation=cv2.INTER_AREA) if alpha_f is not None else None
@@ -110,9 +116,9 @@ def score_cover_crops(comp_bgr, alpha_f, eff_a, border_mask, tech, s=4):
     if eff_a is not None and border_mask is not None:
         pop = (cv2.resize(eff_a, (ws, hs), interpolation=cv2.INTER_AREA) > 0.5) & \
               (cv2.resize(border_mask.astype(np.uint8), (ws, hs), interpolation=cv2.INTER_NEAREST) > 0)
-    ch = COVER_H // s
+    ch = cover_h // s
     best = None
-    for y in COVER_OFFSETS:
+    for y in offsets:
         ys = y // s
         crop_lap = lap[ys:ys + ch]
         if a is not None and np.any(a[ys:ys + ch] > 0.5):
@@ -126,15 +132,15 @@ def score_cover_crops(comp_bgr, alpha_f, eff_a, border_mask, tech, s=4):
             cut_bottom_frac = float(a[ys + ch:].sum() / max(1.0, a.sum())) if ys + ch < hs else 0.0
         else:
             sharp, cut_top, cut_bottom_frac = float(crop_lap.var()), 0.0, 0.0
-        vis_pop = float(pop[ys:ys + ch].sum() * s * s) if pop is not None else 0.0
-        ear = max(0.30, 1.0 - 4.0 * cut_top)
+        vis_pop = float(pop[ys:ys + ch].sum() * s * s) / (k * k) if pop is not None else 0.0
+        top_ok = max(0.30, 1.0 - 4.0 * cut_top)      # subject top (head / ears / handle) not sliced by the crop
         body = max(0.5, 1.0 - cut_bottom_frac)
         pop_mult = 0.25 + 6.0 * min(1.0, vis_pop / 60000.0)
-        score = sharp * pop_mult * ear * body
+        score = sharp * pop_mult * top_ok * body
         if best is None or score > best[0]:
             best = (score, y, {"score": round(score, 3), "crop_y": y, "eye_sharpness": round(sharp, 3),
                                "visible_pop_px": int(vis_pop), "top_cut_ratio": round(cut_top, 4),
-                               "ear_intact_factor": round(ear, 3), "body_kept_factor": round(body, 3)})
+                               "top_intact_factor": round(top_ok, 3), "body_kept_factor": round(body, 3)})
     return best
 
 

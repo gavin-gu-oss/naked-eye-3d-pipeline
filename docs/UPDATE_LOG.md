@@ -14,6 +14,21 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-12-05 18:00] v4.14.0 升级：720p 全流程分析 + 分层放大 1080p 交付 + 通用主体
+- **更新时间**：2026-12-05 18:00（UTC+8）
+- **更新人**：Claude（按顾朋 2026-12-05 17:06 拍板"折中方案：720p 处理，最后分层放大再合成"及"不强调猫，可复用到所有动物和物体"实施）
+- **版本 / Commit**：`v4.14.0`（分支 `feat/v4.13.0-quality-stability`，基于 v4.13.0 提交）
+- **更新内容**：
+  1. **分辨率模型**：分析画布 720×1280、交付 1080×1920、几何与阈值以 1080 参考单位编写并自动换算（`pipeline/config.py`、`pipeline/overlays.py`、`pipeline/qc.py`、`pipeline/delivery.py`）。
+  2. **Stage 1 / 1b**：720p 工作视频与 1080p 底片分开生成、分开缓存；超分参数只影响 Stage 1b。
+  3. **分层交付**：新增 `pipeline/upscale.py`（导向放大抠图、16 位图层读写）；Stage 5 先在 720p 审片修复，再在 1080p 用底片 + 放大抠图 + 原生框合成一次、编码一次；无修复时跳过第二遍分析。
+  4. **通用主体**：`fur_detail` → `fine_detail`（旧 profile 兼容）、`ear_intact_factor` → `top_intact_factor`、`clean_cat_alpha` → `clean_subject_alpha`；README、SKILL、注释改为通用表述。
+  5. **修复**：非超分路径不导入 torch；帧修复按图层尺寸对齐；无 GPU 时 Stage 1b 明确报错。
+- **更新原因**：提速（分析环节像素量降到 44%）并保持交付画质（框 1080 原生绘制、底片只对干净源片超分、抠图边缘按底片导向放大）；项目定位为可复用于任意主体的开源管线。
+- **变更文件**：`pipeline/config.py`、`pipeline/overlays.py`、`pipeline/qc.py`、`pipeline/delivery.py`、`pipeline/repair.py`、`pipeline/matting.py`、`pipeline/temporal.py`、`pipeline/upscale.py`（新）、`pipeline/__init__.py`、`scripts/outframe_render.py`、`profiles/*.json`、`tests/*.py`、`tests/test_outframe_v414.py`（新）、`README.md`、`SKILL.md`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`、`notebooks/OutFrame_GG_Colab_Runner.ipynb`
+- **影响范围与回滚点**：所有集数的 Stage 1–4 缓存失效一次（抠图在 720p 重跑，GPU 成本一次性）；`render_key` 随版本变化，已交付成片不会被静默复用。新增子进程阶段 `stage1b`，Modal / Colab 用同一 CLI，无需改通道配置。`--patch-frames` 需要 `_review_cache` 中带 Stage 1b 底片（已加入导出清单）。回滚点：v4.13.0 提交。
+- **验收状态**：CI 等价环境（无 torch）128 项通过、1 项按设计跳过；同一 720p 合成源片 v4.13 / v4.14 端到端 A/B（A、M1 框）通过，合成+质检阶段提速 39–46%；导向放大在毛发类边缘上经 Real-ESRGAN 真实底片（CPU 实跑）验证优于双线性。**尚未在 GPU 上用真实片源实跑**，建议先跑 `3D-08` 单集对比 v4.12 成片。
+
 ### [2026-12-05 17:10] v4.13.0 升级：项目更名 OutFrame-GG + 成片色彩修正 + 毛边/超分时序稳定 + 破框焦点转移
 - **更新时间**：2026-12-05 17:10（UTC+8）
 - **更新人**：Claude（按顾朋 2026-12-05 指令"在效果、质量和成片稳定性上做提升"实施）

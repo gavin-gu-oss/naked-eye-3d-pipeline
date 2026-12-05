@@ -44,14 +44,14 @@ modal_driver_mod = _load_driver("outframe_modal_driver", os.path.join("drivers",
 @unittest.skipUnless(HAS_CV2, "opencv-python not installed")
 class TestOverlaysAndShadowsV410(unittest.TestCase):
     def test_all_8_schemes_build_composite_and_preserve_center_window(self):
-        H, W = r.TARGET_H, r.TARGET_W
+        H, W = r.REF_H, r.REF_W
         scene = np.full((H, W, 3), 132, dtype=np.uint8)
         alpha = np.zeros((H, W), dtype=np.float32)
         alpha[200:1700, 220:860] = 1.0  # spans both vertical B2 bars (x=270, 810) and top/bottom/side borders
 
         for tech in p_cfg.VALID_TECHS:
-            ov = r.build_static_overlay(tech)
-            bm = r.get_frame_border_mask(tech)
+            ov = r.build_static_overlay(tech, size=(r.REF_W, r.REF_H))
+            bm = r.get_frame_border_mask(tech, size=(r.REF_W, r.REF_H))
             self.assertEqual(bm.shape, (H, W))
             self.assertTrue(bool(bm.any()), tech)
             out, ratio, eff_a, ov_px = r.composite_depth_3d(
@@ -66,15 +66,15 @@ class TestOverlaysAndShadowsV410(unittest.TestCase):
             np.testing.assert_array_equal(out[open_mask], scene[open_mask], err_msg=f"open window altered for {tech}")
 
     def test_bar_ratio_customizes_scheme_a(self):
-        ov_default = r.build_static_overlay("A")
-        ov_narrow = r.build_static_overlay("A", bar_ratio=0.15)
-        self.assertEqual(ov_default["bar_rows"], int(round(r.TARGET_H * 0.218)))
-        self.assertEqual(ov_narrow["bar_rows"], int(round(r.TARGET_H * 0.15)))
+        ov_default = r.build_static_overlay("A", size=(r.REF_W, r.REF_H))
+        ov_narrow = r.build_static_overlay("A", bar_ratio=0.15, size=(r.REF_W, r.REF_H))
+        self.assertEqual(ov_default["bar_rows"], int(round(r.REF_H * 0.218)))
+        self.assertEqual(ov_narrow["bar_rows"], int(round(r.REF_H * 0.15)))
         self.assertEqual(float(ov_narrow["Fa"][300, 500]), 0.0)
         self.assertEqual(float(ov_default["Fa"][300, 500]), 1.0)
 
     def test_dual_layer_shadow_darkens_non_a_border_and_respects_shadow_dir(self):
-        H, W = r.TARGET_H, r.TARGET_W
+        H, W = r.REF_H, r.REF_W
         scene = np.full((H, W, 3), 140, dtype=np.uint8)
         alpha = np.zeros((H, W), dtype=np.float32)
         alpha[300:1200, 340:740] = 1.0
@@ -101,7 +101,7 @@ class TestOverlaysAndShadowsV410(unittest.TestCase):
 
 class TestThreeChannelSchedulerV410(unittest.TestCase):
     def test_channel_specs_and_output_filenames(self):
-        self.assertEqual(p_cfg.PIPELINE_VERSION, "4.13.0")
+        self.assertEqual(p_cfg.PIPELINE_VERSION, "4.14.0")
         self.assertEqual(p_cfg.CHANNELS, ("modal", "colab", "kaggle"))
         self.assertEqual(p_cfg.MODAL_MONTHLY_BUDGET_USD, 30.0)
         self.assertEqual(p_cfg.channel_output_filename("3D-08", "colab"), "3D-08-最终剪辑版-B块.mp4")

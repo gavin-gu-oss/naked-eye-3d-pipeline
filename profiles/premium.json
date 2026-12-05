@@ -21,7 +21,7 @@
     "background_false_positive": 0.10,
     "subject_miss": 0.10,
     "edge_precision": 0.10,
-    "fur_detail": 0.10,
+    "fine_detail": 0.10,
     "temporal_consistency": 0.15,
     "popout_accuracy": 0.10,
     "spatial_occlusion": 0.05,

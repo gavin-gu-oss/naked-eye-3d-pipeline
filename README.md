@@ -5,14 +5,20 @@
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/gavin-gu-oss/naked-eye-3d-pipeline/blob/main/notebooks/OutFrame_GG_Colab_Runner.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-End-to-end **Naked-Eye 3D** pet short-video production skill and cinema-grade GPU post-production pipeline (**OutFrame-GG v4.13.0 — Three-Platform Render Channels, 8-Scheme Overlay Engine, Temporal Stability & Focus Pull**). See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU post-production pipeline (**OutFrame-GG v4.14.0 — 720p analysis, layered 1080p delivery, three-platform render channels, 8-scheme overlay engine**). It is subject-agnostic: any animal or object that can be matted can break out of the frame. See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+
+## What's New in OutFrame-GG v4.14.0 (2026-12-05)
+
+- **720p analysis, layered 1080p delivery**: matting, verification, depth, compositing, 12D QC and auto-repair all run on a 720x1280 canvas. The 1080x1920 deliverable is rebuilt once from three separately upscaled layers: a Stage 1b base plate (native 1080p sources reused; smaller sources super-resolved with Real-ESRGAN), the final matte guided-upsampled against that base plate, and the frame overlay drawn natively at 1080. Overlay designs and QC thresholds are authored in 1080 reference units and scaled automatically, so profiles keep their meaning.
+- **Faster**: on the CPU test harness the compositing/QC stage takes 39–46% less time; when auto-repair accepts no change the deliverable is rendered straight from the audited layers.
+- **Subject-agnostic**: QC dimension `fur_detail` is now `fine_detail` (old profiles still load), cover metric `ear_intact_factor` is now `top_intact_factor`, and docs/skill rules no longer assume a particular animal.
 
 ## What's New in OutFrame-GG v4.13.0 (2026-12-05)
 
 - **Renamed from "Plan B" to OutFrame-GG**: `scripts/outframe_render.py`, `notebooks/OutFrame_GG_Colab_Runner.ipynb`, episode config `outframe_config.json`, env vars `OUTFRAME_*`, Modal app `outframe-gg` with Volumes `outframe-sources` / `outframe-outputs` / `outframe-bgm`. Legacy `planb_config.json` and `_planb_batch_state.json` are still read. Migrate existing data once with `python3 drivers/migrate_legacy_names.py --base-dir <series folder> --apply` and `modal volume rename planb-sources outframe-sources` (same for `-outputs`, `-bgm`), then `modal deploy pipeline/modal_app.py`.
 
 - **Correct colours on phones**: the final MP4 is now converted with the BT.709 matrix and tagged `bt709` (earlier versions used ffmpeg's default BT.601 matrix untagged, so phones showed greens/reds noticeably darker). `aq-mode=3` reduces banding in shadows and black-bar edges.
-- **Fur-edge temporal stability** (`pipeline/temporal.py`, `temporal_alpha_flow`, `temporal_alpha_weight`): object-motion optical flow aligns the previous matte to the current frame and blends it only inside the soft fur band, so edges boil less while the cat walks toward the camera; solid interior and clean background are untouched.
+- **Soft-edge temporal stability** (`pipeline/temporal.py`, `temporal_alpha_flow`, `temporal_alpha_weight`): object-motion optical flow aligns the previous matte to the current frame and blends it only inside the soft edge band, so edges boil less while the subject walks toward the camera; solid interior and clean background are untouched.
 - **Super-resolution shimmer reduction** (`sr_temporal`): the Real-ESRGAN detail layer is averaged across frames on static pixels (720p sources run Real-ESRGAN every time).
 - **Pop-moment focus pull** (`focus_pull`, 0–1, default `0.6`): while the subject breaks out of the frame the in-window background softly defocuses and dims, adding depth-of-field and brightness separation cues. QC compares against the intended background, so the effect is not scored as a defect.
 
@@ -24,7 +30,7 @@ End-to-end **Naked-Eye 3D** pet short-video production skill and cinema-grade GP
 
 ## What Makes OutFrame-GG v4.10 Different
 
-Most AI naked-eye 3D videos bake borders into the video generator prompt, causing warped bars, flickering fur, and blurry compression. OutFrame-GG strictly separates **clean borderless generation (Block A)** from **lossless GPU 3D compositing + 100% all-frame cross-verified QC & auto-repair (Block B)**. **NVIDIA L4 is the minimum** for full renders (pure CPU `--patch-frames` requires 0 GPU).
+Most AI naked-eye 3D videos bake borders into the video generator prompt, causing warped bars, flickering edges, and blurry compression. OutFrame-GG strictly separates **clean borderless generation (Block A)** from **lossless GPU 3D compositing + 100% all-frame cross-verified QC & auto-repair (Block B)**. **NVIDIA L4 is the minimum** for full renders (pure CPU `--patch-frames` requires 0 GPU).
 
 1. **6-Module `pipeline/` Architecture + Quality Profiles (v4.7)**:
    - Clean separation across `pipeline/config.py`, `pipeline/overlays.py`, `pipeline/matting.py`, `pipeline/qc.py`, `pipeline/repair.py`, and `pipeline/delivery.py` while keeping `scripts/outframe_render.py` 100% backward-compatible as unified CLI entry.
@@ -35,7 +41,7 @@ Most AI naked-eye 3D videos bake borders into the video generator prompt, causin
    - **On-Demand Depth Skipping (v4.7)**: Automatically skips Stage 4 Video-Depth-Anything when `pop_t`, `pop_frame_start`, or `pop_trigger="border_touch"` is configured.
 3. **Production vs. Verification Model Separation + RAFT Optical Flow (v4.7)**:
    - **Stage 3 (Production)**: [pq-yang/MatAnyone2](https://github.com/pq-yang/MatAnyone2) `0079197` streaming lossless PNG mattes (`DiskMatteSource`, O(1) RAM).
-   - **Stage 3.5 (Independent Verification)**: [ZhengPeng7/BiRefNet](https://github.com/zhengpeng7/birefnet) `1024x1024` FP16 batched cross-check (`--birefnet-verify`, 0 new pip deps) catching persistent missing ears/paws & background false positives.
+   - **Stage 3.5 (Independent Verification)**: [ZhengPeng7/BiRefNet](https://github.com/zhengpeng7/birefnet) `1024x1024` FP16 batched cross-check (`--birefnet-verify`, 0 new pip deps) catching persistent missing thin parts & background false positives.
    - **Optical-Flow Temporal Audit**: `torchvision.models.optical_flow.raft_small` in native **FP32** on CUDA GPU (0 new pip deps, avoiding cuDNN `grid_sample` FP16/FP32 mismatch; CPU fallback: OpenCV `DISOpticalFlow`) with on-demand forward-backward occlusion & scene-cut verification.
 4. **12-Dimension S/A/B/C/D Veto-First Scorecard & 100% Numbered Review Pack (v4.7)**:
    - Every frame (`#000`–`#N-1`) is scored across 12 interpretable dimensions with non-blocking severity flags (severe defects flag `D / FAIL` for repair priority without blocking final MP4 delivery), 4 explicit coverage metrics, `{ep}-frame-qc.json`, `{ep}-quality-summary.json`, 8×5 numbered review sheets (`{ep}-全帧复核/sheet_*.jpg`), and full-res `[Raw | Alpha | Composited]` suspect triptychs.
@@ -61,9 +67,9 @@ Most AI naked-eye 3D videos bake borders into the video generator prompt, causin
 | `pop_frame_start` / `pop_frame_end` | Exact frame-index pop-out window (skips Stage 4 depth) |
 | `pop_allow_retreat` | Allow the subject to go back behind the frame (default `false`) |
 | `pop_ramp_sec` | Pop transition length (default `0.12`; `0` = instant) |
-| `sr_strength` | Real-ESRGAN vs bicubic blend `0`..`1` (default `0.7`; `0` = no SR model) |
+| `sr_strength` | Stage 1b base plate: Real-ESRGAN vs bicubic blend `0`..`1` (default `0.7`; `0` = plain bicubic, chosen explicitly) |
 | `sr_temporal` | Stabilize the Real-ESRGAN detail layer across frames (default `true`) |
-| `temporal_alpha_flow` / `temporal_alpha_weight` | Object-motion flow smoothing of the fur edge band (default `true` / `0.5`) |
+| `temporal_alpha_flow` / `temporal_alpha_weight` | Object-motion flow smoothing of the soft edge band (default `true` / `0.5`) |
 | `focus_pull` | Pop-moment background defocus + dim strength `0`..`1` (default `0.6`; `0` = off) |
 | `loudnorm_enabled` / `target_lufs` | Unified loudness normalization (default `true` / `-16.0`) |
 | `composite_linear` | Composite in linear light (default `false`, for A/B comparison) |
@@ -95,7 +101,8 @@ naked-eye-3d-pipeline/
 │   ├── matting.py                            # Stage 3.5 BiRefNet independent cross-check & lazy SAM2 anomaly relocator
 │   ├── qc.py                                 # RAFT/DIS optical flow, 12D S/A/B/C/D veto-first scorecard & review sheets
 │   ├── repair.py                             # Span merging, auto-repair planner, rollback guard & repair_history.jsonl
-│   ├── temporal.py                           # v4.13 fur-edge flow stabilizer & SR detail stabilization
+│   ├── temporal.py                           # v4.13 soft-edge flow stabilizer & SR detail stabilization
+│   ├── upscale.py                            # v4.14 guided matte upsampling & 16-bit layer I/O for 1080p delivery
 │   ├── delivery.py                           # -16 LUFS audio graph, BT.709 final encode, 3:4 cover & atomic promotion
 │   └── modal_app.py                          # Modal Serverless 3rd render channel (L4 GPU, 3 Volumes, $30/mo cap)
 ├── drivers/
@@ -133,7 +140,7 @@ naked-eye-3d-pipeline/
 | Code | Technique | Visual Effect |
 | --- | --- | --- |
 | `A` | Top/Bottom `#000000` Letterbox (`bar_ratio=0.218`) | Cinema widescreen dual pop-out (configurable bar height, no shadow) |
-| `F1` | Centered Inset Rounded Phone Bezel | Inset screen inside dark charcoal outer canvas; ears/paws break out cleanly |
+| `F1` | Centered Inset Rounded Phone Bezel | Inset screen inside dark charcoal outer canvas; the subject breaks out cleanly |
 | `F2` | Tightened High-Contrast 4-Corner Viewfinder | 50% dim + subtle blur + bold 9px white L-brackets |
 | `G1` | Adaptive Frosted Glass Frame | Dynamic outer Gaussian blur + ~20% dim + 3px translucent glass hairline |
 | `M1` | Museum Warm Oat-Gray Matte (`#EAE6DF`) | Gallery paper border + thin inner bevel double-line + strong physical shadow |

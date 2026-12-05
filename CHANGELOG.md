@@ -5,6 +5,26 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.14.0] - 2026-12-05
+
+### Changed — 720p analysis, layered 1080p delivery
+- **全部分析环节改在 720×1280 画布**：抠图、复核、深度、合成、12 维质检、自动修复都在 720p 上做（`TARGET_W/H` = `WORK_W/H`）。框的设计与质检像素阈值仍按 1080 参考尺寸编写（`REF_W/H`），自动换算：框先在 1080 画好再面积缩放；质检面积类指标除以 k²、长度类除以 k，报告口径与旧版一致，profiles 不用改。
+- **Stage 1 拆成两步**：Stage 1 只做 720p 工作视频（720p 源片直接复用，大于 720p 的缩小，从不超分）；新增 Stage 1b 生成 1080p 底片（1080p 源片直接复用，更小的源片才用 Real-ESRGAN，带细节时序稳定）。改 `sr_strength` 只重跑 Stage 1b，不重跑抠图。
+- **分层放大再合成（`pipeline/upscale.py`）**：最终成片在 1080×1920 上合成一次——Stage 1b 底片 + 最终抠图用导向滤波放大（以底片为引导）+ 框在 1080 原生绘制，然后一次编码。封面从 1080 成片截取。自动修复没有采纳任何改动时，直接用审过的图层出片，不再重跑一遍 720p 分析。
+- **实测（CPU 测试桩，48 帧，同一 720p 源片）**：合成+质检阶段耗时 A 框 38.8→20.9 秒（-46%），M1 框 45.9→27.8 秒（-39%）。GPU 模型阶段（抠图等）按像素量估计同样受益，未实测。
+- **抠图放大方式（合成真值测试）**：毛发类高频边缘上导向放大优于双线性（锐利边缘误差 0.095→0.056，以 Real-ESRGAN 底片为引导）；大尺度平滑边缘上略逊于双线性。默认导向放大，只改动边缘过渡带，主体内部与背景逐像素不变。
+
+### Changed — subject-agnostic
+- 质检维度 `fur_detail` 改名 `fine_detail`（中文"细节保留"），旧 profile 自动兼容；封面指标 `ear_intact_factor` 改名 `top_intact_factor`；`clean_cat_alpha` 改名 `clean_subject_alpha`；代码注释、README、SKILL.md 改为通用主体表述（动物、物体均可），SKILL 的首帧与 Block A 规则改为通用规则。
+
+### Fixed
+- 非超分路径不再导入 torch（v4.13 及以前 720p 源片在无 torch 的 CPU 环境下会直接报错）。
+- 帧修复（`replace_alpha` / `replace_frame`）按实际图层尺寸对齐，不再依赖全局画布常量。
+- 需要超分但没有 GPU 时，Stage 1b 明确报错并提示设 `"sr_strength": 0`，绝不静默降级。
+
+### Tests
+- 新增 `tests/test_outframe_v414.py`（9 项，已接入 CI）；旧测试改为显式声明 1080 参考画布。CI 等价环境（无 torch）128 项通过、1 项按设计跳过。
+
 ## [4.13.0] - 2026-12-05
 
 ### Renamed: Plan B → OutFrame-GG

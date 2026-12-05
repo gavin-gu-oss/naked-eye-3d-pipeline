@@ -23,9 +23,11 @@ class TestOutFramev41AuditFixes(unittest.TestCase):
         # Simulate MatAnyone ImageIO 16-pixel macroblock padding: 1088x1920 instead of 1080x1920
         padded_alpha = np.zeros((1920, 1088), dtype=np.uint8)
         padded_alpha[300:1600, 300:780] = 255
-        aligned, resized = r.align_alpha_frame(padded_alpha)
+        aligned, resized = r.align_alpha_frame(padded_alpha, target_w=1080, target_h=1920)
         self.assertTrue(resized)
         self.assertEqual(aligned.shape, (1920, 1080))
+        work, _ = r.align_alpha_frame(padded_alpha)                    # default: 720x1280 analysis canvas
+        self.assertEqual(work.shape, (r.TARGET_H, r.TARGET_W))
 
         frame = np.full((1920, 1080, 3), 120, dtype=np.uint8)
         depth = np.full((192, 108), 0.9, dtype=np.float32)
@@ -121,7 +123,7 @@ class TestOutFramev41AuditFixes(unittest.TestCase):
         self.assertGreaterEqual(wins_20[-1][1], 18.5)
 
     def test_p1_5_pinned_refs_and_notebook_json_valid(self):
-        self.assertEqual(r.PIPELINE_VERSION, "4.13.0")
+        self.assertEqual(r.PIPELINE_VERSION, "4.14.0")
         self.assertNotEqual(r.PINNED_DEPS["matanyone2_ref"], "main")
         self.assertNotEqual(r.PINNED_DEPS["matanyone1_ref"], "main")
         self.assertEqual(r.PINNED_DEPS["vda_ref"], "v1.3.1")

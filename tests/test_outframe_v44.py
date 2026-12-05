@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
 
 import outframe_render as r  # noqa: E402
 
-H, W = r.TARGET_H, r.TARGET_W
+H, W = r.REF_H, r.REF_W          # tests author coordinates on the 1080x1920 reference canvas
 HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 
 
@@ -220,7 +220,7 @@ class TestMatteIntegrity(unittest.TestCase):
             for k in range(3):
                 cv2.imwrite(os.path.join(td, f"{k:05d}.png"), np.full((H, 1088), k * 50, np.uint8))
             m = r.load_png_matte(td, 3)
-            self.assertEqual(m.frames.shape, (3, H, W))
+            self.assertEqual(m.frames.shape, (3, r.TARGET_H, r.TARGET_W))      # aligned to the analysis canvas
             self.assertEqual([int(m.frames[k, 10, 10]) for k in range(3)], [0, 50, 100])
             self.assertTrue(m.info["aligned_via_resize"])
 
@@ -255,7 +255,7 @@ class TestOverlays(unittest.TestCase):
         self.assertEqual(int(self._comp("F2")[900, 500, 0]), 128)                       # window untouched
 
     def test_f1_corners_are_antialiased(self):
-        fa = r.build_static_overlay("F1")["Fa"]
+        fa = r.build_static_overlay("F1", size=(r.REF_W, r.REF_H))["Fa"]
         corner = fa[290:360, 130:200]                                   # along the inset rounded arc
         self.assertTrue(np.any((corner > 0.05) & (corner < 0.95)))
 
@@ -348,7 +348,7 @@ class TestMatteRefinement(unittest.TestCase):
         bg = np.zeros((H, W, 3), np.float32); bg[:] = bg_col
         img = (fg * alpha[..., None] + bg * (1 - alpha[..., None])).astype(np.uint8)
         out = r.composite_depth_3d(img, alpha, None, tech, 0.5, obj_pop_weight=1.0)[0]
-        ov = r.build_static_overlay(tech)
+        ov = r.build_static_overlay(tech, size=(r.REF_W, r.REF_H))
         ideal = fg * alpha[..., None] + ov["O"] * (1 - alpha[..., None])
         legacy = img.astype(np.float32) * alpha[..., None] + ov["O"] * (1 - alpha[..., None])
         band = (alpha > 0.2) & (alpha < 0.8) & (ov["Fa"] > 0.99)
@@ -408,11 +408,16 @@ class TestMatteRefinement(unittest.TestCase):
 class TestStage1Plan(unittest.TestCase):
     def test_plan(self):
         base = {"codec": "h264", "rotation": 0}
-        self.assertEqual(r.plan_stage1({**base, "width": 1080, "height": 1920}, 0.7), "reuse")
-        self.assertEqual(r.plan_stage1({**base, "width": 720, "height": 1280}, 0.7), "realesrgan")
-        self.assertEqual(r.plan_stage1({**base, "width": 720, "height": 1280}, 0.0), "resize")
-        self.assertEqual(r.plan_stage1({**base, "width": 1440, "height": 2560}, 0.7), "resize")
-        self.assertEqual(r.plan_stage1({**base, "width": 1080, "height": 1920, "rotation": 90}, 0.7), "resize")
+        # v4.14.0 Stage 1: 720x1280 working video (reuse or resize, never SR)
+        self.assertEqual(r.plan_stage1({**base, "width": 720, "height": 1280}), "reuse")
+        self.assertEqual(r.plan_stage1({**base, "width": 1080, "height": 1920}), "resize")
+        self.assertEqual(r.plan_stage1({**base, "width": 720, "height": 1280, "rotation": 90}), "resize")
+        # Stage 1b: 1080x1920 base plate (Real-ESRGAN only below delivery size)
+        self.assertEqual(r.plan_base_plate({**base, "width": 1080, "height": 1920}, 0.7), "reuse")
+        self.assertEqual(r.plan_base_plate({**base, "width": 720, "height": 1280}, 0.7), "realesrgan")
+        self.assertEqual(r.plan_base_plate({**base, "width": 720, "height": 1280}, 0.0), "resize")
+        self.assertEqual(r.plan_base_plate({**base, "width": 1440, "height": 2560}, 0.7), "resize")
+        self.assertEqual(r.plan_base_plate({**base, "width": 1080, "height": 1920, "rotation": 90}, 0.7), "resize")
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -425,9 +430,9 @@ class TestCover(unittest.TestCase):
         alpha = np.zeros((H, W), np.float32)
         alpha[700:1650, 300:800] = 1.0                                # paws over the bottom bar (A: 1501+)
         comp[700:1650, 300:800] = rng.integers(0, 255, (950, 500, 3), dtype=np.uint8)
-        border = r.get_frame_border_mask("A")
+        border = r.get_frame_border_mask("A", size=(r.REF_W, r.REF_H))
         _, y, m = r.score_cover_crops(comp, alpha, alpha, border, "A")
-        self.assertGreaterEqual(y + r.COVER_H, 1650)                 # crop keeps the paws over the bar
+        self.assertGreaterEqual(y + r.COVER_H_DELIVERY, 1650)        # crop keeps the paws over the bar
         self.assertGreater(m["visible_pop_px"], 0)
 
     def test_ear_cut_by_crop_is_penalised(self):
@@ -436,9 +441,9 @@ class TestCover(unittest.TestCase):
         alpha = np.zeros((H, W), np.float32)
         alpha[100:1200, 300:800] = 1.0
         comp[100:1200, 300:800] = rng.integers(0, 255, (1100, 500, 3), dtype=np.uint8)
-        _, y, m = r.score_cover_crops(comp, alpha, alpha, r.get_frame_border_mask("A"), "A")
+        _, y, m = r.score_cover_crops(comp, alpha, alpha, r.get_frame_border_mask("A", size=(r.REF_W, r.REF_H)), "A")
         self.assertLessEqual(y, 100)                                  # does not slice through the ears
-        self.assertEqual(m["ear_intact_factor"], 1.0)
+        self.assertEqual(m["top_intact_factor"], 1.0)
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -536,7 +541,7 @@ class TestEndToEndCPU(unittest.TestCase):
             finals = r.deliverable_paths(ep_dir, "3D-07", spec["expected_duration_sec"])
             for k, p in finals.items():
                 self.assertTrue(os.path.exists(p), k)
-            self.assertEqual(cv2.imread(finals["cover"]).shape[:2], (r.COVER_H, W))
+            self.assertEqual(cv2.imread(finals["cover"]).shape[:2], (r.COVER_H_DELIVERY, r.DELIVERY_W))
             self.assertTrue(r.is_reusable(spec, key))
             self.assertFalse(r.is_reusable(spec, key[::-1]))
         finally:
@@ -589,6 +594,12 @@ from test_outframe_v413 import (  # noqa: E402, F401
     TestV413RenameCompat,
     TestV413SpecAndCacheKeys,
     TestV413SrDetailStabilization,
+)
+from test_outframe_v414 import (  # noqa: E402, F401
+    TestV414CanvasModel,
+    TestV414EndToEndLayeredDelivery,
+    TestV414GuidedUpsample,
+    TestV414ProfilesAndStage1b,
 )
 
 if __name__ == "__main__":

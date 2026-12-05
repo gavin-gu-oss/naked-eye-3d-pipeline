@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
 
 import outframe_render as r  # noqa: E402
 
-H, W = r.TARGET_H, r.TARGET_W
+H, W = r.REF_H, r.REF_W          # tests author coordinates on the 1080x1920 reference canvas
 HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 
 
@@ -55,11 +55,11 @@ class TestDiskMatteSource(unittest.TestCase):
             self.assertFalse(hasattr(src, "frames"))
             for k in range(5):
                 f_u8 = src.frame_u8(k)
-                self.assertEqual(f_u8.shape, (H, W))
+                self.assertEqual(f_u8.shape, (r.TARGET_H, r.TARGET_W))     # aligned to the analysis canvas
                 self.assertEqual(int(f_u8[100, 100]), k * 40)
                 self.assertAlmostEqual(float(src.alpha(k)[100, 100]), (k * 40) / 255.0, places=4)
             # subject_border_overlap works transparently with DiskMatteSource
-            bm = r.get_frame_border_mask("A")
+            bm = r.get_frame_border_mask("A", size=(r.REF_W, r.REF_H))
             ov = r.subject_border_overlap(src, bm)
             self.assertEqual(len(ov), 5)
             self.assertEqual(int(ov[0]), 0)
