@@ -14,6 +14,16 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-12-06 00:05] v4.16.4 修复：出框时半透明猫爪
+- **更新时间**：2026-12-06 00:05（UTC+8）
+- **更新人**：Claude（按顾朋 2026-12-05 23:42 反馈的 v4.12 成片截图）
+- **版本 / Commit**：`v4.16.4`（分支 `fix/v4.16.4-contact-safe-pop`）
+- **更新内容**：`scripts/outframe_render.py` 新增 `contact_safe_pop_target`、`ghost_frames`，`build_pop_schedule` 对任何触发方式都先过接触保护；`approach_target` 说明更正；新增测试 `tests/test_outframe_v4164.py`。
+- **更新原因**：出框时刻与"爪子何时碰框"脱节——爪子先被画在框后，触发后的淡入期间半透明压在框上（鬼影），再突然变实。
+- **变更文件**：`scripts/outframe_render.py`、`pipeline/__init__.py`、`tests/test_outframe_v4164.py`（新）、`tests/test_outframe_v44.py`、`tests/test_outframe_v4*.py`（版本号）、`README.md`、`SKILL.md`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：出框开始时刻可能提前（最多到第一次碰框前 0.12 秒），收回可能延后；不影响任何缓存（只改 Stage 5 的出框时间表）。已交付的成片需重渲染才会修正。回滚点：v4.16.3（`7034f53`）。
+- **验收状态**：CI 等价环境全部测试通过（含 5 项新测试，复现截图里的情况）；未用真实片源重渲染。
+
 ### [2026-12-05 23:10] v4.16.3 通道策略落实到代码：Modal 优先、Colab 其次、Kaggle T4 须经同意
 - **更新时间**：2026-12-05 23:10（UTC+8）
 - **更新人**：Claude（按顾朋 2026-12-05 22:52 指令"Modal 优先、Colab 其次、Kaggle 的 T4 要等我同意，因为 T4 要换另一种模型"）
