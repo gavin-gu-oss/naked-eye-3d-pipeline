@@ -101,7 +101,7 @@ class TestOverlaysAndShadowsV410(unittest.TestCase):
 
 class TestThreeChannelSchedulerV410(unittest.TestCase):
     def test_channel_specs_and_output_filenames(self):
-        self.assertEqual(p_cfg.PIPELINE_VERSION, "4.16.2")
+        self.assertEqual(p_cfg.PIPELINE_VERSION, "4.16.3")
         self.assertEqual(p_cfg.CHANNELS, ("modal", "colab", "kaggle"))
         self.assertEqual(p_cfg.MODAL_MONTHLY_BUDGET_USD, 30.0)
         self.assertEqual(p_cfg.channel_output_filename("3D-08", "colab"), "3D-08-最终剪辑版-B块.mp4")
@@ -149,6 +149,7 @@ class TestThreeChannelSchedulerV410(unittest.TestCase):
                 colab_available=False,
                 kaggle_slots_free=2,
                 kaggle_weekly_hours_remaining=10.0,
+                kaggle_t4_approved=True,
                 modal_available=True,
                 modal_budget_usd=0.40,
                 lock_path=lock_path,

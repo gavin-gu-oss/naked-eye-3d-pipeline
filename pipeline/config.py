@@ -123,11 +123,21 @@ CHANNEL_SPECS = {
         "gpu_approval_backups": (),
         "gpu_banned": (),
         "vram_min_gb": 10.0,  # Kaggle-side T4 opt-in only; core default stays >=22GB
-        "billing": "Free 30 GPU hrs/week (shared pool with Agent #1; on-demand when user specifies)",
+        "billing": "Free 30 GPU hrs/week (shared pool with Agent #1; only after explicit owner approval)",
+        "requires_approval": True,   # v4.16.3: T4 switches models, so every Kaggle T4 dispatch needs owner approval
         "max_concurrent": 2,
         "bgm_supported": False,  # Outputs tagged BGM待补
         "naming_suffix": "-Kaggle-T4",
     },
+}
+
+
+# v4.16.3: what changes when an episode runs on a T4 (16 GB). Shown in the dispatch plan so the owner approves it
+# knowingly; the pipeline refuses these models unless the T4 run was approved (--allow-t4 / OUTFRAME_ALLOW_T4=1).
+T4_MODEL_SWITCH = {
+    "super_resolution": "SeedVR2 3b_fp16 -> 3b_q8 (GGUF Q8, BlockSwap 32, batch 9)",
+    "reason": "T4 has 16 GB VRAM; the default 3b_fp16 tier needs >= 22 GB",
+    "fast_alternative": "\"sr_engine\": \"realesrgan\" in outframe_config.json",
 }
 
 

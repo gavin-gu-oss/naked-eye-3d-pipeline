@@ -5,9 +5,11 @@
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/gavin-gu-oss/naked-eye-3d-pipeline/blob/main/notebooks/OutFrame_GG_Colab_Runner.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU post-production pipeline (**OutFrame-GG v4.16.2 — 720p analysis, SeedVR2 base plate, 1080p edge refinement, break-out depth cues, parametric frame engine with platform safe zones, three-platform render channels**). It is subject-agnostic: any animal or object that can be matted can break out of the frame. See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU post-production pipeline (**OutFrame-GG v4.16.3 — 720p analysis, SeedVR2 base plate, 1080p edge refinement, break-out depth cues, parametric frame engine with platform safe zones, three-platform render channels**). It is subject-agnostic: any animal or object that can be matted can break out of the frame. See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
 
-## What's New in OutFrame-GG v4.16.2 (2026-12-05)
+## What's New in OutFrame-GG v4.16.3 (2026-12-05)
+
+- **v4.16.3**: channel policy enforced in code — Modal first, Colab second, Kaggle T4 only after the owner's approval (`--approve-kaggle-t4` in the scheduler, `--allow-t4` in the pipeline), because a T4 run switches the SeedVR2 model to `3b_q8`.
 
 - **v4.16.2**: documentation brought up to date (architecture, project tree, Colab runner, GPU channel and Modal guides); Modal render functions get a 2-hour timeout because SeedVR2 adds GPU time per episode.
 - **v4.16.1**: final MP4 keeps its BT.709 colour tags on ffmpeg 7/8 (tags are set on the frames and written into the H.264 stream).
@@ -46,6 +48,7 @@ End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU 
 ## What's New in OutFrame-GG v4.10.0 (2026-11-30)
 
 - **Three-Platform Render Channels & Unified Scheduler**: Routes episodes across **Google Colab L4 (Primary)** -> **Kaggle T4 (Overflow, BGM pending)** -> **Modal Serverless L4 (3rd Channel, `$30/mo` hard cap)** via `drivers/scheduler.py`, `pipeline/modal_app.py`, and `drivers/modal-run-batch.py` (see [docs/modal-setup.md](docs/modal-setup.md) and [docs/v4.10.0-three-channel-requirements.md](docs/v4.10.0-three-channel-requirements.md)). Enforces Drive pre-check, protected-episode guard (`01/02/03/04/05/06/07/13`), cross-channel lockfile (`_logs/scheduler_locks.json`), and zero-extra-spend budget gates.
+  - *Current policy (v4.12.0+, approval gate v4.16.3): Modal first (L40S → L4), Colab second (L4 → A100), Kaggle T4 only after the owner's approval — see Quick Start.*
 - **8 Consolidated Overlay Schemes + Dual-Layer Physical Shadow**: Expands `VALID_TECHS` to `A / F1 / F2 / G1 / M1 / FL / TP / B2` (25-episode `KNOWN_PRESETS` unchanged), adds optional `bar_ratio` and `shadow_dir` (`bottom_right` | `bottom_left` | `bottom`), auto-defaults `B2` to `pop_trigger="border_touch"`, and upgrades all non-`A` schemes to dual-layer contact + depth-scaled drop shadows.
 - **Formal Direct-Delivery & On-Demand Full-Frame QC**: Routine batches output finished MP4 deliverables directly (`--no-export-review-sheets`); full-frame numbered review sheets (`sheet_01`–`sheet_06`) are exported on demand (`--export-review-sheets`) only when a finished video fails visual review.
 
@@ -149,7 +152,7 @@ naked-eye-3d-pipeline/
 ├── drivers/
 │   ├── migrate_legacy_names.py               # One-off Plan B -> OutFrame-GG name migration (dry-run by default)
 │   ├── modal-run-batch.py                    # Modal batch submit/poll/download driver & spend gate
-│   └── scheduler.py                          # Unified 3-platform scheduler (Colab -> Kaggle -> Modal) & lockfile dedup
+│   └── scheduler.py                          # Unified scheduler (Modal -> Colab -> Kaggle T4 on approval) & lockfile dedup
 ├── docs/
 │   ├── UPDATE_LOG.md                         # Per-push GitHub update audit trail
 │   ├── gpu-channels.md                       # GPU choice per channel, SeedVR2 tier per GPU, costs
@@ -157,7 +160,7 @@ naked-eye-3d-pipeline/
 │   ├── modal-setup.md                        # Modal Serverless setup, Volume init & batch run guide
 │   ├── 2026-12-01-gpu-and-frame-qc.md        # 2026-12-01 GPU & frame-QC decision record
 │   ├── v4.10.0-three-channel-requirements.md # v4.10.0 3-channel & 8-overlay requirements spec
-│   ├── kaggle-temp-render-channel.md         # Kaggle T4 overflow channel guide
+│   ├── kaggle-temp-render-channel.md         # Kaggle T4 channel guide (approval-only since v4.16.3)
 │   ├── v4.5.0-usage-issues.md                # v4.5.0 run feedback log
 │   └── v4.6.0-requirements.md                # v4.6.0 spec & frame-indexed repair design
 ├── notebooks/
@@ -182,11 +185,11 @@ naked-eye-3d-pipeline/
 
 ## Quick Start (Three-Platform Routing)
 
-> Current GPU choice per channel is recorded in [`docs/gpu-channels.md`](docs/gpu-channels.md) (2026-12-01 owner decision: Modal first on L40S, Colab L4 second, Kaggle closed to 3D renders, T4 never used). `drivers/scheduler.py` keeps its built-in Colab → Kaggle → Modal plan order; deployers can change channels for their own setup.
+> Channel order (owner decision): **Modal first** (L40S → L4), **Colab second** (L4 → A100), **Kaggle T4 only after the owner's approval** — a T4 run switches models (SeedVR2 `3b_fp16` → `3b_q8`), so `drivers/scheduler.py` lists T4-eligible episodes under `awaiting_approval` until it is run with `--approve-kaggle-t4`, and the pipeline refuses the T4 model without `--allow-t4`. GPU details per channel: [`docs/gpu-channels.md`](docs/gpu-channels.md). Deployers can change channels for their own setup.
 
-1. **Colab L4 (Primary)**: Open `notebooks/OutFrame_GG_Colab_Runner.ipynb`, select **L4 GPU** (**T4 banned**; A100 only after L4 unavailable twice), keep `EXPORT_REVIEW_SHEETS = False`, run, and disconnect immediately when done.
-2. **Kaggle T4 (Overflow)**: Follow `docs/kaggle-temp-render-channel.md` (max 2 concurrent GPU jobs, 30h/wk shared pool, outputs tagged `-Kaggle-T4`, BGM pending).
-3. **Modal (3rd Channel, L40S first)**: Follow `docs/modal-setup.md` (`modal deploy pipeline/modal_app.py`, then `drivers/modal-run-batch.py`; `$30/mo` hard spend cap, outputs tagged with the GPU, e.g. `-Modal-L40S`, includes BGM). See `docs/gpu-channels.md` for the SeedVR2 tier each GPU gets.
+1. **Modal (Primary, L40S → L4)**: Follow `docs/modal-setup.md` (`modal deploy pipeline/modal_app.py`, then `drivers/modal-run-batch.py`; `$30/mo` hard spend cap, outputs tagged with the GPU, e.g. `-Modal-L40S`, includes BGM). See `docs/gpu-channels.md` for the SeedVR2 tier each GPU gets.
+2. **Colab (Secondary, L4 → A100)**: Open `notebooks/OutFrame_GG_Colab_Runner.ipynb`, select **L4 GPU** (A100 only after L4 is unavailable twice; T4 is not used here), keep `EXPORT_REVIEW_SHEETS = False`, run, and disconnect immediately when done.
+3. **Kaggle T4 (only after the owner's approval)**: `python3 drivers/scheduler.py ... --kaggle-slots 2 --approve-kaggle-t4`, then follow `docs/kaggle-temp-render-channel.md` and run the pipeline with `--allow-t4` (max 2 concurrent GPU jobs, 30h/wk shared pool, outputs tagged `-Kaggle-T4`, BGM pending).
 4. **Unified Planning**: Run `python3 drivers/scheduler.py --episodes ... --base-dir ... --plan-only` to generate a deduplicated, budget-gated dispatch plan.
 
 ## Supported 3D Framing Techniques (v4.15.0 — one engine, 8 presets)
