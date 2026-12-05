@@ -42,8 +42,8 @@ VALID_SHADOW_DIRS = ("bottom_right", "bottom_left", "bottom")
 DEFAULT_SHADOW_DIR = "bottom_right"
 
 VALID_POP_REGIONS = ("all", "top_only", "bottom_only")
-POP_TRIGGERS = ("median", "p90", "border_touch", "frame_range")
-DEFAULT_POP_TRIGGER = "median"
+POP_TRIGGERS = ("approach", "median", "p90", "border_touch", "frame_range")
+DEFAULT_POP_TRIGGER = "approach"      # v4.16.0: break out while touching the frame at the surge of the approach
 RUN_MODES = ("full_render", "cpu_patch", "gpu_patch")
 
 # Three-platform render channel definitions (2026-12-01 v4.12.0 policy):
@@ -312,6 +312,10 @@ def resolve_pinned_deps(model_lock=None):
         "sam2_repo": lk["sam2"]["repository"],
         "sam2_rev": lk["sam2"]["revision"],
         "raft_weights": lk["raft_small"]["weights_enum"],
+        "seedvr2_repo": lk.get("seedvr2", {}).get("repository"),
+        "seedvr2_ref": lk.get("seedvr2", {}).get("source_commit"),
+        "vitmatte_repo": lk.get("vitmatte", {}).get("repository"),
+        "vitmatte_rev": lk.get("vitmatte", {}).get("revision"),
     }
 
 

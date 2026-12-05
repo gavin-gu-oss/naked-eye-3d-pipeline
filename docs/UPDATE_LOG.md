@@ -14,6 +14,25 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-12-05 19:40] v4.16.0 升级：SeedVR2 底片 + 1080p 边缘精修 + 出框立体感 + approach 出框时机
+- **更新时间**：2026-12-05 19:40（UTC+8）
+- **更新人**：Claude（按顾朋 2026-12-05 18:36 指令"先不考虑测试和片源，从理论上做到最好，选 SeedVR2，全部做，不加出框音效"实施）
+- **版本 / Commit**：`v4.16.0`（分支 `feat/v4.13.0-quality-stability`，基于 v4.15.0 提交）
+- **更新内容**：
+  1. **SeedVR2 底片**：新增 `pipeline/seedvr2.py`；Stage 1b 默认 `sr_engine=seedvr2`，按显存分档，低频锚定 + 保真度 PSNR；`models/model_lock.json` 锁定 CLI 与上游提交。
+  2. **1080p 边缘精修**：新增 `pipeline/edge_refine.py`（ViTMatte，分块、只改边缘带、时序稳定），接入 1080 交付合成。
+  3. **出框立体感**：新增 `pipeline/cues.py`（背景视差、光包裹、运动匹配抠图、框后撤），`composite_depth_3d` 新增对应参数（函数层默认关闭），Stage 5 审片、修复候选、1080 交付三处一致使用；Stage 4 保存小深度图。
+  4. **出框时机**：`approach` 触发并设为默认。
+  5. **创作规范**：SKILL 首帧与 Block A 提示词增加出框边位置、纵深背景、加速靠近、自然运动模糊的要求。
+- **更新原因**：顾朋要求"从理论上做到最好"：底片画质（Real-ESRGAN → SeedVR2）、毛发等细边缘（720p 视频抠图 → 1080p 边缘重算）、出框冲击力（视差、光、运动模糊、框后撤）。按指示不加出框音效。
+- **变更文件**：`pipeline/seedvr2.py`（新）、`pipeline/edge_refine.py`（新）、`pipeline/cues.py`（新）、`pipeline/overlays.py`、`pipeline/config.py`、`pipeline/__init__.py`、`models/model_lock.json`、`scripts/outframe_render.py`、`tests/test_outframe_v416.py`（新）、`tests/test_outframe_v4*.py`（版本号与 trigger 断言）、`README.md`、`SKILL.md`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：
+  - Stage 1b 缓存全部失效（引擎变化），SeedVR2 首次运行要下载约 7 GB（3B fp16 + VAE）权重，单集 GPU 时间明显增加（未实测，预计 L4 上每 10 秒片十几分钟量级），Modal 每月 30 美元上限需要留意；可按集设 `"sr_engine": "realesrgan"` 回到快速档。
+  - Stage 4 缓存失效一次（新增小深度图）；出框时机默认改为 `approach`，未指定 `pop_trigger` 的集数出框时刻可能变晚。
+  - 恢复 v4.15 观感：`"sr_engine": "realesrgan", "edge_refine": "off", "parallax": 0, "light_wrap": 0, "motion_matte": false, "frame_recoil": 0, "pop_trigger": "median"`。
+  - 三个渲染通道配置不变。回滚点：v4.15.0 提交。
+- **验收状态**：按指示未用真实片源测试。CI 等价环境（无 torch）166 项通过、1 项按设计跳过；完整环境 166 项通过；替身 CLI 验证 SeedVR2 流程与低频锚定（人为偏色后 PSNR > 30 dB）；新参数关闭时合成与 v4.15 逐像素一致；合成测试帧目检发现并修复了光包裹在窗口边界产生的接缝。**SeedVR2 与 ViTMatte 均未在 GPU 上实跑**，分档批次大小为理论值。
+
 ### [2026-12-05 19:00] v4.15.0 升级：遮盖框参数化整合 + 小红书安全区 + 明暗自适应
 - **更新时间**：2026-12-05 19:00（UTC+8）
 - **更新人**：Claude（按顾朋 2026-12-05 确认"直接优化整合"并提供 iPhone / 安卓小红书播放页截图实施）

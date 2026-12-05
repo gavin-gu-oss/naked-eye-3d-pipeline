@@ -678,12 +678,20 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
                        shadow_dir=DEFAULT_SHADOW_DIR, bar_ratio=None,
                        border_alpha_gate=True, border_alpha_low=0.12, border_alpha_high=0.28,
                        decontam_min_alpha=0.25, focus_pull=0.0, focus_weight=None,
-                       return_background=False):
+                       return_background=False, parallax=0.0, parallax_weight=None, depth_map=None,
+                       light_wrap_strength=0.0, motion_px=None, shutter=None, recoil=0.0, info=None):
     """
     3-layer RGBA compositing with v4.10.0 8-scheme overlays, dual-layer physical shadow,
     border alpha clean gate (prevents hazy leaks in black bars), and optional localized pop_region_mask.
-    Returns (out_bgr, border_overlap_ratio, eff_a[, overlap_px]).
+    v4.16.0 depth cues (all off by default, so older callers render exactly as before):
+      parallax (x parallax_weight, default focus weight): background recedes about the window centre;
+      light_wrap_strength: light of the layer behind the subject bleeds into its edge over the frame;
+      motion_px (dx, dy REF px/frame) + shutter: matte over the frame blurred along the motion like the colours;
+      recoil (0..1 of the recoil response): the frame is pushed back about the window centre.
+    `info` (dict) receives the effective border mask and recoil scale.
+    Returns (out_bgr, border_overlap_ratio, eff_a[, overlap_px][, background]).
     """
+    from pipeline import cues as _cues
     assert frame_bgr.ndim == 3 and frame_bgr.shape[2] == 3, f"Unexpected frame shape: {frame_bgr.shape}"
     CH, CW = frame_bgr.shape[:2]                        # canvas: 720x1280 analysis or 1080x1920 delivery
     k = CW / float(REF_W)
@@ -694,13 +702,25 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
     if overlay is None:
         overlay = build_static_overlay(tech, bar_ratio=bar_ratio, size=(CW, CH))
     assert overlay["Fa"].shape == (CH, CW), f"Overlay canvas {overlay['Fa'].shape} != frame canvas {(CH, CW)}"
+    center = _cues.frame_center(overlay.get("layout"), CW, CH, REF_W, REF_H)
+    if border_mask is None:
+        border_mask = get_frame_border_mask(tech, bar_ratio=bar_ratio, size=(CW, CH), layout=overlay.get("layout"))
+    recoil_scale = 1.0 - float(np.clip(recoil, 0.0, 1.0)) * _cues.FRAME_RECOIL_MAX_SCALE
+    if recoil_scale < 1.0 - 1e-4:
+        overlay = _cues.recoil_overlay(overlay, recoil_scale, center)
+        border_mask = _cues.recoil_mask(border_mask, recoil_scale, center)
     O, Fa = overlay_for_frame(tech, frame_bgr, overlay)
 
+    alpha_cov = alpha_f32
+    if motion_px is not None:
+        sh = _cues.MOTION_SHUTTER_DEFAULT if shutter is None else float(shutter)
+        alpha_cov = _cues.motion_blur_alpha(alpha_f32, (motion_px[0] * k, motion_px[1] * k), sh,
+                                            _cues.MATTE_INTRINSIC_SOFTNESS_REF * k)
     if obj_pop_weight is not None:
-        eff_a = np.clip(alpha_f32 * float(obj_pop_weight), 0.0, 1.0).astype(np.float32)
+        eff_a = np.clip(alpha_cov * float(obj_pop_weight), 0.0, 1.0).astype(np.float32)
     else:
         depth_c = cv2.resize(depth_f32, (CW, CH), interpolation=cv2.INTER_LINEAR)
-        eff_a = np.clip(alpha_f32 * np.clip((depth_c - (z_thresh - 0.04)) / 0.08, 0.0, 1.0), 0.0, 1.0).astype(np.float32)
+        eff_a = np.clip(alpha_cov * np.clip((depth_c - (z_thresh - 0.04)) / 0.08, 0.0, 1.0), 0.0, 1.0).astype(np.float32)
 
     if pop_region_mask is not None:
         eff_a = np.clip(eff_a * pop_region_mask, 0.0, 1.0).astype(np.float32)
@@ -709,8 +729,6 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
     if border_alpha_gate:
         eff_a = clean_border_alpha(eff_a, region, low=border_alpha_low, high=border_alpha_high)
 
-    if border_mask is None:
-        border_mask = get_frame_border_mask(tech, bar_ratio=bar_ratio, size=(CW, CH), layout=overlay.get("layout"))
     overlap_px = int(np.sum((eff_a > 0.5) & border_mask))
     border_px = int(border_mask.sum())
     border_overlap_ratio = overlap_px / float(border_px) if border_px else 0.0
@@ -718,7 +736,12 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
     scene = frame_bgr.astype(np.float32)
     fw_src = focus_weight if focus_weight is not None else obj_pop_weight
     fp_amt = float(focus_pull) * (float(fw_src) if fw_src is not None else 0.0)
-    bg_scene = focus_pull_background(frame_bgr, alpha_f32, fp_amt) if fp_amt > 0.01 else scene
+    pw_src = parallax_weight if parallax_weight is not None else fw_src
+    px_amt = float(parallax) * (float(pw_src) if pw_src is not None else 0.0)
+    base_scene = scene
+    if px_amt > 0.005:
+        base_scene = _cues.parallax_background(frame_bgr, alpha_f32, px_amt, center, depth=depth_map)
+    bg_scene = focus_pull_background(base_scene, alpha_f32, fp_amt) if fp_amt > 0.01 else base_scene
     pop_drive = min(1.0, border_overlap_ratio * 5.0)
     O = apply_dual_layer_shadow(O, eff_a, tech, pop_drive, shadow_dir=shadow_dir, tone=overlay.get("tone"))
 
@@ -734,6 +757,10 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
         est_fg = estimate_foreground(frame_bgr[y0:y1, x0:x1], alpha_f32[y0:y1, x0:x1], scale=k)
         use_est = (eff_a[y0:y1, x0:x1] > min_a)[:, :, None]
         fg[y0:y1, x0:x1] = np.where(use_est, est_fg, scene[y0:y1, x0:x1])
+    if light_wrap_strength > 0.005 and np.any(hit):
+        behind = bg_scene * (1.0 - Fa[:, :, None]) + O * Fa[:, :, None]
+        fg = _cues.light_wrap(fg, behind, alpha_cov, light_wrap_strength, _cues.LIGHT_WRAP_RADIUS_REF * k,
+                              apply_mask=region)
 
     fa3, ea3 = Fa[:, :, None], eff_a[:, :, None]
     if linear:
@@ -744,6 +771,10 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
         mixed = fg * ea3 + (1.0 - ea3) * (bg_scene * (1.0 - fa3) + O * fa3)
     out = np.where(region[:, :, None], mixed, bg_scene)
     out = np.clip(out + 0.5, 0, 255).astype(np.uint8)
+    if info is not None:
+        info["border_mask"] = border_mask
+        info["recoil_scale"] = round(recoil_scale, 5)
+        info["parallax_amount"] = round(px_amt, 4)
     res = (out, border_overlap_ratio, eff_a)
     if return_overlap_px:
         res = res + (overlap_px,)

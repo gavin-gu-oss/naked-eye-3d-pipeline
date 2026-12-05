@@ -5,7 +5,15 @@
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/gavin-gu-oss/naked-eye-3d-pipeline/blob/main/notebooks/OutFrame_GG_Colab_Runner.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU post-production pipeline (**OutFrame-GG v4.15.0 — 720p analysis, layered 1080p delivery, three-platform render channels, parametric frame engine with platform safe zones**). It is subject-agnostic: any animal or object that can be matted can break out of the frame. See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU post-production pipeline (**OutFrame-GG v4.16.0 — 720p analysis, SeedVR2 base plate, 1080p edge refinement, break-out depth cues, parametric frame engine with platform safe zones, three-platform render channels**). It is subject-agnostic: any animal or object that can be matted can break out of the frame. See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+
+## What's New in OutFrame-GG v4.16.0 (2026-12-05)
+
+- **SeedVR2 base plate** (`sr_engine`, default `seedvr2`): sub-1080p sources are restored to the 1080x1920 base plate by SeedVR2 (ByteDance Seed, Apache-2.0), a one-step diffusion-transformer video restorer that also targets AI-generated footage. It runs through a pinned Apache-2.0 CLI with BlockSwap, tiled VAE, overlapping temporal batches and LAB colour correction, so it fits a 16–24 GB GPU (tier by VRAM: `7b_fp16` ≥45 GB, `3b_fp16` ≥22 GB, `3b_q8` ≥14 GB). The plate keeps SeedVR2's fine detail but takes structure, exposure and hue from the source (low-frequency anchoring), and Stage 1b reports a fidelity PSNR. `realesrgan` remains as the fast engine.
+- **1080p edge refinement** (`edge_refine`, default `auto`): the matte's edge band is re-estimated at delivery resolution by ViTMatte (Apache-2.0) from a trimap, in tiles, with motion-compensated temporal stabilization; interior and background stay bit-identical.
+- **Break-out depth cues** (no sound effects): background parallax during the pop (`parallax`, depth-weighted when Stage 4 ran), light wrap of the frame onto the subject edge (`light_wrap`), a matte matched to the subject's motion blur over the frame (`motion_matte`, `shutter`), and a damped ~1% frame recoil at the break-out (`frame_recoil`).
+- **`approach` pop trigger** (new default): break out while the subject touches the frame at the surge of its approach toward the camera.
+- All new compositor options default to off at the function level; with them off the output is bit-identical to v4.15 (tested).
 
 ## What's New in OutFrame-GG v4.15.0 (2026-12-05)
 
@@ -70,15 +78,23 @@ Most AI naked-eye 3D videos bake borders into the video generator prompt, causin
 | `source_video` / `source_revision` | Exact source clip file name, or revision such as `"R5"` |
 | `expected_duration_sec` / `expected_fps` | Target specs; must match the real clip (default: read from the clip) |
 | `z_thresh` | Manual frame depth (skips auto calibration) |
-| `pop_trigger` | `median` (default), `p90`, `border_touch`, `frame_range` |
+| `pop_trigger` | `approach` (default), `median`, `p90`, `border_touch`, `frame_range` |
 | `pop_t` / `pop_end_t` | Manual pop-out start / optional retreat time in seconds (skips Stage 4 depth) |
 | `pop_frame_start` / `pop_frame_end` | Exact frame-index pop-out window (skips Stage 4 depth) |
 | `pop_allow_retreat` | Allow the subject to go back behind the frame (default `false`) |
 | `pop_ramp_sec` | Pop transition length (default `0.12`; `0` = instant) |
-| `sr_strength` | Stage 1b base plate: Real-ESRGAN vs bicubic blend `0`..`1` (default `0.7`; `0` = plain bicubic, chosen explicitly) |
+| `sr_engine` | Stage 1b super-resolution engine: `seedvr2` (default) or `realesrgan` (fast) |
+| `sr_model` | SeedVR2 tier: `auto` (by VRAM, default), `7b_fp16`, `3b_fp16`, `3b_q8` |
+| `sr_batch` | SeedVR2 frames per batch (4n+1; default by tier) |
+| `sr_strength` | Stage 1b base plate: SR vs bicubic blend `0`..`1` (default `1.0` for SeedVR2, `0.7` for Real-ESRGAN; `0` = plain bicubic, chosen explicitly) |
 | `sr_temporal` | Stabilize the Real-ESRGAN detail layer across frames (default `true`) |
 | `temporal_alpha_flow` / `temporal_alpha_weight` | Object-motion flow smoothing of the soft edge band (default `true` / `0.5`) |
 | `focus_pull` | Pop-moment background defocus + dim strength `0`..`1` (default `0.6`; `0` = off) |
+| `edge_refine` | 1080p ViTMatte edge refinement: `auto` (GPU runs, default), `on` (requires GPU), `off` |
+| `parallax` | Background recede during the pop `0`..`1` (default `0.5`) |
+| `light_wrap` | Frame light on the subject edge `0`..`1` (default `0.3`) |
+| `motion_matte` / `shutter` | Match the matte to motion blur over the frame (default `true` / `0.5`) |
+| `frame_recoil` | Frame push-back at the break-out `0`..`1` (default `0.5`, about 1.2%) |
 | `safe_zone` | Platform UI bands to keep the frame edge clear of: `xiaohongshu` (default), `none`, or `{"top": .., "bottom": .., "side": ..}` in REF px |
 | `pop_band_px` | REF px of frame kept visible between a UI band and the window edge (default `180`) |
 | `frame_tone` | `auto` (default), `native`, `dark`, `light` — for `A`, `M1`, `F1` |
