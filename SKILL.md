@@ -42,7 +42,7 @@ Enforce these visual and naming rules on every episode, whatever the subject is:
 Write Block A in English as a single unbroken live-action continuous shot with explicit timecodes:
 
 - `0.0–2.8s`: Grounded opening action in the mid-ground (a small interaction with the scene, or crossing a threshold).
-- `2.8–5.6s`: Continuous movement straight toward the static low-angle camera with natural weight and zero cuts or zooms, accelerating into the last steps (the v4.16 `approach` trigger breaks out at the surge of the approach while the subject touches the frame).
+- `2.8–5.6s`: Continuous movement straight toward the static low-angle camera with natural weight and zero cuts or zooms, accelerating into the last steps (the `approach` trigger breaks out at the surge of the approach while the subject touches the frame).
 - **Motion Blur**: Ask for natural motion blur on fast movement ("natural 180-degree shutter motion blur"); the v4.16 matte is matched to it over the frame.
 - `5.6–7.6s`: Arrival in a crisp foreground close-up with the whole subject top still inside the frame.
 - `7.6–10.0s`: A self-initiated close-up ending action that stays near the lens (no retreat). Avoid human hands entering the shot.
@@ -92,7 +92,7 @@ OutFrame-GG v4.16.0 continues the formal direct-delivery policy established in v
 - **Base plate**: `sr_engine` `seedvr2` (default) restores sub-1080p sources with SeedVR2 (Apache-2.0) through the pinned CLI in `models/model_lock.json`; the tier follows GPU memory (`3b_fp16` on L4, `3b_q8` on T4, `7b_fp16` on 45 GB+; `sr_model` overrides). The plate is low-frequency anchored to the source, so structure, exposure and hue never drift; `stage1b` logs a fidelity PSNR. `"sr_engine": "realesrgan"` is the fast engine.
 - **Edge refinement**: `edge_refine` `auto` re-estimates the matte edge band at 1080p with ViTMatte on GPU runs (recorded as skipped on CPU runs); `on` requires a GPU, `off` disables.
 - **Depth cues** (`parallax` 0.5, `light_wrap` 0.3, `motion_matte` true with `shutter` 0.5, `frame_recoil` 0.5): background recedes during the pop (depth-weighted when Stage 4 ran), frame light wraps the subject edge, the matte over the frame follows the subject's motion blur, and the frame recoils about 1% at the break-out.
-- **Pop timing**: `pop_trigger` defaults to `approach`; it falls back to `median` when the subject never touches the frame.
+- **Pop timing**: `pop_trigger` defaults to `approach`; it falls back to `median` when the subject never touches the frame. Since v4.16.4 every trigger is contact-safe: the subject is already in front of the frame when it first touches it, and never fades in half-transparent over the frame.
 
 ## v4.15.0 Frame Defaults
 
