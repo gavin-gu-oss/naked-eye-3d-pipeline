@@ -582,6 +582,13 @@ from test_plan_b_v412_planb_plus import (  # noqa: E402, F401
     TestV412GpuChannelPolicy,
     TestV412PlanBPlusQualityGateAndCard,
 )
+from test_plan_b_v413 import (  # noqa: E402, F401
+    TestV413FinalEncodeColour,
+    TestV413FlowAlphaStabilizer,
+    TestV413FocusPull,
+    TestV413SpecAndCacheKeys,
+    TestV413SrDetailStabilization,
+)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

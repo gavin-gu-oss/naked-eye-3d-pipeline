@@ -5,6 +5,18 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.13.0] - 2026-12-05
+
+### Fixed
+- **成片偏色（`pipeline/delivery.py` 新增 `final_video_encode_args`）**：v4.12 及以前最终编码把 bgr24 按 ffmpeg 默认 BT.601 矩阵转 YUV 且不写色彩标签，手机和小红书播放器按 BT.709 解码，所有成片都偏色（实测纯绿 `#30C050` 显示成约 `#22A94B`，合成测试片背景绿通道低 16 级）。现改为 BT.709 矩阵 + 显式 `bt709` 标签；另加 `aq-mode=3` 减少阴影与黑条边缘色带。
+
+### Added
+- **毛边时序稳定（`pipeline/temporal.py` `FlowAlphaStabilizer`）**：用"主体运动光流"（取主体内部光流向外扩散，避开轮廓处背景运动的污染）把上一帧 alpha 对齐到当前帧，只在毛边过渡带、光流可信且两帧大致一致处混合；主体内部与干净背景不动，场景切换跳过，新出现的爪子等真实形变不被抹掉。旧的 `stabilize_alpha` 只处理颜色没变的像素，猫走向镜头的整段破框都不起作用。合成真值测试：毛边闪烁降低 5–12%，毛边误差降低约 8%。配置 `temporal_alpha_flow`（默认 `true`）、`temporal_alpha_weight`（默认 `0.5`）。稳定器用自己的 OpenCV DIS 光流，12D 质检的 RAFT 光流审计保持独立。
+- **超分细节时序稳定（Stage 1，`stabilize_sr_detail`）**：Real-ESRGAN 逐帧放大会让毛发纹理每帧略有不同（毛发闪烁）。把输出拆成双三次底图 + 细节层，底图没变的像素上把细节与上一帧平均；运动像素保留本帧细节，不拖影。合成测试：静止区细节闪烁降低约 59%，运动区零改动。配置 `sr_temporal`（默认 `true`）；只在 Real-ESRGAN 实际运行（如 720p 源片）时改变 Stage 1 缓存键，1080p 源片缓存不受影响。
+- **破框瞬间焦点转移（`focus_pull_background` / `focus_pull_schedule`）**：猫破框时窗内背景轻微虚化（最大 σ 5px）并压暗（最大 10%），景深与明暗双重线索强化"猫在框前"。主体扣除式归一化模糊，毛色不会渗进背景；主体内部像素逐位不变。焦点权重用 0.4 秒居中平滑曲线，比破框略早开始、不跳变。配置 `focus_pull`（0–1，默认 `0.6`，`0` 关闭）。
+- **质检适配**：`analyze_frame_qc` 新增 `focus_ref_bgr`，开焦点转移时 `source_fidelity` 对照预期背景、`sharpness` 在窗内撤销虚化后计算，评分口径与 v4.12 一致，不会把有意虚化误判为缺陷；逐帧记录新增 `focus_pull_active`。
+- **测试**：新增 `tests/test_plan_b_v413.py`（15 项，已接入 CI）。
+
 ## [4.12.0] - 2026-12-01
 
 ### Added & Changed
