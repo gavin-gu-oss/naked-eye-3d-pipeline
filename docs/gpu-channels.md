@@ -1,16 +1,16 @@
 # 三通道 GPU 对照表（Colab / Kaggle / Modal）
 
-> 版本：v4.11.1 现行 · 更新日期：2026-12-01
-> 来源：Colab 与 Kaggle 型号为 2026 年 11 月第三方核查（对照官方文档，见文末来源）；Modal 单价为 modal.com/pricing（2026 年 11 月 8 日复核）；管线门禁为代码实测（`scripts/plan_b_render_v4.py:245-268`）。
+> 版本：v4.16.2 现行 · 更新日期：2026-12-05（第 6 节新增 SeedVR2 分档；1–5 节内容为 2026-12-01 记录，未变）
+> 来源：Colab 与 Kaggle 型号为 2026 年 11 月第三方核查（对照官方文档，见文末来源）；Modal 单价为 modal.com/pricing（2026 年 11 月 8 日复核）；管线门禁为代码实测（`scripts/outframe_render.py:245-268`）。
 > 仅记录、不改代码。本文件不改变任何通道的执行规则，选卡以各通道既有规则为准。
 
 ## 1. 管线硬门禁（代码事实）
 
-`verify_gpu_runtime()`（`scripts/plan_b_render_v4.py:245-268`）在运行前强制检查：
+`verify_gpu_runtime()`（`scripts/outframe_render.py:245-268`）在运行前强制检查：
 
 - 必须有 CUDA，静默 CPU 降级直接 ABORT。
-- 默认（无 `PLANB_ALLOW_T4=1`）：卡名不得含 `T4`，且显存 **≥ 22.0 GB**，宿主内存 ≥ 20 GB。报错原文：`NVIDIA L4/A10/A100/H100 required; pass --allow-t4 only on explicit Kaggle/Modal T4 channels.`
-- 放行 T4 时（`PLANB_ALLOW_T4=1`）：显存 **≥ 14.0 GB** 即可。
+- 默认（无 `OUTFRAME_ALLOW_T4=1`）：卡名不得含 `T4`，且显存 **≥ 22.0 GB**，宿主内存 ≥ 20 GB。报错原文：`NVIDIA L4/A10/A100/H100 required; pass --allow-t4 only on explicit Kaggle/Modal T4 channels.`
+- 放行 T4 时（`OUTFRAME_ALLOW_T4=1`）：显存 **≥ 14.0 GB** 即可。
 - 结论：**T4（16GB）是唯一需要特殊放行的卡**；L4 / A10 / L40S / A100 / H100 / G4（96GB）全部直接过默认门禁；V100（16GB）与 P100（16GB）默认门禁不过（< 22GB）。
 
 ## 2. 三通道 GPU 对照表
@@ -72,9 +72,24 @@ FP16 算力为 NVIDIA 官方标称值（稠密）；G4 一项未核实。Colab �
 
 说明：Modal 首选 L40S（48GB 显存、FP16 ~362 TFLOPS 比 A100 ~312 还快，单价 $1.95/小时比 A100 40GB 便宜；按 A100 实测单集约 $0.28 推算，换 L40S 单集可省约 20%）。顺序是 L40S → L4 → A100，每一步两次无空位才往下切。A100 是已验证可用的稳妥选项。A10（$1.10/小时、24GB）便宜但慢，H100（$3.95/小时）最快但单价最高、须实测。Colab 的 H100 与 G4 均为 Pro+ 专属。
 
-## 5. 来源
+## 6. v4.16 起：SeedVR2 底片按显存分档（2026-12-05）
+
+v4.16.0 起，源片低于 1080p 时 Stage 1b 默认用 SeedVR2 生成 1080×1920 底片，档位按显存自动选（`sr_model` 可手动指定）：
+
+| 显存 | 档位 | 模型 | 对应的卡 |
+| --- | --- | --- | --- |
+| ≥ 45 GB | `7b_fp16` | `seedvr2_ema_7b_fp16` | A100 80GB、H100 80GB、G4（96GB） |
+| ≥ 22 GB | `3b_fp16` | `seedvr2_ema_3b_fp16` | **L40S（Modal 第一选择）**、L4、A10、A100 40GB |
+| ≥ 14 GB | `3b_q8` | `seedvr2_ema_3b-Q8_0.gguf` | T4（选卡规则不用，仅显式放行时） |
+
+- **时间与费用（未实测，理论估计）**：SeedVR2 让每集 GPU 时间明显增加，L4 上每 10 秒片预计十几分钟量级；首次运行还要下载约 7 GB 权重（Modal 每次新容器都会重新下载）。按 Modal L40S $1.95/小时估算，单集可能从约 $0.23 升到 $0.6–0.9，$30 月额度能做的集数相应减少。实跑后以实测为准更新本节。
+- **省钱档**：某集设 `"sr_engine": "realesrgan"` 回到 Real-ESRGAN 快速档；源片本身是 1080p 时不做超分，不受影响。
+- **Modal 超时**：v4.16.2 起 Modal 每集函数超时从 1 小时提到 2 小时，避免 SeedVR2 + 抠图 + 合成在慢卡上超时。
+- **1080p 边缘精修**（ViTMatte）只在 GPU 上运行，所有可用卡都满足，耗时远小于 SeedVR2。
+
+## 7. 来源
 
 - Colab 型号与档位：fastero.com《Google Colab GPU》（2026-11-11 核查）、thundercompute.com《Colab Alternatives》（2026-11 核查）。注：Colab 不公开 CU 费率与免费档限额，数字为第三方实测。
 - Kaggle T4 x2 与 P100 退役：fastero.com《Kaggle GPU》（2026-11-20 核查）、Kaggle 官方公告（P100 退役 2026-09-15）、Kaggle 文档（每周约 30 小时额度、周六 00:00 UTC 重置）。
 - Modal 单价：modal.com/pricing（2026-11-08 复核）；另见 continuumcode.ai、budgetforge.dev 交叉核对一致。
-- 管线门禁：`scripts/plan_b_render_v4.py:245-268`（`verify_gpu_runtime`），2026-12-01 代码实测。
+- 管线门禁：`scripts/outframe_render.py:245-268`（`verify_gpu_runtime`），2026-12-01 代码实测。

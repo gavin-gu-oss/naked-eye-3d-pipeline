@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Plan B v4.10.0 — Unified Three-Platform Render Scheduler (drivers/scheduler.py).
+OutFrame-GG v4.10.0 — Unified Three-Platform Render Scheduler (drivers/scheduler.py).
 
 Routing Strategy:
   1. Colab L4 (Primary)   -> Preferred canonical output (3D-XX-最终剪辑版-B块.mp4, with BGM)
@@ -258,7 +258,7 @@ def build_dispatch_plan(
 
 
 def main():
-    parser = argparse.ArgumentParser(description=f"Plan B v{PIPELINE_VERSION} Unified 3-Channel Scheduler")
+    parser = argparse.ArgumentParser(description=f"OutFrame-GG v{PIPELINE_VERSION} Unified 3-Channel Scheduler")
     parser.add_argument("--episodes", nargs="+", required=True, help="Target episodes (e.g. 3D-08 3D-09 3D-10)")
     parser.add_argument("--base-dir", required=True, help="Series root folder containing 3D-XX subfolders")
     parser.add_argument("--colab-unavailable", action="store_true", help="Mark Colab L4 as currently unavailable")

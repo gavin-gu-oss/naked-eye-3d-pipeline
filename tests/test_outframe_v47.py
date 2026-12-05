@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Offline (CPU, no torch required) regression tests for Plan B v4.10.0:
+Offline (CPU, no torch required) regression tests for OutFrame-GG v4.10.0:
   1. 6-module pipeline/ architecture + unified models/model_lock.json + standard/premium profiles + on-demand depth
   2. BiRefNet independent cross-verification metrics (compare_matte_vs_reference) + pop_region (top_only / bottom_only)
   3. OpticalFlowEngine (CPU DISOpticalFlow motion-compensated warp MAE + on-demand FB occlusion/scene-cut check +
@@ -25,7 +25,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
 
-import plan_b_render_v4 as r  # noqa: E402
+import outframe_render as r  # noqa: E402
 from pipeline import config as p_cfg  # noqa: E402
 from pipeline import delivery as p_del  # noqa: E402
 from pipeline import matting as p_mat  # noqa: E402
@@ -33,7 +33,7 @@ from pipeline import overlays as p_ov  # noqa: E402
 from pipeline import qc as p_qc  # noqa: E402
 from pipeline import repair as p_rep  # noqa: E402
 
-H, W = r.TARGET_H, r.TARGET_W
+H, W = r.REF_H, r.REF_W          # tests author coordinates on the 1080x1920 reference canvas
 HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 
 
@@ -50,8 +50,8 @@ def _make_clip(path, seconds=1.0, fps=24, w=W, h=H, audio=None):
 
 class TestModulesAndProfilesV47(unittest.TestCase):
     def test_six_modules_and_version_475(self):
-        self.assertEqual(r.PIPELINE_VERSION, "4.12.0")
-        self.assertEqual(p_cfg.PIPELINE_VERSION, "4.12.0")
+        self.assertEqual(r.PIPELINE_VERSION, "4.16.2")
+        self.assertEqual(p_cfg.PIPELINE_VERSION, "4.16.2")
         for mod in (p_cfg, p_ov, p_mat, p_qc, p_rep, p_del):
             self.assertIsNotNone(mod)
 
@@ -69,7 +69,7 @@ class TestModulesAndProfilesV47(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             fp = os.path.join(td, "dummy.pth")
             with open(fp, "wb") as f:
-                f.write(b"planb-weights")
+                f.write(b"outframe-weights")
             ok_none, sha = p_cfg.verify_file_sha256(fp, None)
             self.assertTrue(ok_none)
             ok_match, _ = p_cfg.verify_file_sha256(fp, sha)
@@ -131,7 +131,7 @@ class TestBiRefNetCrossCheckAndPopRegionV47(unittest.TestCase):
     def test_compare_matte_vs_reference_catches_missing_ears_and_fp(self):
         ref = np.zeros((H, W), dtype=np.float32)
         ref[300:1300, 340:740] = 1.0
-        m_ok = p_mat.compare_matte_vs_reference(ref, ref, border_mask=r.get_frame_border_mask("A"))
+        m_ok = p_mat.compare_matte_vs_reference(ref, ref, border_mask=r.get_frame_border_mask("A", size=(r.REF_W, r.REF_H)))
         self.assertEqual(m_ok["birefnet_core_iou"], 1.0)
         self.assertEqual(m_ok["birefnet_recall"], 1.0)
         self.assertEqual(m_ok["birefnet_upper_recall"], 1.0)
@@ -139,7 +139,7 @@ class TestBiRefNetCrossCheckAndPopRegionV47(unittest.TestCase):
 
         prod_no_ears = ref.copy()
         prod_no_ears[300:650, :] = 0.0
-        m_miss = p_mat.compare_matte_vs_reference(prod_no_ears, ref, border_mask=r.get_frame_border_mask("A"))
+        m_miss = p_mat.compare_matte_vs_reference(prod_no_ears, ref, border_mask=r.get_frame_border_mask("A", size=(r.REF_W, r.REF_H)))
         self.assertLess(m_miss["birefnet_upper_recall"], 0.1)
         self.assertLess(m_miss["birefnet_recall"], 0.70)
 
@@ -155,14 +155,14 @@ class TestBiRefNetCrossCheckAndPopRegionV47(unittest.TestCase):
 
         out_top, _, _ = r.composite_depth_3d(
             scene, alpha, None, "A", 0.50, obj_pop_weight=1.0,
-            pop_region_mask=p_ov.build_pop_region_mask("top_only"),
+            pop_region_mask=p_ov.build_pop_region_mask("top_only", r.REF_H, r.REF_W),
         )
         self.assertGreater(int(out_top[300, 540, 0]), 150)
         self.assertEqual(int(out_top[1600, 540, 0]), 0)
 
         out_bot, _, _ = r.composite_depth_3d(
             scene, alpha, None, "A", 0.50, obj_pop_weight=1.0,
-            pop_region_mask=p_ov.build_pop_region_mask("bottom_only"),
+            pop_region_mask=p_ov.build_pop_region_mask("bottom_only", r.REF_H, r.REF_W),
         )
         self.assertEqual(int(out_bot[300, 540, 0]), 0)
         self.assertGreater(int(out_bot[1600, 540, 0]), 150)
@@ -302,7 +302,7 @@ class TestAutoRepairClosedLoopV47(unittest.TestCase):
             ep_dir = os.path.join(base, "3D-07-自动修复测试")
             os.makedirs(ep_dir)
             _make_clip(os.path.join(ep_dir, "3D-07-初版成片.mp4"), seconds=1.0, audio=(1.0, 0.8))
-            with open(os.path.join(ep_dir, "planb_config.json"), "w", encoding="utf-8") as f:
+            with open(os.path.join(ep_dir, "outframe_config.json"), "w", encoding="utf-8") as f:
                 json.dump({"tech": "A", "pop_t": 0.1}, f)
             n = 24
 
@@ -354,7 +354,7 @@ class TestAutoRepairClosedLoopV47(unittest.TestCase):
             self.assertTrue(os.path.isfile(qs_p))
             with open(qs_p, "r", encoding="utf-8") as f:
                 qs = json.load(f)
-            self.assertEqual(qs["pipeline_version"], "4.12.0")
+            self.assertEqual(qs["pipeline_version"], "4.16.2")
             self.assertEqual(qs["coverage"]["decode_coverage"], 1.0)
             self.assertFalse(qs["final_score"]["visual_score_blocks_delivery"])
         finally:
@@ -388,7 +388,7 @@ class TestAutoRepairClosedLoopV47(unittest.TestCase):
             ep_dir = os.path.join(base, "3D-08-直出测试")
             os.makedirs(ep_dir)
             _make_clip(os.path.join(ep_dir, "3D-08-初版成片.mp4"), seconds=1.0, audio=(1.0, 0.8))
-            with open(os.path.join(ep_dir, "planb_config.json"), "w", encoding="utf-8") as f:
+            with open(os.path.join(ep_dir, "outframe_config.json"), "w", encoding="utf-8") as f:
                 json.dump({"tech": "A", "pop_t": 0.1}, f)
             n = 24
 

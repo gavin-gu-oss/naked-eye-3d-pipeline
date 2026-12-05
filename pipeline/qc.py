@@ -1,10 +1,10 @@
 """
-Plan B v4.7.6 Full-Frame 100% QC Engine:
+OutFrame-GG v4.7.6 Full-Frame 100% QC Engine:
   - Optical-Flow Motion-Compensated Temporal Audit:
       * GPU: torchvision native `raft_small` (FP32, 0 extra pip dependencies!)
       * CPU fallback (e.g. offline tests / CPU --patch-frames): OpenCV DISOpticalFlow
       * On-demand forward-backward flow consistency & scene-cut detection to prevent false alarms on fast
-        cat motion, occlusions, or subject entry/exit without doubling normal-frame compute!
+        subject motion, occlusions, or subject entry/exit without doubling normal-frame compute!
       * Flow-guided alpha interpolation for contiguous anomaly span motion compensation.
   - 12-Dimension Interpretable Quality Scorecard (S / A / B / C / D + non-blocking Veto flags)
   - 4 explicit coverage metrics (decode / programmatic QC / independent BiRefNet / human-or-VLM review)
@@ -20,6 +20,7 @@ from .config import (
     DEFAULT_GRADE_THRESHOLDS,
     DEFAULT_QUALITY_GATE_THRESHOLDS,
     DEFAULT_VETO_THRESHOLDS,
+    REF_W,
     TARGET_H,
     TARGET_W,
 )
@@ -29,7 +30,7 @@ DIMENSION_LABELS_ZH = {
     "background_false_positive": "背景防误抠",
     "subject_miss": "主体防漏抠",
     "edge_precision": "边缘精度",
-    "fur_detail": "毛发细节",
+    "fine_detail": "细节保留",
     "temporal_consistency": "时序稳定性",
     "popout_accuracy": "破框准确度",
     "spatial_occlusion": "空间遮挡",
@@ -254,15 +255,22 @@ def detect_border_hard_cut_run(alpha_f32, border_mask, inner_thresh=0.65, outer_
 
 def analyze_frame_qc(idx, fps, alpha_f32, prev_alpha_f32, eff_a, border_mask, ov_px, prev_ov_px, obj_pop_w,
                      raw_bgr=None, comp_bgr=None, flow_warp_mae=None, birefnet_metrics=None,
-                     open_window_mask=None, flow_reliable=True, scene_cut=False):
-    """Compute comprehensive deterministic per-frame QC metrics for frame `idx` (0..N-1)."""
+                     open_window_mask=None, flow_reliable=True, scene_cut=False, focus_ref_bgr=None):
+    """
+    Compute comprehensive deterministic per-frame QC metrics for frame `idx` (0..N-1).
+    v4.14.0: every pixel metric is reported in REF units (as if measured on a 1080x1920 canvas): areas are divided
+    by k^2 and lengths by k, k = canvas_width / 1080. `ov_px` / `prev_ov_px` must already be in REF units.
+    All thresholds and profiles therefore keep their meaning on the 720p analysis canvas.
+    """
+    k = alpha_f32.shape[1] / float(REF_W)
+    a2 = k * k
     cur_bin = alpha_f32 > 0.5
-    fg_area = int(cur_bin.sum())
+    fg_area = int(round(cur_bin.sum() / a2))
     iou_prev = 1.0
     area_jump = 0.0
     if prev_alpha_f32 is not None:
         prev_bin = prev_alpha_f32 > 0.5
-        prev_area = int(prev_bin.sum())
+        prev_area = int(round(prev_bin.sum() / a2))
         if fg_area >= 500 or prev_area >= 500:
             inter = int((cur_bin & prev_bin).sum())
             union = int((cur_bin | prev_bin).sum())
@@ -271,10 +279,10 @@ def analyze_frame_qc(idx, fps, alpha_f32, prev_alpha_f32, eff_a, border_mask, ov
             area_jump = abs(fg_area - prev_area) / float(prev_area)
 
     border_active = border_mask & (eff_a > 0.05)
-    border_active_px = int(border_active.sum())
+    border_active_px = int(round(border_active.sum() / a2))
     if border_active_px >= 200:
         semi = border_mask & (eff_a > 0.15) & (eff_a < 0.85)
-        border_semi_ratio = float(semi.sum()) / float(border_active_px)
+        border_semi_ratio = float(semi.sum()) / float(max(1, int(border_active.sum())))
     else:
         border_semi_ratio = 0.0
 
@@ -284,26 +292,39 @@ def analyze_frame_qc(idx, fps, alpha_f32, prev_alpha_f32, eff_a, border_mask, ov
         n_cc, _, stats, _ = cv2.connectedComponentsWithStats(border_fg, connectivity=8)
         if n_cc > 1:
             cc_areas = stats[1:, cv2.CC_STAT_AREA]
-            floating_blob_px = int(cc_areas[cc_areas < 400].sum())
+            floating_blob_px = int(round(cc_areas[cc_areas < 400 * a2].sum() / a2))
 
     pop_drop = 0.0
     if obj_pop_w > 0.9 and prev_ov_px is not None and prev_ov_px >= FRAME_QC_THRESHOLDS["min_pop_prev_px"]:
         pop_drop = max(0.0, (prev_ov_px - ov_px) / float(prev_ov_px))
 
-    border_hard_cut_px = detect_border_hard_cut_run(eff_a, border_mask) if obj_pop_w > 0.5 else 0
+    border_hard_cut_px = (int(round(detect_border_hard_cut_run(eff_a, border_mask, band_px=max(2, int(round(3 * k)))) / k))
+                          if obj_pop_w > 0.5 else 0)
 
+    # v4.13.0: when the pop-moment focus pull softened the background on purpose, fidelity is measured against that
+    # intended background and sharpness on the composite with the focus pull undone (same semantics as pre-v4.13).
+    fid_ref = focus_ref_bgr if focus_ref_bgr is not None else raw_bgr
     open_window_mae = 0.0
-    if raw_bgr is not None and comp_bgr is not None and open_window_mask is not None and open_window_mask.any():
+    if fid_ref is not None and comp_bgr is not None and open_window_mask is not None and open_window_mask.any():
         open_window_mae = float(np.mean(np.abs(comp_bgr[open_window_mask].astype(np.float32) -
-                                               raw_bgr[open_window_mask].astype(np.float32))))
+                                               fid_ref[open_window_mask].astype(np.float32))))
 
     sharpness_var = 120.0
     if comp_bgr is not None:
-        sm = cv2.cvtColor(cv2.resize(comp_bgr, (270, 480), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        sharp_src = comp_bgr
+        if focus_ref_bgr is not None and raw_bgr is not None:
+            undo = np.clip(comp_bgr.astype(np.int16) + raw_bgr.astype(np.int16) - focus_ref_bgr.astype(np.int16),
+                           0, 255).astype(np.uint8)
+            if open_window_mask is not None:
+                sharp_src = comp_bgr.copy()
+                sharp_src[open_window_mask] = undo[open_window_mask]
+            else:
+                sharp_src = undo
+        sm = cv2.cvtColor(cv2.resize(sharp_src, (270, 480), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
         sharpness_var = float(cv2.Laplacian(sm, cv2.CV_64F).var())
 
     edge_band = (alpha_f32 > 0.05) & (alpha_f32 < 0.95)
-    soft_edge_px = int(edge_band.sum())
+    soft_edge_px = int(round(edge_band.sum() / a2))
 
     rec = {
         "frame": int(idx),
@@ -323,6 +344,7 @@ def analyze_frame_qc(idx, fps, alpha_f32, prev_alpha_f32, eff_a, border_mask, ov
         "pop_weight": round(float(obj_pop_w), 4),
         "open_window_mae": round(float(open_window_mae), 4),
         "sharpness_var": round(float(sharpness_var), 2),
+        "focus_pull_active": bool(focus_ref_bgr is not None),
         "soft_edge_px": soft_edge_px,
     }
     if birefnet_metrics:
@@ -343,7 +365,7 @@ def score_frame_12d(rec, profile=None):
     v4.7.5 12-dimension interpretable scorecard (0.0-10.0) + non-blocking severity Veto flags.
     Visual grades & vetoes guide repair priority and human review — they NEVER block final MP4 delivery.
     When reliable optical flow is available, motion-compensated `flow_warp_mae` is the primary temporal
-    signal so fast cat movement is NOT misclassified as matting flicker.
+    signal so fast subject movement is NOT misclassified as matting flicker.
     """
     weights = (profile or {}).get("dimension_weights") or DEFAULT_DIMENSION_WEIGHTS
     g_th = (profile or {}).get("grade_thresholds") or DEFAULT_GRADE_THRESHOLDS
@@ -380,8 +402,8 @@ def score_frame_12d(rec, profile=None):
     hard_cut_pen = max(0.0, (hard_cut_px - 20) / 15.0) if hard_cut_px >= 25 else 0.0
     d_edge = _clip10(10.0 - ghost_pen - hard_cut_pen)
 
-    # 5. fur_detail (10%)
-    d_fur = _clip10(9.4 - min(2.0, ghost_pen * 0.4)) if rec["soft_edge_px"] > 50 else _clip10(8.2)
+    # 5. fine_detail (10%): soft-edge detail (hair, fur, feathers, fabric fringes, thin parts)
+    d_fine = _clip10(9.4 - min(2.0, ghost_pen * 0.4)) if rec["soft_edge_px"] > 50 else _clip10(8.2)
 
     # 6. temporal_consistency (15%): optical-flow primary when reliable, raw IoU auxiliary
     flow_mae = rec.get("flow_warp_mae")
@@ -425,7 +447,7 @@ def score_frame_12d(rec, profile=None):
         "background_false_positive": d_bg_fp,
         "subject_miss": d_miss,
         "edge_precision": d_edge,
-        "fur_detail": d_fur,
+        "fine_detail": d_fine,
         "temporal_consistency": d_temporal,
         "popout_accuracy": d_popout,
         "spatial_occlusion": d_occlusion,
@@ -629,7 +651,7 @@ def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None, expecte
 
 def evaluate_episode_quality_gate(frame_qc, thresholds=None):
     """
-    v4.12.0 Plan B+ episode-level quality gate (non-blocking delivery; triggers review sheet + cache export on NEEDS_REVIEW):
+    v4.12.0 OutFrame-GG+ episode-level quality gate (non-blocking delivery; triggers review sheet + cache export on NEEDS_REVIEW):
       - residual D-grade frames <= 2 (user-confirmed tolerance)
       - active_pop_avg_score_12d >= 8.5
       - longest contiguous C/D bad run <= 4 frames

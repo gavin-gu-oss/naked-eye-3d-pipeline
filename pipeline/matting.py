@@ -1,11 +1,11 @@
 """
-Plan B v4.7.5 Independent Matting Cross-Verification (BiRefNet Stage 3.5) & Lazy SAM2 Anomaly Relocator.
+OutFrame-GG v4.7.5 Independent Matting Cross-Verification (BiRefNet Stage 3.5) & Lazy SAM2 Anomaly Relocator.
 
 Core principle:
   - Production model (MatAnyone2) and independent verification model (BiRefNet) are strictly separated.
   - All BiRefNet & SAM2 calls honor unified `models/model_lock.json` revisions and record resolved commit SHAs.
   - BiRefNet runs FP16 batched over all frames (0 new pip dependencies; ~20s for 240 frames on L4) to catch
-    persistent missing ears/paws or persistent background false positives that temporal metrics alone miss.
+    persistently missing thin parts (ears, paws, tails, handles) or persistent background false positives that temporal metrics alone miss.
   - SAM2 is NEVER loaded on healthy frames; it is lazily loaded only inside anomaly repair when enabled,
     with explicit warning & clean fallback to BiRefNet if unavailable, and explicitly unloadable to cap VRAM.
 """
@@ -27,9 +27,9 @@ SAM2_DEFAULT_MODEL = "facebook/sam2.1-hiera-small"
 def compare_matte_vs_reference(prod_alpha_f32, ref_alpha_f32, border_mask=None):
     """
     Compare production alpha (MatAnyone2) against independent reference alpha (BiRefNet) on core subject regions.
-    Deliberately focuses on solid core (>0.5) rather than fine whiskers so soft fur never causes false alarms.
+    Deliberately focuses on solid core (>0.5) rather than fine strands so soft edges (hair, fur, fabric) never cause false alarms.
     Returns dict with core_iou, recall (subject completeness), fp_ratio (background false positive),
-    upper_recall (ears/head completeness), and border_iou.
+    upper_recall (completeness of the subject top), and border_iou.
     """
     p = (prod_alpha_f32 > 0.5)
     r = (ref_alpha_f32 > 0.5)
@@ -48,13 +48,13 @@ def compare_matte_vs_reference(prod_alpha_f32, ref_alpha_f32, border_mask=None):
     core_iou = inter / float(max(1, union))
     recall = inter / float(max(1, r_area)) if r_area >= 200 else 1.0
 
-    # Dilate reference slightly (9px) before measuring false positives so fine fur fringes aren't penalized
+    # Dilate reference slightly (9px) before measuring false positives so fine soft-edge fringes aren't penalized
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
     r_dil = cv2.dilate(r.astype(np.uint8), k) > 0
     fp_px = int((p & (~r_dil)).sum())
     fp_ratio = fp_px / float(max(1, p_area)) if p_area >= 200 else 0.0
 
-    # Upper 35% of reference bounding box = head & ears (catches missing ears specifically)
+    # Upper 35% of reference bounding box = subject top (catches a missing head / ears / top part specifically)
     upper_recall = recall
     if r_area >= 200:
         ys = np.where(r.any(axis=1))[0]
@@ -225,7 +225,7 @@ def unload_repair_models(cache_holder, keep_keys=()):
 
 def sam2_relocate_frame(frame_bgr, hint_alpha_f32, cache_holder=None, model_id=SAM2_DEFAULT_MODEL, revision="main"):
     """
-    Lazy SAM2 anomaly relocator for severe missing-body / ear-loss frames only.
+    Lazy SAM2 anomaly relocator for severe missing-body / missing-top-part frames only.
     Unloads co-resident BiRefNet before loading SAM2 to prevent VRAM spikes.
     Returns (mask_f32_or_None, status_str). Never silently fakes SAM2; cleanly reports fallback if unavailable.
     """

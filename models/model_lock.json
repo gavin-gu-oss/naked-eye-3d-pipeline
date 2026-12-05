@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "description": "Unified model version lock for Plan B v4.7.5+. Verified Hugging Face commit SHAs and Real-ESRGAN SHA256 can be populated automatically on first Colab L4 run (never fabricate SHAs offline).",
+  "description": "Unified model version lock for OutFrame-GG v4.7.5+. Verified Hugging Face commit SHAs and Real-ESRGAN SHA256 can be populated automatically on first Colab L4 run (never fabricate SHAs offline).",
   "matanyone2": {
     "repository": "https://github.com/pq-yang/MatAnyone2.git",
     "source_commit": "0079197",
@@ -35,5 +35,18 @@
   "realesrgan": {
     "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth",
     "sha256": null
+  },
+  "seedvr2": {
+    "repository": "https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler.git",
+    "source_commit": "f7362118d67db1045f4374428a0f5c814c7d0b7a",
+    "upstream_repository": "https://github.com/ByteDance-Seed/SeedVR.git",
+    "upstream_commit": "e4de8c24441a67e1b7df56abea10645059bb1185",
+    "license": "Apache-2.0 (code and weights)",
+    "weights": "downloaded by the CLI on first use and SHA-256 verified against its model registry"
+  },
+  "vitmatte": {
+    "repository": "hustvl/vitmatte-base-composition-1k",
+    "revision": "bf486d0",
+    "license": "Apache-2.0 (weights trained on Composition-1k, a non-commercial research dataset)"
   }
 }

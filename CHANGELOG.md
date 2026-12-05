@@ -1,9 +1,104 @@
 # Changelog
 
-All notable changes to `naked-eye-3d-pipeline` (Plan B GPU post-production pipeline) are documented here.
+All notable changes to OutFrame-GG (repository `naked-eye-3d-pipeline`) are documented here.
 For per-push audit records (time, author, reason, files, scope & rollback), see [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md).
 
 ---
+
+## [4.16.2] - 2026-12-05
+
+### Docs — 资料全部更新到现行版本
+- README：架构说明改为三层合成 + 两种分辨率、模型清单加 SeedVR2 与 ViTMatte、项目目录补全 v4.11–v4.16 的模块/测试/文档、`sr_temporal` 说明、Modal 通道描述、快速上手加选卡现状说明（Modal 优先、Colab 其次、Kaggle 停用 3D、不用 T4；调度器代码顺序未改）。
+- SKILL：模型锁定清单、遮盖框引擎说明更新到 v4.15/v4.16。
+- Colab 运行器说明单元格重写为 v4.16.2。
+- `docs/gpu-channels.md` 新增第 6 节：SeedVR2 按显存分档与各卡对应、时间与费用估计（未实测）。
+- `docs/modal-setup.md`、`docs/kaggle-temp-render-channel.md` 加现行说明。
+
+### Changed
+- Modal 每集渲染函数超时从 3600 秒提到 7200 秒（`MODAL_EPISODE_TIMEOUT_SEC`），给 SeedVR2 底片留出时间。
+
+## [4.16.1] - 2026-12-05
+
+### Fixed — 成片色彩标记在新版 ffmpeg 下丢失
+- GitHub CI 换到 Ubuntu 26.04（ffmpeg 8.0.1）后，成片缺少 `color_primaries=bt709` 标记：ffmpeg 7/8 从画面帧上取色彩属性，不再只看输出参数。现在同时在滤镜链里给每帧打上 BT.709（`setparams`），并由 x264 直接写进码流（`colorprim/transfer/colormatrix`），新旧 ffmpeg 都输出完整的 BT.709 标记；像素数值不变。
+
+## [4.16.0] - 2026-12-05
+
+### Added — SeedVR2 底片（默认超分引擎）
+- Stage 1b 对低于 1080p 的源片默认用 SeedVR2（ByteDance Seed，Apache-2.0，一步扩散 Transformer 视频修复，面向 AI 生成视频）生成 1080×1920 底片；通过锁定版本的 Apache-2.0 命令行实现（`numz/ComfyUI-SeedVR2_VideoUpscaler@f736211`）运行，带 BlockSwap、分块 VAE、时间批次重叠、LAB 色彩校正，权重下载时校验 SHA-256。
+- 按显存自动分档：≥45 GB `7b_fp16`、≥22 GB（L4）`3b_fp16`、≥14 GB（T4）`3b_q8`；`sr_model` 可指定。显存不足或无 GPU 时明确报错，不静默降级。
+- **低频锚定**：底片保留 SeedVR2 的细节，但结构、曝光、色相取自源片（σ=2 参考像素以下的低频），扩散模型不会改形状或偏色；Stage 1b 记录底片与源片的保真度 PSNR。
+- `"sr_engine": "realesrgan"` 保留为快速档；`sr_strength` 在 SeedVR2 下默认 1.0。
+
+### Added — 1080p 抠图边缘精修
+- 交付合成前，用 ViTMatte（Apache-2.0）在 1080p 上按三分图重算抠图边缘带：只处理含边缘的 512 px 分块（羽化拼接），主体内部和背景逐像素不变；每帧修正量与上一帧（按主体运动平移）混合，防止单帧模型带来边缘闪烁。
+- `edge_refine`：`auto`（默认，GPU 运行时启用，CPU 运行记录跳过原因）/ `on`（必须 GPU）/ `off`。
+
+### Added — 出框瞬间立体感（不加音效）
+- **背景视差** `parallax`（默认 0.5）：出框时窗内背景轻微后退（最多约 1.5%），有深度图时远处退得更多；只动背景，主体不动（背景用推拉金字塔补全，误差只出现在极窄的露出带）。Stage 4 新增保存 90×160 小深度图。
+- **光包裹** `light_wrap`（默认 0.3）：主体压在框上的边缘带一点框的颜色光，主体和框处在同一光环境；边缘只按主体轮廓计算，窗口边界处不产生接缝。
+- **运动匹配抠图** `motion_matte` / `shutter`（默认开 / 0.5）：主体快速运动时，框上那部分抠图沿运动方向补足与画面一致的运动模糊，去掉硬边和光晕。
+- **框后撤** `frame_recoil`（默认 0.5）：出框瞬间框向后退约 1.2%，带阻尼回弹；质检使用每帧实际框位置。
+
+### Changed — 出框时机
+- 新触发方式 `approach` 设为默认：主体碰到框、且朝镜头靠近速度达到峰值 60% 的那一刻出框；从未碰框时回退到 `median`。
+
+### Tests
+- 新增 `tests/test_outframe_v416.py`（22 项，已接入 CI），全部用替身模型，不用真实片源和 GPU。CI 等价环境（无 torch）166 项通过、1 项按设计跳过；完整环境 166 项通过。新参数全部关闭时，合成结果与 v4.15 逐像素一致。
+
+## [4.15.0] - 2026-12-05
+
+### Changed — 遮盖框整合为参数化引擎
+- 8 种框改为同一引擎的预设（`FRAME_PRESETS` + `resolve_frame_layout`），分三档：核心 `A` `M1` `G1` `TP`，可选 `F1` `FL` `F2`，特殊 `B2`（侧向穿越镜头）。`safe_zone="none"`、`frame_tone="native"`、`edge_line=false` 时与 v4.14 逐像素一致（金样本测试：720 与 1080 画布、8 种框、合成结果共 90 组数组全部相同）。
+
+### Added — 平台安全区（默认小红书）
+- 按 iPhone / 安卓真机截图实测：顶部图标行约 250 px、底部作者行+文案（含引用笔记）约 330 px、长屏两侧各裁约 60 px（1080×1920 参考单位）。窗口/黑边边缘自动后移，在 UI 与窗口之间保留 `pop_band_px`（默认 180）可见框带，出框不再被文案挡住。
+- 测试帧（同一主体、同一出框位置）上，不被 UI 挡住的出框像素：A 60k→125k、M1 68k→125k、G1 61k→125k、TP 73k→123k。代价：核心框窗口高度缩短 7.5–12.5%（F1 27%、FL 18%）。
+- 新增参考指标 `pop_visible_outside_ui`（不拦截交付），manifest 新增 `frame` 段记录最终几何、明暗与主体边缘亮度。
+
+### Added — 明暗自适应与边线
+- `frame_tone`（默认 `auto`）：A 黑边、M1 卡纸、F1 外框按主体边缘亮度在深/浅之间切换（深色主体用浅色边、白色主体用深色卡纸），接近时保持原色。浅色黑边启用接触+投影双层阴影。
+- `edge_line`（A 默认开）：黑边内沿一条细对比线，暗场景下也能看清框边。
+
+### Tests
+- 新增 `tests/test_outframe_v415.py`（16 项，已接入 CI）与金样本 `tests/data/overlay_golden_v414_720.npz`。CI 等价环境（无 torch）144 项通过、1 项按设计跳过；完整环境 144 项全部通过。
+
+## [4.14.0] - 2026-12-05
+
+### Changed — 720p analysis, layered 1080p delivery
+- **全部分析环节改在 720×1280 画布**：抠图、复核、深度、合成、12 维质检、自动修复都在 720p 上做（`TARGET_W/H` = `WORK_W/H`）。框的设计与质检像素阈值仍按 1080 参考尺寸编写（`REF_W/H`），自动换算：框先在 1080 画好再面积缩放；质检面积类指标除以 k²、长度类除以 k，报告口径与旧版一致，profiles 不用改。
+- **Stage 1 拆成两步**：Stage 1 只做 720p 工作视频（720p 源片直接复用，大于 720p 的缩小，从不超分）；新增 Stage 1b 生成 1080p 底片（1080p 源片直接复用，更小的源片才用 Real-ESRGAN，带细节时序稳定）。改 `sr_strength` 只重跑 Stage 1b，不重跑抠图。
+- **分层放大再合成（`pipeline/upscale.py`）**：最终成片在 1080×1920 上合成一次——Stage 1b 底片 + 最终抠图用导向滤波放大（以底片为引导）+ 框在 1080 原生绘制，然后一次编码。封面从 1080 成片截取。自动修复没有采纳任何改动时，直接用审过的图层出片，不再重跑一遍 720p 分析。
+- **实测（CPU 测试桩，48 帧，同一 720p 源片）**：合成+质检阶段耗时 A 框 38.8→20.9 秒（-46%），M1 框 45.9→27.8 秒（-39%）。GPU 模型阶段（抠图等）按像素量估计同样受益，未实测。
+- **抠图放大方式（合成真值测试）**：毛发类高频边缘上导向放大优于双线性（锐利边缘误差 0.095→0.056，以 Real-ESRGAN 底片为引导）；大尺度平滑边缘上略逊于双线性。默认导向放大，只改动边缘过渡带，主体内部与背景逐像素不变。
+
+### Changed — subject-agnostic
+- 质检维度 `fur_detail` 改名 `fine_detail`（中文"细节保留"），旧 profile 自动兼容；封面指标 `ear_intact_factor` 改名 `top_intact_factor`；`clean_cat_alpha` 改名 `clean_subject_alpha`；代码注释、README、SKILL.md 改为通用主体表述（动物、物体均可），SKILL 的首帧与 Block A 规则改为通用规则。
+
+### Fixed
+- 非超分路径不再导入 torch（v4.13 及以前 720p 源片在无 torch 的 CPU 环境下会直接报错）。
+- 帧修复（`replace_alpha` / `replace_frame`）按实际图层尺寸对齐，不再依赖全局画布常量。
+- 需要超分但没有 GPU 时，Stage 1b 明确报错并提示设 `"sr_strength": 0`，绝不静默降级。
+
+### Tests
+- 新增 `tests/test_outframe_v414.py`（9 项，已接入 CI）；旧测试改为显式声明 1080 参考画布。CI 等价环境（无 torch）128 项通过、1 项按设计跳过。
+
+## [4.13.0] - 2026-12-05
+
+### Renamed: Plan B → OutFrame-GG
+- 项目名由 "Plan B" 改为 **OutFrame-GG**（仓库名 `naked-eye-3d-pipeline` 不变）：主脚本 `scripts/outframe_render.py`、Notebook `notebooks/OutFrame_GG_Colab_Runner.ipynb`、测试 `tests/test_outframe_v*.py`、每集配置 `outframe_config.json`、环境变量 `OUTFRAME_*`、Modal 应用 `outframe-gg` 与存储卷 `outframe-sources` / `outframe-outputs` / `outframe-bgm`、批次状态 `_outframe_batch_state.json`、工作目录 `/content/outframe_work`。
+- 兼容：旧 `planb_config.json` 与 `_planb_batch_state.json` 仍可读（打印警告）。新增 `drivers/migrate_legacy_names.py`（默认演练，`--apply` 执行，绝不覆盖已有文件），并给出 `modal volume rename` 迁移命令（数据原地保留）。
+- 本文件与 `docs/UPDATE_LOG.md` 中 v4.12.0 及以前的历史条目保持原文（留痕记录），其中的 Plan B 文件名指改名前路径。
+
+### Fixed
+- **成片偏色（`pipeline/delivery.py` 新增 `final_video_encode_args`）**：v4.12 及以前最终编码把 bgr24 按 ffmpeg 默认 BT.601 矩阵转 YUV 且不写色彩标签，手机和小红书播放器按 BT.709 解码，所有成片都偏色（实测纯绿 `#30C050` 显示成约 `#22A94B`，合成测试片背景绿通道低 16 级）。现改为 BT.709 矩阵 + 显式 `bt709` 标签；另加 `aq-mode=3` 减少阴影与黑条边缘色带。
+
+### Added
+- **毛边时序稳定（`pipeline/temporal.py` `FlowAlphaStabilizer`）**：用"主体运动光流"（取主体内部光流向外扩散，避开轮廓处背景运动的污染）把上一帧 alpha 对齐到当前帧，只在毛边过渡带、光流可信且两帧大致一致处混合；主体内部与干净背景不动，场景切换跳过，新出现的爪子等真实形变不被抹掉。旧的 `stabilize_alpha` 只处理颜色没变的像素，猫走向镜头的整段破框都不起作用。合成真值测试：毛边闪烁降低 5–12%，毛边误差降低约 8%。配置 `temporal_alpha_flow`（默认 `true`）、`temporal_alpha_weight`（默认 `0.5`）。稳定器用自己的 OpenCV DIS 光流，12D 质检的 RAFT 光流审计保持独立。
+- **超分细节时序稳定（Stage 1，`stabilize_sr_detail`）**：Real-ESRGAN 逐帧放大会让毛发纹理每帧略有不同（毛发闪烁）。把输出拆成双三次底图 + 细节层，底图没变的像素上把细节与上一帧平均；运动像素保留本帧细节，不拖影。合成测试：静止区细节闪烁降低约 59%，运动区零改动。配置 `sr_temporal`（默认 `true`）；只在 Real-ESRGAN 实际运行（如 720p 源片）时改变 Stage 1 缓存键，1080p 源片缓存不受影响。
+- **破框瞬间焦点转移（`focus_pull_background` / `focus_pull_schedule`）**：猫破框时窗内背景轻微虚化（最大 σ 5px）并压暗（最大 10%），景深与明暗双重线索强化"猫在框前"。主体扣除式归一化模糊，毛色不会渗进背景；主体内部像素逐位不变。焦点权重用 0.4 秒居中平滑曲线，比破框略早开始、不跳变。配置 `focus_pull`（0–1，默认 `0.6`，`0` 关闭）。
+- **质检适配**：`analyze_frame_qc` 新增 `focus_ref_bgr`，开焦点转移时 `source_fidelity` 对照预期背景、`sharpness` 在窗内撤销虚化后计算，评分口径与 v4.12 一致，不会把有意虚化误判为缺陷；逐帧记录新增 `focus_pull_active`。
+- **测试**：新增 `tests/test_plan_b_v413.py`（15 项，已接入 CI）。
 
 ## [4.12.0] - 2026-12-01
 

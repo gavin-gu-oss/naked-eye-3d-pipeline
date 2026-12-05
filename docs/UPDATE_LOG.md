@@ -14,6 +14,94 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-12-05 22:45] v4.16.2 资料更新 + 合并进 main
+- **更新时间**：2026-12-05 22:45（UTC+8）
+- **更新人**：Claude（按顾朋 2026-12-05 22:22 指令"合并进 main，资料更新到最新"）
+- **版本 / Commit**：`v4.16.2`；分支 `feat/v4.13.0-quality-stability`（v4.13.0–v4.16.2）合并进 `main`
+- **更新内容**：
+  1. README、SKILL、Colab 运行器说明、`docs/gpu-channels.md`、`docs/modal-setup.md`、`docs/kaggle-temp-render-channel.md` 更新到现行版本（详见 CHANGELOG 4.16.2）。
+  2. `pipeline/modal_app.py`：每集函数超时 3600 → 7200 秒。
+- **更新原因**：多份资料仍停在 v4.10（"8 套框""Real-ESRGAN 底片""Colab→Kaggle→Modal L4"），与 v4.13–v4.16 的实际管线不符；SeedVR2 增加单集 GPU 时间，Modal 1 小时超时有风险。
+- **变更文件**：`README.md`、`SKILL.md`、`notebooks/OutFrame_GG_Colab_Runner.ipynb`、`docs/gpu-channels.md`、`docs/modal-setup.md`、`docs/kaggle-temp-render-channel.md`、`pipeline/modal_app.py`、`pipeline/__init__.py`、`tests/test_outframe_v4*.py`（版本号）、`CHANGELOG.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：除 Modal 超时外均为文档；超时只放宽上限，不改变计费单价（按实际运行时间计费）。历史文档（`v4.5.0-usage-issues.md`、`v4.6.0-requirements.md`、`v4.10.0-three-channel-requirements.md`、`2026-12-01-gpu-and-frame-qc.md`、`frame-qc-before-encode.md`）为当时记录，保持原样。三个渲染通道配置与调度顺序不变。回滚点：合并前的 `main`（v4.12.0，`88344c1`）。
+- **验收状态**：CI 等价环境全部测试通过；推送后 GitHub CI（ffmpeg 8）通过再合并。
+
+### [2026-12-05 22:05] v4.16.1 修复：新版 ffmpeg 下成片色彩标记丢失
+- **更新时间**：2026-12-05 22:05（UTC+8）
+- **更新人**：Claude（顾朋同意推送后，GitHub CI 首次运行发现）
+- **版本 / Commit**：`v4.16.1`（分支 `feat/v4.13.0-quality-stability`）
+- **更新内容**：`pipeline/delivery.py` 的成片编码参数在滤镜链加 `setparams`（BT.709 原色/传递/矩阵/有限范围），x264 参数加 `colorprim=bt709:transfer=bt709:colormatrix=bt709`。
+- **更新原因**：CI 运行环境升级到 Ubuntu 26.04 + ffmpeg 8.0.1，`test_bt709_matrix_and_tags_preserve_colour_on_709_players` 失败（`color_primaries` 为空）。ffmpeg 7/8 以画面帧的色彩属性为准，只设输出参数会丢标记；Colab / Kaggle / Modal 镜像一旦升级 ffmpeg，成片同样会缺标记，播放器可能按错误色域显示。
+- **变更文件**：`pipeline/delivery.py`、`pipeline/__init__.py`、`tests/test_outframe_v4*.py`（版本号）、`CHANGELOG.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：只影响成片色彩标记，像素数值不变；不影响任何缓存。回滚点：v4.16.0 提交。
+- **验收状态**：本地 ffmpeg 6.1 色彩测试通过；ffmpeg 8 由 GitHub CI 验证（本次推送触发）。
+
+### [2026-12-05 19:40] v4.16.0 升级：SeedVR2 底片 + 1080p 边缘精修 + 出框立体感 + approach 出框时机
+- **更新时间**：2026-12-05 19:40（UTC+8）
+- **更新人**：Claude（按顾朋 2026-12-05 18:36 指令"先不考虑测试和片源，从理论上做到最好，选 SeedVR2，全部做，不加出框音效"实施）
+- **版本 / Commit**：`v4.16.0`（分支 `feat/v4.13.0-quality-stability`，基于 v4.15.0 提交）
+- **更新内容**：
+  1. **SeedVR2 底片**：新增 `pipeline/seedvr2.py`；Stage 1b 默认 `sr_engine=seedvr2`，按显存分档，低频锚定 + 保真度 PSNR；`models/model_lock.json` 锁定 CLI 与上游提交。
+  2. **1080p 边缘精修**：新增 `pipeline/edge_refine.py`（ViTMatte，分块、只改边缘带、时序稳定），接入 1080 交付合成。
+  3. **出框立体感**：新增 `pipeline/cues.py`（背景视差、光包裹、运动匹配抠图、框后撤），`composite_depth_3d` 新增对应参数（函数层默认关闭），Stage 5 审片、修复候选、1080 交付三处一致使用；Stage 4 保存小深度图。
+  4. **出框时机**：`approach` 触发并设为默认。
+  5. **创作规范**：SKILL 首帧与 Block A 提示词增加出框边位置、纵深背景、加速靠近、自然运动模糊的要求。
+- **更新原因**：顾朋要求"从理论上做到最好"：底片画质（Real-ESRGAN → SeedVR2）、毛发等细边缘（720p 视频抠图 → 1080p 边缘重算）、出框冲击力（视差、光、运动模糊、框后撤）。按指示不加出框音效。
+- **变更文件**：`pipeline/seedvr2.py`（新）、`pipeline/edge_refine.py`（新）、`pipeline/cues.py`（新）、`pipeline/overlays.py`、`pipeline/config.py`、`pipeline/__init__.py`、`models/model_lock.json`、`scripts/outframe_render.py`、`tests/test_outframe_v416.py`（新）、`tests/test_outframe_v4*.py`（版本号与 trigger 断言）、`README.md`、`SKILL.md`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：
+  - Stage 1b 缓存全部失效（引擎变化），SeedVR2 首次运行要下载约 7 GB（3B fp16 + VAE）权重，单集 GPU 时间明显增加（未实测，预计 L4 上每 10 秒片十几分钟量级），Modal 每月 30 美元上限需要留意；可按集设 `"sr_engine": "realesrgan"` 回到快速档。
+  - Stage 4 缓存失效一次（新增小深度图）；出框时机默认改为 `approach`，未指定 `pop_trigger` 的集数出框时刻可能变晚。
+  - 恢复 v4.15 观感：`"sr_engine": "realesrgan", "edge_refine": "off", "parallax": 0, "light_wrap": 0, "motion_matte": false, "frame_recoil": 0, "pop_trigger": "median"`。
+  - 三个渲染通道配置不变。回滚点：v4.15.0 提交。
+- **验收状态**：按指示未用真实片源测试。CI 等价环境（无 torch）166 项通过、1 项按设计跳过；完整环境 166 项通过；替身 CLI 验证 SeedVR2 流程与低频锚定（人为偏色后 PSNR > 30 dB）；新参数关闭时合成与 v4.15 逐像素一致；合成测试帧目检发现并修复了光包裹在窗口边界产生的接缝。**SeedVR2 与 ViTMatte 均未在 GPU 上实跑**，分档批次大小为理论值。
+
+### [2026-12-05 19:00] v4.15.0 升级：遮盖框参数化整合 + 小红书安全区 + 明暗自适应
+- **更新时间**：2026-12-05 19:00（UTC+8）
+- **更新人**：Claude（按顾朋 2026-12-05 确认"直接优化整合"并提供 iPhone / 安卓小红书播放页截图实施）
+- **版本 / Commit**：`v4.15.0`（分支 `feat/v4.13.0-quality-stability`，基于 v4.14.0 提交）
+- **更新内容**：
+  1. **框引擎**：`pipeline/overlays.py` 改为预设表 + 布局解析（`FRAME_PRESETS`、`resolve_frame_layout`），三档分级（核心 A/M1/G1/TP、可选 F1/FL/F2、特殊 B2）；旧几何在关闭新选项时逐像素不变。
+  2. **安全区**：`safe_zone`（默认 `xiaohongshu`：顶 250 / 底 330 / 侧 60 参考像素）+ `pop_band_px`（默认 180）；Stage 3.5 复核与 Stage 5 合成、1080 交付共用同一布局。
+  3. **明暗自适应**：`frame_tone`（auto / native / dark / light），按主体边缘亮度中位数选择；浅色黑边加阴影。
+  4. **A 边线**：`edge_line`（A 默认开）。
+  5. **质检与留痕**：参考指标 `pop_visible_outside_ui`；manifest 新增 `frame` 段；日志新增 `[PROOF][FRAME]`、`[PROOF][SAFE-ZONE]`。
+- **更新原因**：v4.14 的框边约一半落在小红书 UI 遮挡带内（A 57%、F1/FL 50%），出框瞬间常被顶部图标和底部文案盖住；黑色主体配黑边时出框轮廓不清。
+- **变更文件**：`pipeline/overlays.py`、`pipeline/__init__.py`、`scripts/outframe_render.py`、`tests/test_outframe_v415.py`（新）、`tests/data/overlay_golden_v414_720.npz`（新）、`tests/test_outframe_v4*.py`（版本号断言）、`.gitignore`（放行测试金样本）、`README.md`、`SKILL.md`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：默认开启安全区与自适应明暗，**重渲染的集数画面会变**（窗口变矮约 7.5–12.5%，深色主体的 A 框变浅色）；要与旧成片完全一致，在该集 `outframe_config.json` 写 `"safe_zone": "none", "frame_tone": "native", "edge_line": false`。Stage 3.5 缓存键加入框几何，改安全区会重跑复核（BiRefNet）；Stage 1–3、4 缓存不受影响。已交付成片不会被静默复用（`render_key` 随版本变化）。三个渲染通道配置不变。回滚点：v4.14.0 提交。
+- **验收状态**：CI 等价环境（无 torch）144 项通过、1 项按设计跳过；完整环境 144 项通过；8 种框 × 2 画布金样本逐像素一致；端到端测试（深色主体 + A 框）自动选中浅色黑边并输出安全区指标。**尚未在 GPU 上用真实片源实跑**；安全区数值来自 2 张 iPhone + 2 张安卓播放页截图，其他机型可能有 ±50 px 偏差。
+
+### [2026-12-05 18:00] v4.14.0 升级：720p 全流程分析 + 分层放大 1080p 交付 + 通用主体
+- **更新时间**：2026-12-05 18:00（UTC+8）
+- **更新人**：Claude（按顾朋 2026-12-05 17:06 拍板"折中方案：720p 处理，最后分层放大再合成"及"不强调猫，可复用到所有动物和物体"实施）
+- **版本 / Commit**：`v4.14.0`（分支 `feat/v4.13.0-quality-stability`，基于 v4.13.0 提交）
+- **更新内容**：
+  1. **分辨率模型**：分析画布 720×1280、交付 1080×1920、几何与阈值以 1080 参考单位编写并自动换算（`pipeline/config.py`、`pipeline/overlays.py`、`pipeline/qc.py`、`pipeline/delivery.py`）。
+  2. **Stage 1 / 1b**：720p 工作视频与 1080p 底片分开生成、分开缓存；超分参数只影响 Stage 1b。
+  3. **分层交付**：新增 `pipeline/upscale.py`（导向放大抠图、16 位图层读写）；Stage 5 先在 720p 审片修复，再在 1080p 用底片 + 放大抠图 + 原生框合成一次、编码一次；无修复时跳过第二遍分析。
+  4. **通用主体**：`fur_detail` → `fine_detail`（旧 profile 兼容）、`ear_intact_factor` → `top_intact_factor`、`clean_cat_alpha` → `clean_subject_alpha`；README、SKILL、注释改为通用表述。
+  5. **修复**：非超分路径不导入 torch；帧修复按图层尺寸对齐；无 GPU 时 Stage 1b 明确报错。
+- **更新原因**：提速（分析环节像素量降到 44%）并保持交付画质（框 1080 原生绘制、底片只对干净源片超分、抠图边缘按底片导向放大）；项目定位为可复用于任意主体的开源管线。
+- **变更文件**：`pipeline/config.py`、`pipeline/overlays.py`、`pipeline/qc.py`、`pipeline/delivery.py`、`pipeline/repair.py`、`pipeline/matting.py`、`pipeline/temporal.py`、`pipeline/upscale.py`（新）、`pipeline/__init__.py`、`scripts/outframe_render.py`、`profiles/*.json`、`tests/*.py`、`tests/test_outframe_v414.py`（新）、`README.md`、`SKILL.md`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`、`notebooks/OutFrame_GG_Colab_Runner.ipynb`
+- **影响范围与回滚点**：所有集数的 Stage 1–4 缓存失效一次（抠图在 720p 重跑，GPU 成本一次性）；`render_key` 随版本变化，已交付成片不会被静默复用。新增子进程阶段 `stage1b`，Modal / Colab 用同一 CLI，无需改通道配置。`--patch-frames` 需要 `_review_cache` 中带 Stage 1b 底片（已加入导出清单）。回滚点：v4.13.0 提交。
+- **验收状态**：CI 等价环境（无 torch）128 项通过、1 项按设计跳过；同一 720p 合成源片 v4.13 / v4.14 端到端 A/B（A、M1 框）通过，合成+质检阶段提速 39–46%；导向放大在毛发类边缘上经 Real-ESRGAN 真实底片（CPU 实跑）验证优于双线性。**尚未在 GPU 上用真实片源实跑**，建议先跑 `3D-08` 单集对比 v4.12 成片。
+
+### [2026-12-05 17:10] v4.13.0 升级：项目更名 OutFrame-GG + 成片色彩修正 + 毛边/超分时序稳定 + 破框焦点转移
+- **更新时间**：2026-12-05 17:10（UTC+8）
+- **更新人**：Claude（按顾朋 2026-12-05 指令"在效果、质量和成片稳定性上做提升"实施）
+- **版本 / Commit**：`v4.13.0`（分支 `feat/v4.13.0-quality-stability`，基于 `88344c1`）
+- **更新内容**：
+  1. **成片色彩修正（`pipeline/delivery.py`、`scripts/plan_b_render_v4.py`）**：最终编码改 BT.709 矩阵 + 显式色彩标签 + `aq-mode=3`，修复手机端偏色（绿色明显发暗）。
+  2. **毛边时序稳定（新增 `pipeline/temporal.py`）**：`FlowAlphaStabilizer` 主体运动光流对齐上一帧 alpha，只在毛边过渡带混合，接入 Stage 5 合成循环。
+  3. **超分细节时序稳定（Stage 1）**：`stabilize_sr_detail` 稳定 Real-ESRGAN 细节层，减少 720p 源片超分后的毛发闪烁。
+  4. **破框焦点转移（`pipeline/overlays.py`）**：破框时窗内背景轻微虚化 + 压暗，强化立体感；`focus_pull` 可调或关闭。
+  5. **质检适配（`pipeline/qc.py`）**：焦点转移时保真度与清晰度按预期背景计算，评分口径不变。
+  6. **新配置键**：`focus_pull`、`temporal_alpha_flow`、`temporal_alpha_weight`、`sr_temporal`（均可在 `outframe_config.json` 覆盖）。
+  7. **项目更名 Plan B → OutFrame-GG（按顾朋 2026-12-05 16:51 指令"全部改掉"）**：脚本、Notebook、测试、配置文件名、环境变量、Modal 应用与存储卷、批次状态与工作目录全部改名；旧 `planb_config.json` / `_planb_batch_state.json` 仍可读；新增 `drivers/migrate_legacy_names.py` 与 `modal volume rename` 迁移步骤（见 `docs/modal-setup.md`）。仓库名不变。历史留痕条目保持原文。
+- **更新原因**：提升成片效果（立体感）、画质（色彩准确、超分闪烁）与稳定性（毛边闪烁）。源片改 720p 后 Real-ESRGAN 会常态运行，超分时序稳定随之变为必要。
+- **变更文件**：（更名）`scripts/plan_b_render_v4.py` → `scripts/outframe_render.py`、`notebooks/PlanB_Colab_Runner.ipynb` → `notebooks/OutFrame_GG_Colab_Runner.ipynb`、`tests/test_plan_b_*.py` → `tests/test_outframe_*.py`、`drivers/migrate_legacy_names.py`（新）、`.github/workflows/cpu-regression.yml`、`docs/*.md`；`pipeline/temporal.py`（新）、`pipeline/overlays.py`、`pipeline/qc.py`、`pipeline/delivery.py`、`pipeline/__init__.py`、`scripts/plan_b_render_v4.py`、`tests/test_plan_b_v413.py`（新）、`tests/test_plan_b_v41.py`、`tests/test_plan_b_v44.py`、`tests/test_plan_b_v47.py`、`tests/test_plan_b_v410.py`、`tests/test_plan_b_v412_planb_plus.py`、`README.md`、`SKILL.md`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：更名后 Modal 须先执行 3 条 `modal volume rename` 再 `modal deploy`，否则新应用会挂载空卷；Colab 书签、Muse/Gemini 流程中的旧脚本与 Notebook 路径需更新。版本号与配置进入 `render_key`，已交付成片不会被静默复用为新版本；受保护集数规则不变。Stage 1–4 缓存仅在 Real-ESRGAN 实际运行的集数失效。三通道（Colab / Kaggle / Modal）配置不变，Modal 镜像按 `pipeline` 包整体打包，自动带上新模块。回滚点 `88344c1`。
+- **验收状态**：本机 CPU 全量回归 115 项通过（1 项按原设计跳过）；v4.12 / v4.13 同一合成测试集端到端 A/B 渲染通过（A、M1 两种框型）。**尚未在 GPU 上用真实猫片实跑**，建议先跑 `3D-08` 单集复核。
+
 ### [2026-12-01 14:45] v4.12.0 升级：Modal L40S 选卡策略 + 方案 B+ 三层质量闭环 + 最终质检结果图交付
 - **更新时间**：2026-12-01 14:45（UTC+8）
 - **更新人**：Gemini（按顾朋审定方案及 `docs/2026-12-01-gpu-and-frame-qc.md` 实施）

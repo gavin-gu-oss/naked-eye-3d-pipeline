@@ -6,6 +6,7 @@ __pycache__/
 *.png
 *.pth
 *.npz
-planb_work/
+outframe_work/
 weights/
 .pytest_cache/
+!tests/data/*.npz

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Offline (CPU, no torch) regression tests for Plan B v4.10.0:
+Offline (CPU, no torch) regression tests for OutFrame-GG v4.10.0:
   1. 8 consolidated overlay schemes (A, F1, F2, G1, M1, FL, TP, B2) + configurable bar_ratio
   2. Dual-layer physical shadow (contact + drop) with shadow_dir support & open-window preservation
   3. B2 auto-default pop_trigger='border_touch' in resolve_episode_spec
@@ -24,7 +24,7 @@ from pipeline import modal_app as p_modal  # noqa: E402
 try:
     import cv2  # noqa: F401
     import numpy as np
-    import plan_b_render_v4 as r
+    import outframe_render as r
     HAS_CV2 = True
 except ImportError:
     HAS_CV2 = False
@@ -37,21 +37,21 @@ def _load_driver(name, rel_path):
     return mod
 
 
-scheduler_mod = _load_driver("planb_scheduler", os.path.join("drivers", "scheduler.py"))
-modal_driver_mod = _load_driver("planb_modal_driver", os.path.join("drivers", "modal-run-batch.py"))
+scheduler_mod = _load_driver("outframe_scheduler", os.path.join("drivers", "scheduler.py"))
+modal_driver_mod = _load_driver("outframe_modal_driver", os.path.join("drivers", "modal-run-batch.py"))
 
 
 @unittest.skipUnless(HAS_CV2, "opencv-python not installed")
 class TestOverlaysAndShadowsV410(unittest.TestCase):
     def test_all_8_schemes_build_composite_and_preserve_center_window(self):
-        H, W = r.TARGET_H, r.TARGET_W
+        H, W = r.REF_H, r.REF_W
         scene = np.full((H, W, 3), 132, dtype=np.uint8)
         alpha = np.zeros((H, W), dtype=np.float32)
         alpha[200:1700, 220:860] = 1.0  # spans both vertical B2 bars (x=270, 810) and top/bottom/side borders
 
         for tech in p_cfg.VALID_TECHS:
-            ov = r.build_static_overlay(tech)
-            bm = r.get_frame_border_mask(tech)
+            ov = r.build_static_overlay(tech, size=(r.REF_W, r.REF_H))
+            bm = r.get_frame_border_mask(tech, size=(r.REF_W, r.REF_H))
             self.assertEqual(bm.shape, (H, W))
             self.assertTrue(bool(bm.any()), tech)
             out, ratio, eff_a, ov_px = r.composite_depth_3d(
@@ -66,15 +66,15 @@ class TestOverlaysAndShadowsV410(unittest.TestCase):
             np.testing.assert_array_equal(out[open_mask], scene[open_mask], err_msg=f"open window altered for {tech}")
 
     def test_bar_ratio_customizes_scheme_a(self):
-        ov_default = r.build_static_overlay("A")
-        ov_narrow = r.build_static_overlay("A", bar_ratio=0.15)
-        self.assertEqual(ov_default["bar_rows"], int(round(r.TARGET_H * 0.218)))
-        self.assertEqual(ov_narrow["bar_rows"], int(round(r.TARGET_H * 0.15)))
+        ov_default = r.build_static_overlay("A", size=(r.REF_W, r.REF_H))
+        ov_narrow = r.build_static_overlay("A", bar_ratio=0.15, size=(r.REF_W, r.REF_H))
+        self.assertEqual(ov_default["bar_rows"], int(round(r.REF_H * 0.218)))
+        self.assertEqual(ov_narrow["bar_rows"], int(round(r.REF_H * 0.15)))
         self.assertEqual(float(ov_narrow["Fa"][300, 500]), 0.0)
         self.assertEqual(float(ov_default["Fa"][300, 500]), 1.0)
 
     def test_dual_layer_shadow_darkens_non_a_border_and_respects_shadow_dir(self):
-        H, W = r.TARGET_H, r.TARGET_W
+        H, W = r.REF_H, r.REF_W
         scene = np.full((H, W, 3), 140, dtype=np.uint8)
         alpha = np.zeros((H, W), dtype=np.float32)
         alpha[300:1200, 340:740] = 1.0
@@ -91,7 +91,7 @@ class TestOverlaysAndShadowsV410(unittest.TestCase):
             ep_dir = os.path.join(td, "3D-18-竖线测试")
             os.makedirs(ep_dir)
             open(os.path.join(ep_dir, "3D-18-初版成片.mp4"), "wb").close()
-            with open(os.path.join(ep_dir, "planb_config.json"), "w", encoding="utf-8") as f:
+            with open(os.path.join(ep_dir, "outframe_config.json"), "w", encoding="utf-8") as f:
                 json.dump({"tech": "B2", "shadow_dir": "bottom"}, f)
             spec = r.resolve_episode_spec("3D-18", ep_dir)
             self.assertEqual(spec["tech"], "B2")
@@ -101,7 +101,7 @@ class TestOverlaysAndShadowsV410(unittest.TestCase):
 
 class TestThreeChannelSchedulerV410(unittest.TestCase):
     def test_channel_specs_and_output_filenames(self):
-        self.assertEqual(p_cfg.PIPELINE_VERSION, "4.12.0")
+        self.assertEqual(p_cfg.PIPELINE_VERSION, "4.16.2")
         self.assertEqual(p_cfg.CHANNELS, ("modal", "colab", "kaggle"))
         self.assertEqual(p_cfg.MODAL_MONTHLY_BUDGET_USD, 30.0)
         self.assertEqual(p_cfg.channel_output_filename("3D-08", "colab"), "3D-08-最终剪辑版-B块.mp4")

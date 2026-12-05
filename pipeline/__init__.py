@@ -1,5 +1,5 @@
 """
-Naked-Eye 3D Plan B v4.10.0 modular pipeline package.
+Naked-Eye 3D OutFrame-GG v4.10.0 modular pipeline package.
 
 Modules:
   - config:    constants, unified model_lock.json loader, profiles (standard/premium), 25-episode presets,
@@ -15,4 +15,4 @@ Modules:
   - modal_app: Modal Serverless third render channel (L4 GPU, Volumes, direct delivery, 12D QC, BGM mix, $30 budget gate)
 """
 
-PIPELINE_VERSION = "4.12.0"
+PIPELINE_VERSION = "4.16.2"

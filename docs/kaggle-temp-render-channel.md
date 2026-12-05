@@ -3,6 +3,8 @@
 > **状态：临时方案（2026-11-29 启用）**
 > **适用版本：v4.8.0（管线代码仍为 v4.7.6，未改动）**
 > **主通道仍是 Colab L4；Kaggle 仅为 Colab L4 无空位时的临时并行通道。**
+>
+> **现行说明（2026-12-05，v4.16.2）**：按 2026-12-01 选卡决定，Kaggle 已关闭 3D 渲染、不用 T4（见 `docs/gpu-channels.md`）。本文保留为 2026-11-29 启用时的操作记录。之后代码已加入 `--allow-t4` 显式放行（T4 显存门槛 14 GB），不再需要改 Kaggle 侧副本；若重新启用，SeedVR2 会走 `3b_q8` 档，耗时最长，建议按集设 `"sr_engine": "realesrgan"`。
 
 ---
 
@@ -18,7 +20,7 @@
 
 ## 实测结论（为什么 Kaggle T4 可行）
 
-- **3D-04 在 Kaggle Tesla T4 上完整跑通（v3，2026-11-29 21:24）**：17.6 分钟，Stage 1–5 全过，无 OOM，QC 通过，成片 1080×1920/24fps/10.0s。**T4（14.6 GB 显存）跑 Plan B 是可行的**，至少 3D-04 这一集。
+- **3D-04 在 Kaggle Tesla T4 上完整跑通（v3，2026-11-29 21:24）**：17.6 分钟，Stage 1–5 全过，无 OOM，QC 通过，成片 1080×1920/24fps/10.0s。**T4（14.6 GB 显存）跑 OutFrame-GG 是可行的**，至少 3D-04 这一集。
 - 因此 Kaggle 可作为 Colab 之外的并行渲染通道，专用于消化 Colab L4 无空位时的积压批次。
 
 ## 怎么做（执行方式）
@@ -48,12 +50,12 @@
 - 找源片必须用递归 glob（`/kaggle/input/**/*.mp4`），单层 glob（`/kaggle/input/*/3D-*.mp4`）会返回空、导致 `FATAL: no source video`。
 
 ### 5. VRAM 闸门绕过只动 Kaggle 侧副本，仓库本体不动
-- 管线 `scripts/plan_b_render_v4.py` 自带断言 `"T4" not in GPU_NAME and VRAM_GB >= 22.0`（注释称 T4 16GB 会 OOM），Kaggle T4 实测 14.6 GB。
+- 管线 `scripts/outframe_render.py` 自带断言 `"T4" not in GPU_NAME and VRAM_GB >= 22.0`（注释称 T4 16GB 会 OOM），Kaggle T4 实测 14.6 GB。
 - 绕过方式：克隆仓库后，**只改 Kaggle 侧副本**的闸门断言，仓库本体（GitHub `main`）的断言与「T4 禁止」口径保持不变。不要把绕过提交进仓库。
 
 ### 6. BGM：测试版不带 BGM，正式交付要补
 - 本次 Kaggle 测试为验证 T4 能力，`--bgm-dir` 指向空目录，成片只有源音频（manifest 里 `audio.bgm: null`）。
-- 按 Plan B 硬规则，正式成片应混 `_BGM库` 纯器乐（-15 dB，尾段 0.5s 淡出）。补 BGM 的两种做法：重跑时带上 BGM 数据集，或成片出来后本地用 ffmpeg 混音。归档前须确认 BGM 已补。
+- 按 OutFrame-GG 硬规则，正式成片应混 `_BGM库` 纯器乐（-15 dB，尾段 0.5s 淡出）。补 BGM 的两种做法：重跑时带上 BGM 数据集，或成片出来后本地用 ffmpeg 混音。归档前须确认 BGM 已补。
 
 ### 7. Kaggle GPU 排队可能拥堵
 - 3D-03 v4 曾连续排队 30 分钟以上未分到卡（`KernelWorkerStatus.QUEUED`），不是代码失败，是 Kaggle GPU 队列拥堵。
@@ -67,7 +69,7 @@
 - 若 Kaggle 这边不顺（排队过久、连续失败、爆显存等），按用户 2026-11-29 21:27 的令，**凌晨再抢 Colab L4**（恢复每 5 分钟重试循环），不要在 Kaggle 上无限重推硬扛。
 
 ### 10. 归档与质检不变
-- 每集交付仍按 Plan B 规范：成片 + 封面底图 + 封面 3 选 1 + 质检拼图 + manifest 等 5 件套归档回云盘对应目录；成片须经 ffprobe 自证（1080×1920/24fps/10.0s）与 Gemini 11 项终审，终审不过不标已完成。
+- 每集交付仍按 OutFrame-GG 规范：成片 + 封面底图 + 封面 3 选 1 + 质检拼图 + manifest 等 5 件套归档回云盘对应目录；成片须经 ffprobe 自证（1080×1920/24fps/10.0s）与 Gemini 11 项终审，终审不过不标已完成。
 - Kaggle 只是换了个跑渲染的地方，不改变质检、归档与台账规则。
 
 ## 本次批量状态（2026-11-29 21:30）

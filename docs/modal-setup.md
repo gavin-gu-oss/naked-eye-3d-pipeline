@@ -1,6 +1,8 @@
-# Modal Serverless 第三渲染通道部署与操作指南（Plan B v4.10.0）
+# Modal Serverless 渲染通道部署与操作指南（OutFrame-GG v4.16.2）
 
-本文档说明如何配置、部署和使用 Modal Serverless 作为 Plan B v4.10.0 的第三渲染通道（Colab L4 主力 -> Kaggle T4 溢出 -> Modal L4 补位）。
+本文档说明如何配置、部署和使用 Modal Serverless 渲染通道。原设计为第三通道（Colab L4 主力 -> Kaggle T4 溢出 -> Modal 补位）；按 2026-12-01 选卡决定，Modal 现为首选通道、第一选择 L40S（见 `docs/gpu-channels.md`）。
+
+> **v4.16 提醒**：源片低于 1080p 时，Stage 1b 用 SeedVR2 生成底片（L40S / L4 走 `3b_fp16` 档），每集 GPU 时间与费用明显增加，且每个新容器都要重新下载约 7 GB SeedVR2 权重；每集函数超时已从 1 小时提到 2 小时。想省额度的集数在 `outframe_config.json` 写 `"sr_engine": "realesrgan"`。
 
 ---
 
@@ -29,14 +31,14 @@ pip install modal
 modal setup
 
 # 3. 创建 3 个持久化 Volume（1 TiB 免费）
-modal volume create planb-sources
-modal volume create planb-outputs
-modal volume create planb-bgm
+modal volume create outframe-sources
+modal volume create outframe-outputs
+modal volume create outframe-bgm
 
-# 4. 上传 BGM 曲库到 planb-bgm
-modal volume put planb-bgm "/path/to/_BGM库" /
+# 4. 上传 BGM 曲库到 outframe-bgm
+modal volume put outframe-bgm "/path/to/_BGM库" /
 
-# 5. 部署 Plan B v4.10.0 Modal 应用
+# 5. 部署 OutFrame-GG v4.10.0 Modal 应用
 modal deploy pipeline/modal_app.py
 ```
 
@@ -76,5 +78,21 @@ python3 drivers/modal-run-batch.py \
 
 ## 4. 抢占重试与断点续跑
 
-- `pipeline/modal_app.py` 已配置 `timeout=3600`、`retries=modal.Retries(max_retries=2, initial_delay=15.0, backoff_coefficient=2.0)`，并将 Stage 1–4 缓存挂载到 `/vol/outputs/_cache/<ep>`（`--keep-cache`）。
+- `pipeline/modal_app.py` 已配置 `timeout=7200`（v4.16.2 起，原为 3600）、`retries=modal.Retries(max_retries=2, initial_delay=15.0, backoff_coefficient=2.0)`，并将 Stage 1–4 缓存挂载到 `/vol/outputs/_cache/<ep>`（`--keep-cache`）。
 - 若容器被抢占中断，重试时自动命中已完成 Stage 的磁盘缓存，无需重跑已完成的 GPU 阶段；单集通过 QC 并提交 Volume 后自动清理该集缓存。
+
+## Migrating from the pre-rename "Plan B" names (v4.13.0)
+
+Volumes are renamed in place with the official Modal CLI, so sources, outputs and caches are kept:
+
+```bash
+modal volume rename planb-sources outframe-sources
+modal volume rename planb-outputs outframe-outputs
+modal volume rename planb-bgm     outframe-bgm
+modal deploy pipeline/modal_app.py        # deploys the new app name `outframe-gg`
+```
+
+Stop the old `planb-naked-eye-3d` app in the Modal dashboard if it is still deployed. Episode folders may keep
+`planb_config.json` (still read, with a warning); `python3 drivers/migrate_legacy_names.py --base-dir <folder> --apply`
+renames them to `outframe_config.json` without overwriting anything.
+
