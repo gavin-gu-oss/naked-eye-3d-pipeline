@@ -610,6 +610,7 @@ from test_outframe_v415 import (  # noqa: E402, F401
 )
 from test_outframe_v416 import (  # noqa: E402, F401
     TestV416ApproachAndSpec,
+    TestV416ChannelPolicy,
     TestV416Compositor,
     TestV416Cues,
     TestV416EdgeRefine,

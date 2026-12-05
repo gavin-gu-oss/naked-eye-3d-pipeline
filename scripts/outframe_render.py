@@ -1771,7 +1771,8 @@ def stage1b_seedvr2_plate(in_mp4, out_mp4, probe, sr_strength, size, sr_temporal
     run_cmd(["ffmpeg", "-y", "-v", "error", "-i", in_mp4, "-vf",
              f"scale={iw}:{ih}:force_original_aspect_ratio=increase:flags=area,crop={iw}:{ih}",
              "-an", "-c:v", "libx264", "-crf", "2", "-preset", "fast", "-pix_fmt", "yuv420p", sr_in])
-    tier = pick_seedvr2_tier(_gpu_vram_gb() if vram_gb is None else vram_gb, sr_model)
+    tier = pick_seedvr2_tier(_gpu_vram_gb() if vram_gb is None else vram_gb, sr_model,
+                             low_vram_approved=os.environ.get("OUTFRAME_ALLOW_T4", "0") == "1")
     batch = seedvr2_batch_size(tier, n_frames, sr_batch)
     out_dir = os.path.join(work, "frames")
     if cli_runner is None:
