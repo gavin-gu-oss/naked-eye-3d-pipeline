@@ -1,17 +1,17 @@
 ---
 name: outframe-gg
-description: End-to-end production pipeline for naked-eye 3D "out-of-frame" short videos of any subject — animals, people-free scenes or objects (OutFrame-GG v4.14.0: 720p analysis + layered 1080p delivery). Use when planning or revising Naked-Eye 3D episodes, generating borderless 9:16 first-frame images, writing 10-second or 20-second clean Block A video prompts, running three-platform batch rendering (Colab L4 primary -> Kaggle T4 overflow -> Modal L4 3rd channel with $30/mo hard cap via drivers/scheduler.py & pipeline/modal_app.py; 8 overlay schemes A/F1/F2/G1/M1/FL/TP/B2 + dual-layer physical shadow; direct formal finished-video output with on-demand full-frame review sheets via --export-review-sheets; MatAnyone 2 + BiRefNet + RAFT FP32 + 12D scorecard + --auto-repair + -16 LUFS loudnorm), running on-demand 11-item visual QC, or designing high-CTR 3:4 covers.
+description: End-to-end production pipeline for naked-eye 3D "out-of-frame" short videos of any subject — animals, people-free scenes or objects (OutFrame-GG v4.15.0: 720p analysis + layered 1080p delivery + platform safe-zone frames). Use when planning or revising Naked-Eye 3D episodes, generating borderless 9:16 first-frame images, writing 10-second or 20-second clean Block A video prompts, running three-platform batch rendering (Colab L4 primary -> Kaggle T4 overflow -> Modal L4 3rd channel with $30/mo hard cap via drivers/scheduler.py & pipeline/modal_app.py; parametric frame engine with 8 presets A/M1/G1/TP core, F1/FL/F2 optional, B2 special + Xiaohongshu safe zone + adaptive frame tone + dual-layer physical shadow; direct formal finished-video output with on-demand full-frame review sheets via --export-review-sheets; MatAnyone 2 + BiRefNet + RAFT FP32 + 12D scorecard + --auto-repair + -16 LUFS loudnorm), running on-demand 11-item visual QC, or designing high-CTR 3:4 covers.
 ---
 # OutFrame-GG (naked-eye-3d-pipeline)
 
-Formal production standard for naked-eye 3D "out-of-frame" short videos using the **OutFrame-GG v4.14.0** architecture. The pipeline is subject-agnostic: anything that can be matted (an animal, a toy, a product, a vehicle) can break out of the frame. Clean borderless AI video generation (Block A) is paired with three-platform GPU post-production (**Colab L4 primary -> Kaggle T4 overflow -> Modal L4 fill-in**), 8 consolidated overlay schemes with dual-layer physical shadows, direct finished-video delivery (`--no-export-review-sheets` by default), and exception-triggered full-frame review (`--export-review-sheets` only when a finished video fails inspection).
+Formal production standard for naked-eye 3D "out-of-frame" short videos using the **OutFrame-GG v4.15.0** architecture. The pipeline is subject-agnostic: anything that can be matted (an animal, a toy, a product, a vehicle) can break out of the frame. Clean borderless AI video generation (Block A) is paired with three-platform GPU post-production (**Colab L4 primary -> Kaggle T4 overflow -> Modal L4 fill-in**), 8 consolidated overlay schemes with dual-layer physical shadows, direct finished-video delivery (`--no-export-review-sheets` by default), and exception-triggered full-frame review (`--export-review-sheets` only when a finished video fails inspection).
 
 ## When to Use
 
 Trigger this skill whenever the user asks to:
 
 - Plan, rewrite, or batch-produce naked-eye 3D episodes for any subject (first-frame images, prompts, and post copy).
-- Run, schedule, repair, or extend the OutFrame-GG v4.13.0 GPU/CPU post-production pipeline (`notebooks/OutFrame_GG_Colab_Runner.ipynb`, `scripts/outframe_render.py`, `pipeline/*.py`, `drivers/scheduler.py`, `drivers/modal-run-batch.py`, `profiles/*.json`, `models/model_lock.json`).
+- Run, schedule, repair, or extend the OutFrame-GG v4.15.0 GPU/CPU post-production pipeline (`notebooks/OutFrame_GG_Colab_Runner.ipynb`, `scripts/outframe_render.py`, `pipeline/*.py`, `drivers/scheduler.py`, `drivers/modal-run-batch.py`, `profiles/*.json`, `models/model_lock.json`).
 - Perform on-demand full-frame visual QC (`{ep}-全帧复核/`) and 11-item visual review when a finished video fails inspection.
 - Author `frame_fixes.json` targeted patches or run `--auto-repair` / `--patch-frames`.
 - Design high-CTR 3:4 finished covers with a strong visual hook and unmistakable 3D pop-out depth.
@@ -45,7 +45,7 @@ Write Block A in English as a single unbroken live-action continuous shot with e
 - `7.6–10.0s`: A self-initiated close-up ending action that stays near the lens (no retreat). Avoid human hands entering the shot.
 - **Audio Lock**: Authentic quiet real-world ambient sound and the subject's own natural sounds only. Strictly prohibit background music and vocals in Block A.
 
-## Step 3: Block B OutFrame-GG v4.14.0 Three-Platform GPU Post-Production (Zero-Downgrade)
+## Step 3: Block B OutFrame-GG v4.15.0 Three-Platform GPU Post-Production (Zero-Downgrade)
 
 Route batches across **Colab L4 (Primary)** -> **Kaggle T4 (Overflow, BGM pending)** -> **Modal Serverless L4 (3rd Channel, `$30/mo` hard cap)** via `drivers/scheduler.py` (`_logs/scheduler_locks.json` dedup, Drive pre-check, protected episodes `01/02/03/04/05/06/07/13` untouched, multi-channel coexistence with Colab canonical). Never silently downgrade to CPU, lower resolution, Lanczos upscaling, `u2net`, `mp4v`, or 30fps frame duplication.
 
@@ -75,7 +75,7 @@ Route batches across **Colab L4 (Primary)** -> **Kaggle T4 (Overflow, BGM pendin
 
 ## Step 4: Formal Direct-Delivery & On-Demand Full-Frame Visual QC (2026-11-30 Policy)
 
-OutFrame-GG v4.14.0 continues the formal direct-delivery policy established in v4.9.0:
+OutFrame-GG v4.15.0 continues the formal direct-delivery policy established in v4.9.0:
 
 - **Direct Finished-Video Delivery (Default)**: Routine batches run with `--no-export-review-sheets` (`EXPORT_REVIEW_SHEETS = False`) to directly output finished MP4 deliverables with BGM, covers, and machine QC (`{ep}-quality-summary.json`, `{ep}-frame-qc.json`), without running mandatory full-frame sheet inspection.
 - **Exception-Triggered Full-Frame QC**: Only when a finished video fails visual review or exhibits obvious defects, re-run with `--export-review-sheets` to generate the 6 numbered full-frame review sheets (`{ep}-全帧复核/sheet_01–06.jpg`, `f000`–`f239`) and suspect triptychs for diagnosis and `--patch-frames` repair.
@@ -83,6 +83,13 @@ OutFrame-GG v4.14.0 continues the formal direct-delivery policy established in v
   - Inherent **source-video defects** are listed separately and do not serve as sole veto items.
   - **Item 10** (close-up face width `>=40%` and dual top/bottom pop-out) is downgraded to a **reference metric** (record actual face width + pop-out status: dual / single / none); final PASS/FAIL is governed by the remaining 10 items.
 - **High-CTR 3:4 Cover (`1080x1440`)**: Cut from the 1080p deliverable at the best peak pop-out candidate, with an unmistakable 3D overhang shadow and 4–8 character hook text that never covers the subject's key features.
+
+## v4.15.0 Frame Defaults
+
+- Prefer the core frames `A`, `M1`, `G1`, `TP`; use `F1`, `FL`, `F2` only when an episode needs that look, and `B2` only for subjects crossing from the side.
+- `safe_zone` defaults to `xiaohongshu` (UI bands top 250 / bottom 330 / sides 60 REF px; `pop_band_px` 180 of frame kept visible). For other platforms pass a `{"top", "bottom", "side"}` dict, or `"none"` for the native v4.14 geometry.
+- With the safe zone the window starts at y≈430 and ends at y≈1410 (REF px): compose first frames so the break-out happens through those edges, not through the top 250 / bottom 330 px.
+- `frame_tone` `auto` picks light bars for dark subjects and a dark matte for bright subjects; check `[PROOF][FRAME]` in the log or the `frame` block of the manifest.
 
 ## v4.13.0 Quality & Stability Defaults
 

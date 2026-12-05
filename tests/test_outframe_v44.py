@@ -601,6 +601,13 @@ from test_outframe_v414 import (  # noqa: E402, F401
     TestV414GuidedUpsample,
     TestV414ProfilesAndStage1b,
 )
+from test_outframe_v415 import (  # noqa: E402, F401
+    TestV415EndToEndFrameLayout,
+    TestV415LegacyIdentity,
+    TestV415SafeZone,
+    TestV415SpecAndHelpers,
+    TestV415Tone,
+)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -58,6 +58,7 @@ _SHADOW_STRENGTH = {
     "F2": (0.26, 0.22),
     "F1": (0.18, 0.16),
     "FL": (0.18, 0.16),
+    "A": (0.30, 0.24),           # light-tone bars only (v4.15.0)
 }
 
 _SHADOW_DIR_SIGN = {
@@ -131,58 +132,199 @@ def build_pop_region_mask(pop_region="all", target_h=TARGET_H, target_w=TARGET_W
     return np.repeat(ramp[:, None], target_w, axis=1).astype(np.float32)
 
 
+# =========================================================================================================
+# v4.15.0 parametric frame engine
+#   One preset table + one layout resolver drive every frame type. A layout (REF 1080x1920 units) carries the
+#   window / bar geometry, tone and edge line. With safe_zone="none", the native tone and no edge line, every preset
+#   renders pixel-identically to v4.14 (verified against golden arrays in tests/test_outframe_v415.py).
+# =========================================================================================================
+FRAME_PRESETS = {
+    "A":  {"family": "bars",       "tier": "core",     "native_tone": "dark",  "label": "Window bars"},
+    "M1": {"family": "matte",      "tier": "core",     "native_tone": "light", "label": "Matte",
+           "window": M1_WINDOW},
+    "G1": {"family": "glass",      "tier": "core",     "label": "Frosted glass", "window": G1_WINDOW},
+    "TP": {"family": "card",       "tier": "core",     "label": "Tilted photo card", "window": TP_WINDOW,
+           "angle": TP_ANGLE_DEG},
+    "F1": {"family": "bezel",      "tier": "optional", "native_tone": "dark",  "label": "Phone bezel",
+           "window": F1_SCREEN[:4], "radius": F1_SCREEN[4]},
+    "FL": {"family": "film",       "tier": "optional", "label": "Filmstrip", "window": FL_WINDOW},
+    "F2": {"family": "viewfinder", "tier": "optional", "label": "Viewfinder", "window": F2_WINDOW},
+    "B2": {"family": "split_bars", "tier": "special",  "label": "Vertical split bars (side-crossing shots)"},
+}
+CORE_TECHS = tuple(t for t, p in FRAME_PRESETS.items() if p["tier"] == "core")
+OPTIONAL_TECHS = tuple(t for t, p in FRAME_PRESETS.items() if p["tier"] == "optional")
+SPECIAL_TECHS = tuple(t for t, p in FRAME_PRESETS.items() if p["tier"] == "special")
+
+# Platform UI bands that cover the video, in REF px. Xiaohongshu values measured on 2026-12-05 from iPhone and
+# Android screenshots of the full-screen video page: top icon row ~205-250 px, bottom author row + caption
+# (+ quoted note) ~180-330 px, and tall screens crop ~58-67 px per side to fill.
+PLATFORM_SAFE_ZONES = {
+    "none": None,
+    "xiaohongshu": {"top": 250, "bottom": 330, "side": 60},
+}
+DEFAULT_SAFE_ZONE = "xiaohongshu"
+DEFAULT_POP_BAND_PX = 180          # REF px of frame kept visible between a window edge and a UI band
+MIN_WINDOW_H = 700                 # REF px: never shrink a window below this height
+FRAME_TONES = ("auto", "native", "dark", "light")
+TONE_FAMILIES = ("bars", "matte", "bezel")
+TONE_LUMA = {"dark": 12.0, "light": 230.0}
+TONE_SWITCH_MARGIN = 25.0          # switch away from the native tone only when contrast improves by this much
+
+_TONE_COLORS = {
+    "bars":  {"dark":  {"base": (0, 0, 0), "edge": (88, 88, 90)},
+              "light": {"base": (226, 230, 234), "edge": (150, 154, 158)}},
+    "matte": {"light": {"base": (223, 230, 234), "bevel_outer": (194, 200, 204), "bevel_inner": (164, 170, 174)},
+              "dark":  {"base": (40, 42, 44), "bevel_outer": (72, 74, 76), "bevel_inner": (98, 100, 102)}},
+    "bezel": {"dark":  {"canvas": (28, 26, 25), "metal": (62, 60, 58), "body": (14, 14, 15)},
+              "light": {"canvas": (228, 230, 232), "metal": (188, 190, 194), "body": (246, 246, 248)}},
+}
+
+
+def pick_frame_tone(subject_luma, native):
+    """Pure: choose 'dark' or 'light' for a frame so the subject edge contrasts most; native wins near ties."""
+    if subject_luma is None or native is None:
+        return native
+    other = "light" if native == "dark" else "dark"
+    d_native = abs(float(subject_luma) - TONE_LUMA[native])
+    d_other = abs(float(subject_luma) - TONE_LUMA[other])
+    return other if d_other > d_native + TONE_SWITCH_MARGIN else native
+
+
+def resolve_frame_layout(tech, bar_ratio=None, safe_zone="none", pop_band_px=None, tone=None, edge_line=False,
+                         subject_luma=None):
+    """
+    Resolve a preset into a concrete layout (REF units). Defaults reproduce the v4.14 frames exactly.
+      safe_zone:   "none" | "xiaohongshu" | {"top", "bottom", "side"} — window/bar edges keep `pop_band_px` of frame
+                   visible outside the platform UI bands, so the break-out is not hidden under captions.
+      tone:        None / "native" | "auto" (from subject_luma) | "dark" | "light" — bars / matte / bezel families.
+      edge_line:   thin contrasting line on the inner edge of the bars (family "bars").
+    """
+    if tech not in FRAME_PRESETS:
+        raise ValueError(f"Unsupported tech '{tech}' in v{PIPELINE_VERSION} (valid: {VALID_TECHS})")
+    preset = FRAME_PRESETS[tech]
+    fam = preset["family"]
+    if isinstance(safe_zone, dict) or safe_zone is None:
+        sz, sz_name = safe_zone, ("custom" if safe_zone else "none")
+    else:
+        key = str(safe_zone).strip().lower()
+        if key not in PLATFORM_SAFE_ZONES:
+            raise ValueError(f"Unknown safe_zone '{safe_zone}' (valid: {tuple(PLATFORM_SAFE_ZONES)} or a dict)")
+        sz, sz_name = PLATFORM_SAFE_ZONES[key], key
+    band = DEFAULT_POP_BAND_PX if pop_band_px is None else int(pop_band_px)
+    lay = {"tech": tech, "family": fam, "tier": preset["tier"], "safe_zone": sz_name,
+           "safe_zone_px": dict(sz) if sz else None, "pop_band_px": band if sz else 0}
+    if fam == "bars":
+        rows = _bar_rows(bar_ratio, height=REF_H)
+        top = bot = rows
+        if sz:
+            top, bot = max(rows, sz["top"] + band), max(rows, sz["bottom"] + band)
+            if REF_H - top - bot < MIN_WINDOW_H:
+                spare = max(0, REF_H - MIN_WINDOW_H)
+                scale = spare / float(top + bot)
+                top, bot = int(top * scale), int(bot * scale)
+        lay.update({"bar_ratio": bar_ratio, "bar_rows_native": rows, "bar_top": int(top), "bar_bottom": int(bot)})
+    elif "window" in preset:
+        x1, y1, x2, y2 = preset["window"]
+        if sz:
+            ny1, ny2 = max(y1, sz["top"] + band), min(y2, REF_H - sz["bottom"] - band)
+            if ny2 - ny1 < MIN_WINDOW_H:
+                mid = 0.5 * (ny1 + ny2)
+                ny1, ny2 = int(mid - MIN_WINDOW_H / 2), int(mid + MIN_WINDOW_H / 2)
+            y1, y2 = int(ny1), int(ny2)
+        lay["window"] = (int(x1), int(y1), int(x2), int(y2))
+        for k in ("radius", "angle"):
+            if k in preset:
+                lay[k] = preset[k]
+    native = preset.get("native_tone")
+    if fam in TONE_FAMILIES:
+        req = "native" if tone is None else str(tone).strip().lower()
+        if req not in FRAME_TONES:
+            raise ValueError(f"Unknown frame tone '{tone}' (valid: {FRAME_TONES})")
+        req = native if req == "native" else req
+        lay["tone"] = pick_frame_tone(subject_luma, native) if req == "auto" else req
+    else:
+        lay["tone"] = None
+    lay["edge_line"] = bool(edge_line) and fam == "bars"
+    lay["subject_luma"] = None if subject_luma is None else round(float(subject_luma), 1)
+    return lay
+
+
+def _layout_or_legacy(tech, bar_ratio, layout):
+    return layout if layout is not None else resolve_frame_layout(tech, bar_ratio=bar_ratio)
+
+
+def _draw_bars(h, w, top, bot, tone, edge_line, k):
+    O = np.zeros((h, w, 3), dtype=np.float32)
+    Fa = np.zeros((h, w), dtype=np.float32)
+    Fa[:top, :] = 1.0
+    Fa[h - bot:, :] = 1.0
+    col = _TONE_COLORS["bars"][tone or "dark"]
+    if tone == "light":
+        O[:top, :] = col["base"]
+        O[h - bot:, :] = col["base"]
+    if edge_line:
+        t = max(2, int(round(3 * k)))
+        O[max(0, top - t):top, :] = col["edge"]
+        O[h - bot:min(h, h - bot + t), :] = col["edge"]
+    return O, Fa
+
+
 _OVERLAY_ARRAY_KEYS = ("O", "Fa", "outer_mask", "bracket_alpha", "hairline_alpha",
                        "card_border_alpha", "backdrop_mask", "inner_mask")
 
 
-def build_static_overlay(tech, window_rgba=None, bar_ratio=None, size=None):
+def build_static_overlay(tech, window_rgba=None, bar_ratio=None, size=None, layout=None):
     """
-    Build overlay descriptor for any of the 8 schemes on a canvas of `size` (W, H); default = analysis canvas.
-    v4.14.0: designs are drawn once at REF 1080x1920 and area-downsampled to smaller canvases (anti-aliased lines,
-    identical proportions), so the 720p analysis canvas and the 1080p delivery canvas show the same frame.
-    Returns dict {O: float32 HxWx3, Fa: float32 HxW, dynamic: bool, scale: float, ...}.
+    Build the overlay descriptor of any preset on a canvas of `size` (W, H); default = analysis canvas.
+    Designs are drawn at REF 1080x1920 and area-downsampled to smaller canvases (bars are drawn exactly per canvas).
+    `layout` (from resolve_frame_layout) adds safe-zone geometry, tone and edge line; None = v4.14 frame.
+    Returns dict {O, Fa, dynamic, scale, tone, layout, ...}.
     """
+    lay = _layout_or_legacy(tech, bar_ratio, layout)
     w, h, sc = _canvas(size)
-    ref = _build_overlay_ref(tech, bar_ratio=bar_ratio)
-    ref["scale"] = sc
+    ref = _build_overlay_ref(lay)
+    ref.update({"scale": sc, "tone": lay.get("tone"), "layout": lay})
     if (w, h) == (REF_W, REF_H):
         return ref
     out = dict(ref)
     for k in _OVERLAY_ARRAY_KEYS:
         if k in ref and isinstance(ref[k], np.ndarray):
             out[k] = cv2.resize(ref[k], (w, h), interpolation=cv2.INTER_AREA).astype(np.float32)
-    if tech == "A":                                      # keep letterbox bars pixel-exact on every canvas
-        rows = _bar_rows(bar_ratio, height=h)
-        fa = np.zeros((h, w), dtype=np.float32)
-        fa[:rows, :] = 1.0
-        fa[h - rows:, :] = 1.0
-        out["Fa"], out["bar_rows"] = fa, rows
-        out["O"] = np.zeros((h, w, 3), dtype=np.float32)
+    if lay["family"] == "bars":                         # bars stay pixel-exact on every canvas
+        if lay["bar_top"] == lay["bar_rows_native"] and lay["bar_bottom"] == lay["bar_rows_native"]:
+            top = bot = _bar_rows(lay.get("bar_ratio"), height=h)
+        else:
+            top = int(round(lay["bar_top"] * h / float(REF_H)))
+            bot = int(round(lay["bar_bottom"] * h / float(REF_H)))
+        out["O"], out["Fa"] = _draw_bars(h, w, top, bot, lay.get("tone"), lay.get("edge_line"), sc)
+        out["bar_rows"], out["bar_top"], out["bar_bottom"] = top, top, bot
     if "blur_sigma" in out:
         out["blur_sigma"] = float(ref["blur_sigma"]) * sc
     return out
 
 
-def _build_overlay_ref(tech, bar_ratio=None):
-    """Overlay drawn at REF resolution (1080x1920)."""
+def _build_overlay_ref(lay):
+    """Overlay drawn at REF resolution (1080x1920) from a resolved layout."""
     H, W = REF_H, REF_W
+    tech, fam, tone = lay["tech"], lay["family"], lay.get("tone")
     O = np.zeros((H, W, 3), dtype=np.float32)
     Fa = np.zeros((H, W), dtype=np.float32)
 
-    if tech == "A":
-        rows = _bar_rows(bar_ratio, height=H)
-        Fa[:rows, :] = 1.0
-        Fa[H - rows:, :] = 1.0
-        return {"O": O, "Fa": Fa, "dynamic": False, "bar_rows": rows}
+    if fam == "bars":
+        top, bot = lay["bar_top"], lay["bar_bottom"]
+        O, Fa = _draw_bars(H, W, top, bot, tone, lay.get("edge_line"), 1.0)
+        return {"O": O, "Fa": Fa, "dynamic": False, "bar_rows": top, "bar_top": top, "bar_bottom": bot}
 
-    if tech == "F1":
-        x1, y1, x2, y2, r = F1_SCREEN
+    if fam == "bezel":
+        x1, y1, x2, y2 = lay["window"]
+        r = lay["radius"]
         screen = _aa_rounded_mask(x1, y1, x2, y2, r)
         bezel = _aa_rounded_mask(x1 - 20, y1 - 20, x2 + 20, y2 + 20, r + 14)
         rim = _aa_rounded_mask(x1 - 24, y1 - 24, x2 + 24, y2 + 24, r + 16)
-        canvas = np.array([28, 26, 25], dtype=np.float32)   # dark charcoal outer canvas
-        metal = np.array([62, 60, 58], dtype=np.float32)    # subtle metallic outer edge
-        body = np.array([14, 14, 15], dtype=np.float32)     # matte black smartphone bezel
+        cols = _TONE_COLORS["bezel"][tone or "dark"]
+        canvas = np.array(cols["canvas"], dtype=np.float32)
+        metal = np.array(cols["metal"], dtype=np.float32)
+        body = np.array(cols["body"], dtype=np.float32)
         O[:] = (
             canvas * (1.0 - rim[:, :, None])
             + metal * (rim - bezel)[:, :, None]
@@ -191,8 +333,8 @@ def _build_overlay_ref(tech, bar_ratio=None):
         Fa = 1.0 - screen
         return {"O": O, "Fa": Fa, "dynamic": False}
 
-    if tech == "F2":
-        x1, y1, x2, y2 = F2_WINDOW
+    if fam == "viewfinder":
+        x1, y1, x2, y2 = lay["window"]
         outer = np.ones((H, W), dtype=np.float32)
         outer[y1:y2, x1:x2] = 0.0
         br = np.zeros((H, W), dtype=np.uint8)
@@ -206,7 +348,7 @@ def _build_overlay_ref(tech, bar_ratio=None):
         O_static = (255.0 * ab / np.maximum(Fa_static, 1e-6))[:, :, None].repeat(3, axis=2)
         return {
             "O": O_static,
-            "Fa": np.clip(outer + ab, 0.0, 1.0),  # outer region is dynamic-blurred+dimmed (Fa=1 outside window)
+            "Fa": np.clip(outer + ab, 0.0, 1.0),
             "dynamic": True,
             "outer_mask": outer,
             "bracket_alpha": ab,
@@ -214,8 +356,8 @@ def _build_overlay_ref(tech, bar_ratio=None):
             "blur_sigma": 6.0,
         }
 
-    if tech == "G1":
-        x1, y1, x2, y2 = G1_WINDOW
+    if fam == "glass":
+        x1, y1, x2, y2 = lay["window"]
         outer = np.ones((H, W), dtype=np.float32)
         outer[y1:y2, x1:x2] = 0.0
         line = np.zeros((H, W), dtype=np.uint8)
@@ -229,36 +371,32 @@ def _build_overlay_ref(tech, bar_ratio=None):
             "dynamic": True,
             "outer_mask": outer,
             "hairline_alpha": hl,
-            "dim_factor": 0.80,   # ~20% dim over frosted glass
+            "dim_factor": 0.80,
             "blur_sigma": 22.0,
         }
 
-    if tech == "M1":
-        x1, y1, x2, y2 = M1_WINDOW
+    if fam == "matte":
+        x1, y1, x2, y2 = lay["window"]
         Fa[:, :] = 1.0
         Fa[y1:y2, x1:x2] = 0.0
-        # Warm oat-gray museum matte paper #EAE6DF -> BGR (223, 230, 234)
-        O[:] = np.array([223, 230, 234], dtype=np.float32)
-        # Thin inner bevel double-line
-        bevel_outer = np.array([194, 200, 204], dtype=np.float32)
-        bevel_inner = np.array([164, 170, 174], dtype=np.float32)
+        cols = _TONE_COLORS["matte"][tone or "light"]
+        O[:] = np.array(cols["base"], dtype=np.float32)
+        bevel_outer = np.array(cols["bevel_outer"], dtype=np.float32)
+        bevel_inner = np.array(cols["bevel_inner"], dtype=np.float32)
         O_u8 = np.clip(O, 0, 255).astype(np.uint8)
         cv2.rectangle(O_u8, (x1 - 10, y1 - 10), (x2 + 10, y2 + 10), tuple(int(c) for c in bevel_outer), 2, cv2.LINE_AA)
         cv2.rectangle(O_u8, (x1 - 2, y1 - 2), (x2 + 2, y2 + 2), tuple(int(c) for c in bevel_inner), 3, cv2.LINE_AA)
         O = O_u8.astype(np.float32)
         return {"O": O, "Fa": Fa, "dynamic": False}
 
-    if tech == "FL":
-        x1, y1, x2, y2 = FL_WINDOW
+    if fam == "film":
+        x1, y1, x2, y2 = lay["window"]
         Fa[:, :] = 1.0
         Fa[y1:y2, x1:x2] = 0.0
-        # Full-wrap text-free 35mm cinema filmstrip: dark charcoal body + sprocket holes + subtle frame divider lines
         O[:] = np.array([22, 22, 24], dtype=np.float32)
         O_u8 = O.astype(np.uint8)
-        # Top/bottom frame-divider bands (360px each) with subtle dark-gray divider bars
         cv2.line(O_u8, (x1, y1 - 2), (x2, y1 - 2), (48, 48, 52), 3)
         cv2.line(O_u8, (x1, y2 + 2), (x2, y2 + 2), (48, 48, 52), 3)
-        # Left & right sprocket rails (pure geometric rounded holes, zero text/numbers)
         hole_w, hole_h, pitch = 44, 62, 118
         left_x0 = (x1 - hole_w) // 2
         right_x0 = x2 + (W - x2 - hole_w) // 2
@@ -268,13 +406,14 @@ def _build_overlay_ref(tech, bar_ratio=None):
         O = O_u8.astype(np.float32)
         return {"O": O, "Fa": Fa, "dynamic": False}
 
-    if tech == "TP":
-        x1, y1, x2, y2 = TP_WINDOW
-        inner = _rotated_rect_mask(x1, y1, x2, y2, TP_ANGLE_DEG)
+    if fam == "card":
+        x1, y1, x2, y2 = lay["window"]
+        ang = lay.get("angle", TP_ANGLE_DEG)
+        inner = _rotated_rect_mask(x1, y1, x2, y2, ang)
         card = _rotated_rect_mask(
             x1 - TP_BORDER_PX, y1 - TP_BORDER_PX,
             x2 + TP_BORDER_PX, y2 + TP_BORDER_PX + 54,  # slightly thicker bottom photo chin
-            TP_ANGLE_DEG,
+            ang,
         )
         border_w = np.clip(card - inner, 0.0, 1.0)
         backdrop_mask = np.clip(1.0 - card, 0.0, 1.0)
@@ -291,7 +430,7 @@ def _build_overlay_ref(tech, bar_ratio=None):
             "blur_sigma": 20.0,
         }
 
-    if tech == "B2":
+    if fam == "split_bars":
         half_w = B2_BAR_W // 2
         for cx in B2_BAR_XS:
             xa, xb = max(0, cx - half_w), min(W, cx + half_w)
@@ -356,59 +495,43 @@ def make_viewfinder_overlay(frame_bgr):
     return np.clip(frame_bgr.astype(np.float32) * (1 - fa) + O * fa + 0.5, 0, 255).astype(np.uint8)
 
 
-def get_frame_border_mask(tech, window_rgba=None, bar_ratio=None, size=None):
+def get_frame_border_mask(tech, window_rgba=None, bar_ratio=None, size=None, layout=None):
     """Boolean mask of virtual frame / border pixels (pop-out is measured only here) on a canvas of `size`."""
+    lay = _layout_or_legacy(tech, bar_ratio, layout)
     w, h, _ = _canvas(size)
-    if tech == "A":
-        mask = np.zeros((h, w), dtype=bool)
-        rows = _bar_rows(bar_ratio, height=h)
-        mask[:rows, :] = True
-        mask[h - rows:, :] = True
-        return mask
-    ref = _border_mask_ref(tech, bar_ratio=bar_ratio)
+    if lay["family"] == "bars":
+        ov = build_static_overlay(tech, bar_ratio=bar_ratio, size=(w, h), layout=lay)
+        return ov["Fa"] > 0.5
+    ref = _border_mask_ref(lay)
     if (w, h) == (REF_W, REF_H):
         return ref
     return cv2.resize(ref.astype(np.float32), (w, h), interpolation=cv2.INTER_AREA) >= 0.5
 
 
-def _border_mask_ref(tech, bar_ratio=None):
-    TARGET_H, TARGET_W = REF_H, REF_W                    # noqa: N806 (geometry is authored at REF)
-    mask = np.zeros((TARGET_H, TARGET_W), dtype=bool)
-    if tech == "F1":
-        x1, y1, x2, y2, r = F1_SCREEN
-        inner = np.zeros((TARGET_H, TARGET_W), dtype=np.uint8)
-        _fill_rounded_rect(inner, x1, y1, x2, y2, r)
+def _border_mask_ref(lay):
+    H, W = REF_H, REF_W
+    fam = lay["family"]
+    mask = np.zeros((H, W), dtype=bool)
+    if fam == "bezel":
+        x1, y1, x2, y2 = lay["window"]
+        inner = np.zeros((H, W), dtype=np.uint8)
+        _fill_rounded_rect(inner, x1, y1, x2, y2, lay["radius"])
         return inner == 0
-    if tech == "F2":
-        x1, y1, x2, y2 = F2_WINDOW
+    if fam in ("viewfinder", "glass", "matte", "film"):
+        x1, y1, x2, y2 = lay["window"]
         mask[:, :] = True
         mask[y1:y2, x1:x2] = False
         return mask
-    if tech == "G1":
-        x1, y1, x2, y2 = G1_WINDOW
-        mask[:, :] = True
-        mask[y1:y2, x1:x2] = False
-        return mask
-    if tech == "M1":
-        x1, y1, x2, y2 = M1_WINDOW
-        mask[:, :] = True
-        mask[y1:y2, x1:x2] = False
-        return mask
-    if tech == "FL":
-        x1, y1, x2, y2 = FL_WINDOW
-        mask[:, :] = True
-        mask[y1:y2, x1:x2] = False
-        return mask
-    if tech == "TP":
-        x1, y1, x2, y2 = TP_WINDOW
-        inner = _rotated_rect_mask(x1, y1, x2, y2, TP_ANGLE_DEG)
+    if fam == "card":
+        x1, y1, x2, y2 = lay["window"]
+        inner = _rotated_rect_mask(x1, y1, x2, y2, lay.get("angle", TP_ANGLE_DEG))
         return inner < 0.5
-    if tech == "B2":
+    if fam == "split_bars":
         half_w = B2_BAR_W // 2
         for cx in B2_BAR_XS:
-            mask[:, max(0, cx - half_w):min(TARGET_W, cx + half_w)] = True
+            mask[:, max(0, cx - half_w):min(W, cx + half_w)] = True
         return mask
-    raise ValueError(f"Unsupported tech '{tech}' in v{PIPELINE_VERSION} (valid: {VALID_TECHS})")
+    raise ValueError(f"Unsupported frame family '{fam}'")
 
 
 def _blur_fusion_step(image, F, B, alpha, r):
@@ -440,13 +563,13 @@ def _to_srgb(x):
     return np.where(x <= 0.0031308, x * 12.92, 1.055 * np.power(x, 1 / 2.4) - 0.055) * 255.0
 
 
-def apply_dual_layer_shadow(O, eff_a, tech, pop_drive, shadow_dir=DEFAULT_SHADOW_DIR):
+def apply_dual_layer_shadow(O, eff_a, tech, pop_drive, shadow_dir=DEFAULT_SHADOW_DIR, tone=None):
     """
     v4.10.0 Dual-layer physical shadow projected onto overlay layer O (never affects open window where Fa == 0):
       - Layer 1 Contact Shadow: tight offset (dx=2, dy=4), sigma=3.5
       - Layer 2 Drop Shadow:    depth-scaled offset (dx=8..18, dy=12..26), sigma=14..22
     """
-    if tech == "A" or not np.any(eff_a > 0.002):
+    if (tech == "A" and tone != "light") or not np.any(eff_a > 0.002):   # shadows vanish on black bars
         return O
     sdir = str(shadow_dir or DEFAULT_SHADOW_DIR).strip().lower()
     if sdir not in VALID_SHADOW_DIRS:
@@ -587,7 +710,7 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
         eff_a = clean_border_alpha(eff_a, region, low=border_alpha_low, high=border_alpha_high)
 
     if border_mask is None:
-        border_mask = get_frame_border_mask(tech, bar_ratio=bar_ratio, size=(CW, CH))
+        border_mask = get_frame_border_mask(tech, bar_ratio=bar_ratio, size=(CW, CH), layout=overlay.get("layout"))
     overlap_px = int(np.sum((eff_a > 0.5) & border_mask))
     border_px = int(border_mask.sum())
     border_overlap_ratio = overlap_px / float(border_px) if border_px else 0.0
@@ -597,7 +720,7 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
     fp_amt = float(focus_pull) * (float(fw_src) if fw_src is not None else 0.0)
     bg_scene = focus_pull_background(frame_bgr, alpha_f32, fp_amt) if fp_amt > 0.01 else scene
     pop_drive = min(1.0, border_overlap_ratio * 5.0)
-    O = apply_dual_layer_shadow(O, eff_a, tech, pop_drive, shadow_dir=shadow_dir)
+    O = apply_dual_layer_shadow(O, eff_a, tech, pop_drive, shadow_dir=shadow_dir, tone=overlay.get("tone"))
 
     fg = scene
     min_a = float(max(0.002, decontam_min_alpha))

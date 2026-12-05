@@ -1,9 +1,26 @@
 # Changelog
 
-All notable changes to `naked-eye-3d-pipeline` (Plan B GPU post-production pipeline) are documented here.
+All notable changes to OutFrame-GG (repository `naked-eye-3d-pipeline`) are documented here.
 For per-push audit records (time, author, reason, files, scope & rollback), see [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md).
 
 ---
+
+## [4.15.0] - 2026-12-05
+
+### Changed — 遮盖框整合为参数化引擎
+- 8 种框改为同一引擎的预设（`FRAME_PRESETS` + `resolve_frame_layout`），分三档：核心 `A` `M1` `G1` `TP`，可选 `F1` `FL` `F2`，特殊 `B2`（侧向穿越镜头）。`safe_zone="none"`、`frame_tone="native"`、`edge_line=false` 时与 v4.14 逐像素一致（金样本测试：720 与 1080 画布、8 种框、合成结果共 90 组数组全部相同）。
+
+### Added — 平台安全区（默认小红书）
+- 按 iPhone / 安卓真机截图实测：顶部图标行约 250 px、底部作者行+文案（含引用笔记）约 330 px、长屏两侧各裁约 60 px（1080×1920 参考单位）。窗口/黑边边缘自动后移，在 UI 与窗口之间保留 `pop_band_px`（默认 180）可见框带，出框不再被文案挡住。
+- 测试帧（同一主体、同一出框位置）上，不被 UI 挡住的出框像素：A 60k→125k、M1 68k→125k、G1 61k→125k、TP 73k→123k。代价：核心框窗口高度缩短 7.5–12.5%（F1 27%、FL 18%）。
+- 新增参考指标 `pop_visible_outside_ui`（不拦截交付），manifest 新增 `frame` 段记录最终几何、明暗与主体边缘亮度。
+
+### Added — 明暗自适应与边线
+- `frame_tone`（默认 `auto`）：A 黑边、M1 卡纸、F1 外框按主体边缘亮度在深/浅之间切换（深色主体用浅色边、白色主体用深色卡纸），接近时保持原色。浅色黑边启用接触+投影双层阴影。
+- `edge_line`（A 默认开）：黑边内沿一条细对比线，暗场景下也能看清框边。
+
+### Tests
+- 新增 `tests/test_outframe_v415.py`（16 项，已接入 CI）与金样本 `tests/data/overlay_golden_v414_720.npz`。CI 等价环境（无 torch）144 项通过、1 项按设计跳过；完整环境 144 项全部通过。
 
 ## [4.14.0] - 2026-12-05
 

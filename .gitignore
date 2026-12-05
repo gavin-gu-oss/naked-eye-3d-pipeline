@@ -9,3 +9,4 @@ __pycache__/
 outframe_work/
 weights/
 .pytest_cache/
+!tests/data/*.npz
