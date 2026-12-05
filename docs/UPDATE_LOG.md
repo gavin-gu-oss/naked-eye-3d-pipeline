@@ -14,6 +14,21 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-12-05 19:00] v4.15.0 升级：遮盖框参数化整合 + 小红书安全区 + 明暗自适应
+- **更新时间**：2026-12-05 19:00（UTC+8）
+- **更新人**：Claude（按顾朋 2026-12-05 确认"直接优化整合"并提供 iPhone / 安卓小红书播放页截图实施）
+- **版本 / Commit**：`v4.15.0`（分支 `feat/v4.13.0-quality-stability`，基于 v4.14.0 提交）
+- **更新内容**：
+  1. **框引擎**：`pipeline/overlays.py` 改为预设表 + 布局解析（`FRAME_PRESETS`、`resolve_frame_layout`），三档分级（核心 A/M1/G1/TP、可选 F1/FL/F2、特殊 B2）；旧几何在关闭新选项时逐像素不变。
+  2. **安全区**：`safe_zone`（默认 `xiaohongshu`：顶 250 / 底 330 / 侧 60 参考像素）+ `pop_band_px`（默认 180）；Stage 3.5 复核与 Stage 5 合成、1080 交付共用同一布局。
+  3. **明暗自适应**：`frame_tone`（auto / native / dark / light），按主体边缘亮度中位数选择；浅色黑边加阴影。
+  4. **A 边线**：`edge_line`（A 默认开）。
+  5. **质检与留痕**：参考指标 `pop_visible_outside_ui`；manifest 新增 `frame` 段；日志新增 `[PROOF][FRAME]`、`[PROOF][SAFE-ZONE]`。
+- **更新原因**：v4.14 的框边约一半落在小红书 UI 遮挡带内（A 57%、F1/FL 50%），出框瞬间常被顶部图标和底部文案盖住；黑色主体配黑边时出框轮廓不清。
+- **变更文件**：`pipeline/overlays.py`、`pipeline/__init__.py`、`scripts/outframe_render.py`、`tests/test_outframe_v415.py`（新）、`tests/data/overlay_golden_v414_720.npz`（新）、`tests/test_outframe_v4*.py`（版本号断言）、`.gitignore`（放行测试金样本）、`README.md`、`SKILL.md`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：默认开启安全区与自适应明暗，**重渲染的集数画面会变**（窗口变矮约 7.5–12.5%，深色主体的 A 框变浅色）；要与旧成片完全一致，在该集 `outframe_config.json` 写 `"safe_zone": "none", "frame_tone": "native", "edge_line": false`。Stage 3.5 缓存键加入框几何，改安全区会重跑复核（BiRefNet）；Stage 1–3、4 缓存不受影响。已交付成片不会被静默复用（`render_key` 随版本变化）。三个渲染通道配置不变。回滚点：v4.14.0 提交。
+- **验收状态**：CI 等价环境（无 torch）144 项通过、1 项按设计跳过；完整环境 144 项通过；8 种框 × 2 画布金样本逐像素一致；端到端测试（深色主体 + A 框）自动选中浅色黑边并输出安全区指标。**尚未在 GPU 上用真实片源实跑**；安全区数值来自 2 张 iPhone + 2 张安卓播放页截图，其他机型可能有 ±50 px 偏差。
+
 ### [2026-12-05 18:00] v4.14.0 升级：720p 全流程分析 + 分层放大 1080p 交付 + 通用主体
 - **更新时间**：2026-12-05 18:00（UTC+8）
 - **更新人**：Claude（按顾朋 2026-12-05 17:06 拍板"折中方案：720p 处理，最后分层放大再合成"及"不强调猫，可复用到所有动物和物体"实施）

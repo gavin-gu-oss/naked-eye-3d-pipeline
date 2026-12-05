@@ -131,6 +131,13 @@ from pipeline.matting import (  # noqa: E402
     unload_repair_models,
 )
 from pipeline.overlays import (  # noqa: E402
+    CORE_TECHS,
+    DEFAULT_POP_BAND_PX,
+    DEFAULT_SAFE_ZONE,
+    FRAME_PRESETS,
+    FRAME_TONES,
+    PLATFORM_SAFE_ZONES,
+    resolve_frame_layout,
     FOCUS_PULL_DEFAULT,
     B2_BAR_W,
     focus_pull_schedule,
@@ -933,6 +940,80 @@ def _doc_tech_hint(fdir):
     return None, None
 
 
+def _validated_safe_zone(value, ep):
+    if isinstance(value, dict):
+        missing = [k for k in ("top", "bottom", "side") if k not in value]
+        if missing:
+            raise ValueError(f"[{ep}] safe_zone dict needs keys top/bottom/side (REF px); missing {missing}")
+        return {k: int(value[k]) for k in ("top", "bottom", "side")}
+    key = str(value or "none").strip().lower()
+    if key not in PLATFORM_SAFE_ZONES:
+        raise ValueError(f"[{ep}] Unknown safe_zone '{value}' (valid: {tuple(PLATFORM_SAFE_ZONES)} or a dict)")
+    return key
+
+
+def _validated_tone(value, ep):
+    key = str(value or "auto").strip().lower()
+    if key not in FRAME_TONES:
+        raise ValueError(f"[{ep}] Unknown frame_tone '{value}' (valid: {FRAME_TONES})")
+    return key
+
+
+def frame_layout_for_spec(spec, subject_luma=None, geometry_only=False):
+    """v4.15.0: resolved frame layout of an episode (safe-zone geometry; tone/edge line unless geometry_only)."""
+    return resolve_frame_layout(
+        spec["tech"], bar_ratio=spec.get("bar_ratio"),
+        safe_zone=spec.get("safe_zone", DEFAULT_SAFE_ZONE), pop_band_px=spec.get("pop_band_px", DEFAULT_POP_BAND_PX),
+        tone=None if geometry_only else spec.get("frame_tone", "auto"),
+        edge_line=False if geometry_only else spec.get("edge_line", spec["tech"] == "A"),
+        subject_luma=subject_luma,
+    )
+
+
+def estimate_subject_edge_luma(work_video, matte, n_frames, samples=12, ring_px=12):
+    """Median luma of the subject's outer ring (alpha > 0.6, within ~ring_px of its silhouette) over sampled frames."""
+    idxs = sorted(set(int(round(x)) for x in np.linspace(0, max(0, n_frames - 1), num=min(samples, n_frames))))
+    cap = cv2.VideoCapture(work_video)
+    vals = []
+    k = _odd_scaled(2 * ring_px + 1)
+    ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    try:
+        for i in idxs:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, i)
+            ok, fr = cap.read()
+            if not ok:
+                continue
+            a = matte.alpha(i)
+            if a.shape[:2] != fr.shape[:2]:
+                a = cv2.resize(a, (fr.shape[1], fr.shape[0]), interpolation=cv2.INTER_LINEAR)
+            body = (a > 0.6).astype(np.uint8)
+            if body.sum() < 200:
+                continue
+            ring = (body > 0) & (cv2.erode(body, ker) == 0)
+            g = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY)
+            vals.append(g[ring])
+    finally:
+        cap.release()
+    if not vals:
+        return None
+    return float(np.median(np.concatenate(vals)))
+
+
+def ui_band_mask(safe_zone, w, h):
+    """Boolean mask of the platform UI bands on a canvas (True = covered by the app UI)."""
+    sz = PLATFORM_SAFE_ZONES.get(safe_zone) if isinstance(safe_zone, str) else safe_zone
+    m = np.zeros((h, w), dtype=bool)
+    if not sz:
+        return m
+    k = w / float(REF_W)
+    t, b, sd = int(round(sz["top"] * k)), int(round(sz["bottom"] * k)), int(round(sz["side"] * k))
+    m[:t, :] = True
+    m[h - b:, :] = True
+    m[:, :sd] = True
+    m[:, w - sd:] = True
+    return m
+
+
 EPISODE_CONFIG_FILE = "outframe_config.json"
 LEGACY_EPISODE_CONFIG_FILE = "planb_config.json"      # pre-rename (Plan B) name; still read, migrate with drivers/migrate_legacy_names.py
 
@@ -1030,6 +1111,10 @@ def resolve_episode_spec(ep, fdir, cli_source_override=None):
         "temporal_alpha_flow": bool(cfg.get("temporal_alpha_flow", TEMPORAL_ALPHA_FLOW_DEFAULT)),
         "temporal_alpha_weight": float(cfg.get("temporal_alpha_weight", TEMPORAL_ALPHA_WEIGHT)),
         "focus_pull": float(np.clip(float(cfg.get("focus_pull", FOCUS_PULL_DEFAULT)), 0.0, 1.0)),
+        "safe_zone": _validated_safe_zone(cfg.get("safe_zone", DEFAULT_SAFE_ZONE), ep),
+        "pop_band_px": int(cfg.get("pop_band_px", DEFAULT_POP_BAND_PX)),
+        "frame_tone": _validated_tone(cfg.get("frame_tone", "auto"), ep),
+        "edge_line": bool(cfg["edge_line"]) if cfg.get("edge_line") is not None else (tech == "A"),
         "composite_linear": bool(cfg.get("composite_linear", False)),
         "qc_min_pop_px": int(cfg.get("qc_min_pop_px", QC_MIN_POP_PEAK_PX)),
         "qc_min_pop_frame_px": int(cfg.get("qc_min_pop_frame_px", QC_POP_FRAME_PX)),
@@ -2376,6 +2461,8 @@ def stage_cache_keys(spec, matting_engine):
         "birefnet_repo": PINNED_DEPS["birefnet_repo"],
         "birefnet_rev": PINNED_DEPS["birefnet_rev"],
         "tech": spec.get("tech"),
+        "frame_geometry": {k: v for k, v in frame_layout_for_spec(spec, geometry_only=True).items()
+                           if k in ("bar_top", "bar_bottom", "window")} if spec.get("tech") else None,
     })
     s4 = _hash_dict({
         "stage3": s3,
@@ -2583,7 +2670,8 @@ def _exec_stage35(job, s1, s3, matte_src=None):
         return cached, True
     if matte_src is None:
         matte_src = validate_png_matte_dir(s3["pha_dir"], n_frames, verify_decode=False)
-    border_mask = get_frame_border_mask(spec["tech"], bar_ratio=spec.get("bar_ratio"))
+    border_mask = get_frame_border_mask(spec["tech"], bar_ratio=spec.get("bar_ratio"),
+                                        layout=frame_layout_for_spec(spec, geometry_only=True))
     ts = time.time()
     payload = stage35_birefnet_verify(
         s1["work_video"], matte_src, verify_json,
@@ -2772,8 +2860,21 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
 
     bar_ratio = spec.get("bar_ratio")
     shadow_dir = spec.get("shadow_dir", DEFAULT_SHADOW_DIR)
-    border_mask = get_frame_border_mask(tech, bar_ratio=bar_ratio)
+    subject_luma = None
+    if FRAME_PRESETS[tech]["family"] in ("bars", "matte", "bezel") and spec.get("frame_tone", "auto") == "auto":
+        _m_for_luma = matte_src if matte_src is not None else (
+            validate_png_matte_dir(s3["pha_dir"], n_frames, verify_decode=False) if s3 and s3.get("pha_dir") else None)
+        if _m_for_luma is not None:
+            subject_luma = estimate_subject_edge_luma(work_video, _m_for_luma, n_frames)
+    frame_layout = frame_layout_for_spec(spec, subject_luma=subject_luma)
+    print(f"[PROOF][FRAME] {ep}: {tech} ({frame_layout['tier']}) tone={frame_layout.get('tone')} "
+          f"subject_edge_luma={frame_layout.get('subject_luma')} safe_zone={frame_layout['safe_zone']} "
+          f"geometry={ {k: frame_layout[k] for k in ('bar_top', 'bar_bottom', 'window') if k in frame_layout} } "
+          f"edge_line={frame_layout.get('edge_line')}", flush=True)
+    border_mask = get_frame_border_mask(tech, bar_ratio=bar_ratio, layout=frame_layout)
     pop_region_mask = build_pop_region_mask(spec.get("pop_region", "all"))
+    ui_mask = ui_band_mask(frame_layout.get("safe_zone_px") or spec.get("safe_zone"), TARGET_W, TARGET_H)
+    pop_outside_ui_frames = []
     z_thresh = spec["manual_z"] if spec["manual_z"] is not None else spec["default_z"]
     matte = matte_src
     birefnet_rev = s2["birefnet_rev"] if s2 else None
@@ -2832,7 +2933,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
     ff_cmd += final_video_encode_args()
     ff_cmd += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", stage["mp4"]]
 
-    overlay = build_static_overlay(tech, bar_ratio=bar_ratio)
+    overlay = build_static_overlay(tech, bar_ratio=bar_ratio, layout=frame_layout)
     open_window_mask = overlay["Fa"] <= 1e-3
     cover_windows = build_cover_windows(dur_sec, cover_t=spec["cover_t"], custom_window=spec["cover_window"])
     flow_engine = OpticalFlowEngine(prefer_raft=(run_mode != "cpu_patch")) if use_optical_flow else None
@@ -2853,8 +2954,8 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
         Encodes the deliverable once (BT.709, audio graph). Returns {frame_index: 1080p composite} for cover frames.
         """
         size_hi = (DELIVERY_W, DELIVERY_H)
-        ov_hi = build_static_overlay(tech, bar_ratio=bar_ratio, size=size_hi)
-        bm_hi = get_frame_border_mask(tech, bar_ratio=bar_ratio, size=size_hi)
+        ov_hi = build_static_overlay(tech, bar_ratio=bar_ratio, size=size_hi, layout=frame_layout)
+        bm_hi = get_frame_border_mask(tech, bar_ratio=bar_ratio, size=size_hi, layout=frame_layout)
         prm_hi = build_pop_region_mask(spec.get("pop_region", "all"), DELIVERY_H, DELIVERY_W)
         cap_b = cv2.VideoCapture(base_plate["base_video"])
         proc_d = subprocess.Popen(ff_cmd, stdin=subprocess.PIPE)
@@ -2913,6 +3014,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                       if spec.get("temporal_alpha_flow", TEMPORAL_ALPHA_FLOW_DEFAULT) else None)
         stab_holder["last"] = alpha_stab
         ej, ov_frames, qc_recs, thumbs = [], [], [], []
+        ui_frames = []
         applied_log = {}
         written_cnt = 0
         try:
@@ -2949,6 +3051,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                     shadow_dir=shadow_dir, bar_ratio=bar_ratio,
                     focus_pull=focus_strength, focus_weight=float(focus_sched[i]), return_background=True)
                 ov_px = to_ref_px(ov_px)
+                ui_frames.append(to_ref_px(int(np.count_nonzero((eff_a > 0.5) & border_mask & ~ui_mask))))
                 applied_c = []
                 if frame_rules:
                     comp, applied_c = apply_frame_comp_fixes(i, comp, frame_rules, fdir)
@@ -3003,6 +3106,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
         finally:
             cap_up.release()
         assert written_cnt == n_frames, f"ABORT: wrote {written_cnt} frames, expected {n_frames}"
+        pop_outside_ui_frames[:] = ui_frames
         if layers_dir:
             last_layers.update({"dir": layers_dir, "params": layer_params, "best_win": best_win})
         if layers_dir and encode_mp4:
@@ -3334,6 +3438,12 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
         cv2.imwrite(stage["cover3"], np.hstack(tiles), [int(cv2.IMWRITE_JPEG_QUALITY), 92])
 
     pop_vis = summarize_pop_visibility(overlap_px_frames, fps, spec["qc_min_pop_frame_px"])
+    # v4.15.0 reference metric (never blocks delivery): break-out visible outside the platform UI bands
+    pop_vis_ui = summarize_pop_visibility(pop_outside_ui_frames, fps, spec["qc_min_pop_frame_px"]) \
+        if pop_outside_ui_frames else None
+    if pop_vis_ui is not None:
+        print(f"[PROOF][SAFE-ZONE] {ep}: pop visible outside {frame_layout['safe_zone']} UI bands -> {pop_vis_ui} "
+              f"(all border: longest {pop_vis.get('longest_visible_sec')}s)", flush=True)
     qc_report = run_automated_qc(
         ep=ep, stage_mp4=stage["mp4"], stage_qc_grid_jpg=stage["grid"],
         expected_duration_sec=spec["expected_duration_sec"], expected_fps=spec["expected_fps"],
@@ -3344,6 +3454,8 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
             "edge_alpha_jitter_mean": round(float(np.mean(edge_jitter)), 5) if edge_jitter else 0.0,
             "edge_alpha_jitter_p95": round(float(np.percentile(edge_jitter, 95)), 5) if edge_jitter else 0.0,
             "occlusion_rule": "virtual_frame_pop_out",
+            "frame_layout": frame_layout,
+            "pop_visible_outside_ui": pop_vis_ui,
             "quality_gate": quality_gate,
             "scorecard_12d": {
                 "profile": profile_name,
@@ -3404,6 +3516,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                    "expected_duration_sec": spec["expected_duration_sec"], "expected_fps": spec["expected_fps"],
                    "cover_t": spec["cover_t"], "cover_windows": cover_windows, "composite_linear": spec["composite_linear"]},
         "super_resolution": (job.get("base_plate") or {}).get("base_info", sr_info),
+        "frame": frame_layout,
         "resolution": {
             "analysis_canvas": f"{TARGET_W}x{TARGET_H}",
             "delivery": f"{DELIVERY_W}x{DELIVERY_H}",

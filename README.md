@@ -5,7 +5,15 @@
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/gavin-gu-oss/naked-eye-3d-pipeline/blob/main/notebooks/OutFrame_GG_Colab_Runner.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU post-production pipeline (**OutFrame-GG v4.14.0 — 720p analysis, layered 1080p delivery, three-platform render channels, 8-scheme overlay engine**). It is subject-agnostic: any animal or object that can be matted can break out of the frame. See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU post-production pipeline (**OutFrame-GG v4.15.0 — 720p analysis, layered 1080p delivery, three-platform render channels, parametric frame engine with platform safe zones**). It is subject-agnostic: any animal or object that can be matted can break out of the frame. See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+
+## What's New in OutFrame-GG v4.15.0 (2026-12-05)
+
+- **Parametric frame engine**: the 8 frames are now presets of one engine (`FRAME_PRESETS` + `resolve_frame_layout` in `pipeline/overlays.py`), in three tiers — core `A` `M1` `G1` `TP`, optional `F1` `FL` `F2`, special `B2` (side-crossing shots). With `"safe_zone": "none"`, `"frame_tone": "native"` and `"edge_line": false` every frame renders pixel-identically to v4.14 (golden test).
+- **Platform safe zone** (`safe_zone`, default `xiaohongshu`): Xiaohongshu's player covers about 250 px at the top, 330 px at the bottom (author row, caption, quoted note) and crops about 60 px per side on tall phones (measured on iPhone and Android, REF 1080x1920 px). Window and bar edges move so that `pop_band_px` (default `180`) of frame stays visible between the UI and the window — the break-out is no longer hidden under the caption. On a test frame the break-out visible outside the UI rose from 60–73k to 123–125k px for A / M1 / G1 / TP. Trade-off: the window is 7.5–12.5% shorter on the core frames (F1 27%, FL 18%).
+- **Adaptive frame tone** (`frame_tone`, default `auto`): bars, matte and bezel switch between dark and light per episode from the subject edge luminance (a black subject gets light bars, a white subject gets a dark matte). Light bars get a contact + drop shadow.
+- **Edge line** (`edge_line`, default on for `A`): a thin contrasting line on the inner edge of the bars, so the frame edge reads even where bars meet a dark scene.
+- **QC reference metric** `pop_visible_outside_ui` (never blocks delivery) and a `frame` block in the render manifest record the resolved layout, tone and subject luminance.
 
 ## What's New in OutFrame-GG v4.14.0 (2026-12-05)
 
@@ -71,6 +79,10 @@ Most AI naked-eye 3D videos bake borders into the video generator prompt, causin
 | `sr_temporal` | Stabilize the Real-ESRGAN detail layer across frames (default `true`) |
 | `temporal_alpha_flow` / `temporal_alpha_weight` | Object-motion flow smoothing of the soft edge band (default `true` / `0.5`) |
 | `focus_pull` | Pop-moment background defocus + dim strength `0`..`1` (default `0.6`; `0` = off) |
+| `safe_zone` | Platform UI bands to keep the frame edge clear of: `xiaohongshu` (default), `none`, or `{"top": .., "bottom": .., "side": ..}` in REF px |
+| `pop_band_px` | REF px of frame kept visible between a UI band and the window edge (default `180`) |
+| `frame_tone` | `auto` (default), `native`, `dark`, `light` — for `A`, `M1`, `F1` |
+| `edge_line` | Thin contrasting line on the inner edge of the `A` bars (default `true` for `A`) |
 | `loudnorm_enabled` / `target_lufs` | Unified loudness normalization (default `true` / `-16.0`) |
 | `composite_linear` | Composite in linear light (default `false`, for A/B comparison) |
 | `qc_min_pop_px` / `qc_min_pop_frame_px` / `qc_min_pop_sec` | Real pop-out thresholds (defaults `4000` / `1500` / `0.5`) |
@@ -135,7 +147,9 @@ naked-eye-3d-pipeline/
 3. **Modal L4 (3rd Channel)**: Follow `docs/modal-setup.md` (`modal deploy pipeline/modal_app.py`, then `drivers/modal-run-batch.py`; `$30/mo` hard spend cap, outputs tagged `-Modal-L4`, includes BGM).
 4. **Unified Planning**: Run `python3 drivers/scheduler.py --episodes ... --base-dir ... --plan-only` to generate a deduplicated, budget-gated dispatch plan.
 
-## Supported 3D Framing Techniques (v4.10.0 — 8 Schemes)
+## Supported 3D Framing Techniques (v4.15.0 — one engine, 8 presets)
+
+Tiers: **core** `A` `M1` `G1` `TP` (recommended for routine episodes), **optional** `F1` `FL` `F2`, **special** `B2` (subjects crossing from the side). Geometry below is the native layout; the default Xiaohongshu safe zone moves window and bar edges to clear the player UI.
 
 | Code | Technique | Visual Effect |
 | --- | --- | --- |
