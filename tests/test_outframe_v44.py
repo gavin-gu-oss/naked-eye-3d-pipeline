@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Offline (CPU, no torch) regression tests for Plan B v4.4 — one test per audit finding where it can be reproduced
+Offline (CPU, no torch) regression tests for OutFrame-GG v4.4 — one test per audit finding where it can be reproduced
 without a GPU, plus the v4.3 matte / pop-out behaviour. FFmpeg-based tests skip when ffmpeg is not installed.
-Run: python -m unittest -v tests/test_plan_b_v41.py tests/test_plan_b_v44.py
+Run: python -m unittest -v tests/test_outframe_v41.py tests/test_outframe_v44.py
 """
 import json
 import os
@@ -18,7 +18,7 @@ import numpy as np
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
 
-import plan_b_render_v4 as r  # noqa: E402
+import outframe_render as r  # noqa: E402
 
 H, W = r.TARGET_H, r.TARGET_W
 HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
@@ -107,7 +107,7 @@ class TestPreflight(unittest.TestCase):
             self.assertEqual(specs[0]["probe"]["frames"], 48)
             self.assertAlmostEqual(specs[0]["expected_duration_sec"], 2.0, places=2)
             self.assertFalse(specs[0]["probe"]["has_audio"])
-            with open(os.path.join(ep_dir, "planb_config.json"), "w") as f:
+            with open(os.path.join(ep_dir, "outframe_config.json"), "w") as f:
                 json.dump({"expected_duration_sec": 20.0}, f)
             specs, fails = r.preflight_episodes(td, ["3D-07"])
             self.assertIn("config_duration_conflict", fails["3D-07"])
@@ -472,7 +472,7 @@ class TestDelivery(unittest.TestCase):
             self.assertEqual(r.load_batch_state(td)["episodes"]["3D-07"]["status"], "failed")
 
     def test_notebook_uses_repo_dir_and_checks_gpu_before_drive(self):
-        with open(os.path.join(REPO_ROOT, "notebooks", "PlanB_Colab_Runner.ipynb"), encoding="utf-8") as f:
+        with open(os.path.join(REPO_ROOT, "notebooks", "OutFrame_GG_Colab_Runner.ipynb"), encoding="utf-8") as f:
             nb = json.load(f)
         code = ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"]
         self.assertLess(code[0].index("get_device_name"), code[0].index("drive.mount"))
@@ -547,45 +547,46 @@ class TestEndToEndCPU(unittest.TestCase):
             shutil.rmtree(td, ignore_errors=True)
 
 
-# Also include v4.5 & v4.6 regression tests so CI running test_plan_b_v44.py executes the full suite automatically.
+# Also include v4.5 & v4.6 regression tests so CI running test_outframe_v44.py executes the full suite automatically.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_plan_b_v45 import (  # noqa: E402, F401
+from test_outframe_v45 import (  # noqa: E402, F401
     TestDependencyHygieneAndMonitor,
     TestDiskMatteSource,
     TestNotebookAndDocsV45,
     TestStageCacheKeys,
     TestSubprocessStageIsolationAndCacheResume,
 )
-from test_plan_b_v46 import (  # noqa: E402, F401
+from test_outframe_v46 import (  # noqa: E402, F401
     TestAllFrameAuditAndReviewSheets,
     TestEndToEndReviewCacheAndPatchFrames,
     TestFrameIndexedFixes,
     TestTechConsolidationV46,
 )
-from test_plan_b_v47 import (  # noqa: E402, F401
+from test_outframe_v47 import (  # noqa: E402, F401
     TestAutoRepairClosedLoopV47,
     TestBiRefNetCrossCheckAndPopRegionV47,
     TestModulesAndProfilesV47,
     TestOpticalFlowAnd12DScorecardV47,
 )
-from test_plan_b_v410 import (  # noqa: E402, F401
+from test_outframe_v410 import (  # noqa: E402, F401
     TestOverlaysAndShadowsV410,
     TestThreeChannelSchedulerV410,
 )
-from test_plan_b_v411_fixes import (  # noqa: E402, F401
+from test_outframe_v411_fixes import (  # noqa: E402, F401
     TestFix1BorderAlphaGate,
     TestFix2TailReanchor,
     TestFix4HardCutAndActivePopQC,
     TestModalA1A2FiveGpusAndFlags,
 )
-from test_plan_b_v412_planb_plus import (  # noqa: E402, F401
+from test_outframe_v412_plus import (  # noqa: E402, F401
     TestV412GpuChannelPolicy,
-    TestV412PlanBPlusQualityGateAndCard,
+    TestV412OutFramePlusQualityGateAndCard,
 )
-from test_plan_b_v413 import (  # noqa: E402, F401
+from test_outframe_v413 import (  # noqa: E402, F401
     TestV413FinalEncodeColour,
     TestV413FlowAlphaStabilizer,
     TestV413FocusPull,
+    TestV413RenameCompat,
     TestV413SpecAndCacheKeys,
     TestV413SrDetailStabilization,
 )

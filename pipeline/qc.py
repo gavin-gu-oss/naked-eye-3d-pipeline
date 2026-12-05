@@ -1,5 +1,5 @@
 """
-Plan B v4.7.6 Full-Frame 100% QC Engine:
+OutFrame-GG v4.7.6 Full-Frame 100% QC Engine:
   - Optical-Flow Motion-Compensated Temporal Audit:
       * GPU: torchvision native `raft_small` (FP32, 0 extra pip dependencies!)
       * CPU fallback (e.g. offline tests / CPU --patch-frames): OpenCV DISOpticalFlow
@@ -642,7 +642,7 @@ def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None, expecte
 
 def evaluate_episode_quality_gate(frame_qc, thresholds=None):
     """
-    v4.12.0 Plan B+ episode-level quality gate (non-blocking delivery; triggers review sheet + cache export on NEEDS_REVIEW):
+    v4.12.0 OutFrame-GG+ episode-level quality gate (non-blocking delivery; triggers review sheet + cache export on NEEDS_REVIEW):
       - residual D-grade frames <= 2 (user-confirmed tolerance)
       - active_pop_avg_score_12d >= 8.5
       - longest contiguous C/D bad run <= 4 frames

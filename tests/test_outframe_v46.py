@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Offline (CPU, no torch) regression tests for Plan B v4.6.0:
+Offline (CPU, no torch) regression tests for OutFrame-GG v4.6.0:
   1. Technique consolidation: only A / F1 / F2 allowed; B / C / D / E rejected; 25-episode remap counts (A=13, F1=11, F2=1)
   2. Full-frame 100% programmatic QC audit (alpha_flicker, fg_area_jump, border_ghosting, floating_blob, pop_drop)
   3. 100% all-frame numbered contact sheets & full-res suspect triptychs
@@ -23,7 +23,7 @@ import numpy as np
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
 
-import plan_b_render_v4 as r  # noqa: E402
+import outframe_render as r  # noqa: E402
 
 H, W = r.TARGET_H, r.TARGET_W
 HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None

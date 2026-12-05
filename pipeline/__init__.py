@@ -1,5 +1,5 @@
 """
-Naked-Eye 3D Plan B v4.10.0 modular pipeline package.
+Naked-Eye 3D OutFrame-GG v4.10.0 modular pipeline package.
 
 Modules:
   - config:    constants, unified model_lock.json loader, profiles (standard/premium), 25-episode presets,

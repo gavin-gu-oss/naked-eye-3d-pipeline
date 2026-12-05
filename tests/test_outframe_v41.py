@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Offline regression tests for Plan B v4.1 (P0-1 .. P1-5).
+Offline regression tests for OutFrame-GG v4.1 (P0-1 .. P1-5).
 Runs without CUDA GPU so every audit fix can be verified locally before Colab execution.
 """
 import json
@@ -15,10 +15,10 @@ import numpy as np
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
 
-import plan_b_render_v4 as r  # noqa: E402
+import outframe_render as r  # noqa: E402
 
 
-class TestPlanBv41AuditFixes(unittest.TestCase):
+class TestOutFramev41AuditFixes(unittest.TestCase):
     def test_p0_1_align_1088_matte_and_composite(self):
         # Simulate MatAnyone ImageIO 16-pixel macroblock padding: 1088x1920 instead of 1080x1920
         padded_alpha = np.zeros((1920, 1088), dtype=np.uint8)
@@ -93,8 +93,8 @@ class TestPlanBv41AuditFixes(unittest.TestCase):
             self.assertEqual(os.path.basename(spec["source_video"]), "3D-03-初版成片-R5.mp4")
             self.assertEqual(spec["tech"], "A")
 
-            # Explicit planb_config.json overrides auto selection
-            with open(os.path.join(ep_dir, "planb_config.json"), "w", encoding="utf-8") as f:
+            # Explicit outframe_config.json overrides auto selection
+            with open(os.path.join(ep_dir, "outframe_config.json"), "w", encoding="utf-8") as f:
                 json.dump({"source_video": "3D-03-初版成片-R2.mp4", "tech": "F1", "expected_duration_sec": 10.0, "cover_t": 8.4}, f)
             spec2 = r.resolve_episode_spec("3D-03", ep_dir)
             self.assertEqual(os.path.basename(spec2["source_video"]), "3D-03-初版成片-R2.mp4")
@@ -125,7 +125,7 @@ class TestPlanBv41AuditFixes(unittest.TestCase):
         self.assertNotEqual(r.PINNED_DEPS["matanyone2_ref"], "main")
         self.assertNotEqual(r.PINNED_DEPS["matanyone1_ref"], "main")
         self.assertEqual(r.PINNED_DEPS["vda_ref"], "v1.3.1")
-        nb_path = os.path.join(REPO_ROOT, "notebooks", "PlanB_Colab_Runner.ipynb")
+        nb_path = os.path.join(REPO_ROOT, "notebooks", "OutFrame_GG_Colab_Runner.ipynb")
         with open(nb_path, "r", encoding="utf-8") as f:
             nb = json.load(f)
         code_cells = [c for c in nb["cells"] if c["cell_type"] == "code"]

@@ -1,17 +1,17 @@
 ---
-name: naked-eye-3d-pipeline
-description: End-to-end formal production pipeline for Xiaohongshu Naked-Eye 3D pet short videos (Plan B v4.10.0). Use when planning or revising Naked-Eye 3D episodes, generating borderless 9:16 first-frame images, writing 10-second or 20-second clean Block A video prompts, running three-platform batch rendering (Colab L4 primary -> Kaggle T4 overflow -> Modal L4 3rd channel with $30/mo hard cap via drivers/scheduler.py & pipeline/modal_app.py; 8 overlay schemes A/F1/F2/G1/M1/FL/TP/B2 + dual-layer physical shadow; direct formal finished-video output with on-demand full-frame review sheets via --export-review-sheets; MatAnyone 2 + BiRefNet + RAFT FP32 + 12D scorecard + --auto-repair + -16 LUFS loudnorm), running on-demand 11-item visual QC, or designing high-CTR 3:4 Xiaohongshu covers.
+name: outframe-gg
+description: End-to-end formal production pipeline for Xiaohongshu Naked-Eye 3D pet short videos (OutFrame-GG v4.13.0). Use when planning or revising Naked-Eye 3D episodes, generating borderless 9:16 first-frame images, writing 10-second or 20-second clean Block A video prompts, running three-platform batch rendering (Colab L4 primary -> Kaggle T4 overflow -> Modal L4 3rd channel with $30/mo hard cap via drivers/scheduler.py & pipeline/modal_app.py; 8 overlay schemes A/F1/F2/G1/M1/FL/TP/B2 + dual-layer physical shadow; direct formal finished-video output with on-demand full-frame review sheets via --export-review-sheets; MatAnyone 2 + BiRefNet + RAFT FP32 + 12D scorecard + --auto-repair + -16 LUFS loudnorm), running on-demand 11-item visual QC, or designing high-CTR 3:4 Xiaohongshu covers.
 ---
-# naked-eye-3d-pipeline
+# OutFrame-GG (naked-eye-3d-pipeline)
 
-Formal production standard for Xiaohongshu Naked-Eye 3D pet short videos using the **Plan B v4.10.0** architecture: clean borderless AI video generation (Block A) paired with three-platform GPU post-production (**Colab L4 primary -> Kaggle T4 overflow -> Modal L4 fill-in**), 8 consolidated overlay schemes with dual-layer physical shadows, direct finished-video delivery (`--no-export-review-sheets` by default), and exception-triggered full-frame review (`--export-review-sheets` only when a finished video fails inspection).
+Formal production standard for Xiaohongshu Naked-Eye 3D pet short videos using the **OutFrame-GG v4.13.0** architecture: clean borderless AI video generation (Block A) paired with three-platform GPU post-production (**Colab L4 primary -> Kaggle T4 overflow -> Modal L4 fill-in**), 8 consolidated overlay schemes with dual-layer physical shadows, direct finished-video delivery (`--no-export-review-sheets` by default), and exception-triggered full-frame review (`--export-review-sheets` only when a finished video fails inspection).
 
 ## When to Use
 
 Trigger this skill whenever the user asks to:
 
 - Plan, rewrite, or batch-produce Naked-Eye 3D pet video episodes (first-frame images, prompts, and Xiaohongshu copy).
-- Run, schedule, repair, or extend the Plan B v4.10.0 GPU/CPU post-production pipeline (`notebooks/PlanB_Colab_Runner.ipynb`, `scripts/plan_b_render_v4.py`, `pipeline/*.py`, `drivers/scheduler.py`, `drivers/modal-run-batch.py`, `profiles/*.json`, `models/model_lock.json`).
+- Run, schedule, repair, or extend the OutFrame-GG v4.13.0 GPU/CPU post-production pipeline (`notebooks/OutFrame_GG_Colab_Runner.ipynb`, `scripts/outframe_render.py`, `pipeline/*.py`, `drivers/scheduler.py`, `drivers/modal-run-batch.py`, `profiles/*.json`, `models/model_lock.json`).
 - Perform on-demand full-frame visual QC (`{ep}-全帧复核/`) and 11-item visual review when a finished video fails inspection.
 - Author `frame_fixes.json` targeted patches or run `--auto-repair` / `--patch-frames`.
 - Design high-CTR 3:4 finished Xiaohongshu covers emphasizing cuteness, strong visual hooks, and unmistakable 3D pop-out depth.
@@ -20,8 +20,8 @@ Trigger this skill whenever the user asks to:
 
 Keep responsibilities strictly separated to avoid duplicate GPU/credit spend:
 
-- **Planner & Creative Lead (Gemini)**: Own episode planning, locked borderless 9:16 first frames, verbatim Block A English prompts, Plan B rendering code & `docs/UPDATE_LOG.md` audit trail, 11-item visual QC, and high-CTR 3:4 finished covers.
-- **Generator & Batch Runner (Muse)**: Generate clean raw clips (`*-初版成片.mp4` or revisioned `*-初版成片-R*.mp4`, native 24fps, zero borders, zero BGM) strictly using the locked first frame and verbatim Block A prompt. On user command, execute on-demand batch rendering via official Google Colab Web Notebook (`notebooks/PlanB_Colab_Runner.ipynb`), upload finished clips back to Drive, release the GPU runtime immediately, and report `ffprobe` proof, `render-manifest.json` & `quality-summary.json` summary, `resource_monitor.txt` peaks, and actual credit consumption.
+- **Planner & Creative Lead (Gemini)**: Own episode planning, locked borderless 9:16 first frames, verbatim Block A English prompts, OutFrame-GG rendering code & `docs/UPDATE_LOG.md` audit trail, 11-item visual QC, and high-CTR 3:4 finished covers.
+- **Generator & Batch Runner (Muse)**: Generate clean raw clips (`*-初版成片.mp4` or revisioned `*-初版成片-R*.mp4`, native 24fps, zero borders, zero BGM) strictly using the locked first frame and verbatim Block A prompt. On user command, execute on-demand batch rendering via official Google Colab Web Notebook (`notebooks/OutFrame_GG_Colab_Runner.ipynb`), upload finished clips back to Drive, release the GPU runtime immediately, and report `ffprobe` proof, `render-manifest.json` & `quality-summary.json` summary, `resource_monitor.txt` peaks, and actual credit consumption.
 - **Credit Reporting Rule**: Only report Flow or Colab credit consumption and remaining balance on turns that actually generated video or consumed GPU compute units.
 - **GitHub Update Audit Rule**: Every push to `gavin-gu-oss/naked-eye-3d-pipeline` MUST bump semantic version and prepend an entry to `docs/UPDATE_LOG.md` (timestamp, author, version/commit, changes, reason, files, rollback point, verification status).
 
@@ -45,7 +45,7 @@ Write Block A in English as a single unbroken live-action continuous shot with e
 - `7.6–10.0s`: Self-initiated solo kitten close-up ending action (licking nose tip, high-five paw tap, sniffing lens, gentle yawn, kneading, shaking off dew, or slow affectionate blink) without retreating. Never prompt human hands touching the cat.
 - **Audio Lock**: Authentic quiet real-world ambient sound and soft cat footsteps/sniffs/purrs only. Strictly prohibit background music and vocals in Block A.
 
-## Step 3: Block B Plan B v4.10.0 Three-Platform GPU Post-Production (Zero-Downgrade)
+## Step 3: Block B OutFrame-GG v4.13.0 Three-Platform GPU Post-Production (Zero-Downgrade)
 
 Route batches across **Colab L4 (Primary)** -> **Kaggle T4 (Overflow, BGM pending)** -> **Modal Serverless L4 (3rd Channel, `$30/mo` hard cap)** via `drivers/scheduler.py` (`_logs/scheduler_locks.json` dedup, Drive pre-check, protected episodes `01/02/03/04/05/06/07/13` untouched, multi-channel coexistence with Colab canonical). Never silently downgrade to CPU, lower resolution, Lanczos upscaling, `u2net`, `mp4v`, or 30fps frame duplication.
 
@@ -72,7 +72,7 @@ Route batches across **Colab L4 (Primary)** -> **Kaggle T4 (Overflow, BGM pendin
 
 ## Step 4: Formal Direct-Delivery & On-Demand Full-Frame Visual QC (2026-11-30 Policy)
 
-Plan B v4.10.0 continues the formal direct-delivery policy established in v4.9.0:
+OutFrame-GG v4.13.0 continues the formal direct-delivery policy established in v4.9.0:
 
 - **Direct Finished-Video Delivery (Default)**: Routine batches run with `--no-export-review-sheets` (`EXPORT_REVIEW_SHEETS = False`) to directly output finished MP4 deliverables with BGM, covers, and machine QC (`{ep}-quality-summary.json`, `{ep}-frame-qc.json`), without running mandatory full-frame sheet inspection.
 - **Exception-Triggered Full-Frame QC**: Only when a finished video fails visual review or exhibits obvious defects, re-run with `--export-review-sheets` to generate the 6 numbered full-frame review sheets (`{ep}-全帧复核/sheet_01–06.jpg`, `f000`–`f239`) and suspect triptychs for diagnosis and `--patch-frames` repair.
@@ -85,7 +85,7 @@ Plan B v4.10.0 continues the formal direct-delivery policy established in v4.9.0
 
 - Final MP4 uses the BT.709 matrix with explicit colour tags (fixes phone colour shift of v4.12 and earlier).
 - `temporal_alpha_flow` (default on, weight `0.5`) smooths the fur edge band with object-motion flow; `sr_temporal` (default on) stabilizes Real-ESRGAN detail for 720p sources.
-- `focus_pull` (default `0.6`) softly defocuses and dims the in-window background during pop-out; set `0` per episode in `planb_config.json` to disable.
+- `focus_pull` (default `0.6`) softly defocuses and dims the in-window background during pop-out; set `0` per episode in `outframe_config.json` to disable.
 
 ## Gotchas
 

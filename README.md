@@ -1,29 +1,33 @@
-# naked-eye-3d-pipeline
+# OutFrame-GG
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/gavin-gu-oss/naked-eye-3d-pipeline/blob/main/notebooks/PlanB_Colab_Runner.ipynb)
+> Repository: `naked-eye-3d-pipeline` · formerly known as "Plan B" (renamed in v4.13.0)
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/gavin-gu-oss/naked-eye-3d-pipeline/blob/main/notebooks/OutFrame_GG_Colab_Runner.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-End-to-end **Naked-Eye 3D** pet short-video production skill and cinema-grade GPU post-production pipeline (**Plan B v4.13.0 — Three-Platform Render Channels, 8-Scheme Overlay Engine, Temporal Stability & Focus Pull**). See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+End-to-end **Naked-Eye 3D** pet short-video production skill and cinema-grade GPU post-production pipeline (**OutFrame-GG v4.13.0 — Three-Platform Render Channels, 8-Scheme Overlay Engine, Temporal Stability & Focus Pull**). See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
 
-## What's New in Plan B v4.13.0 (2026-12-05)
+## What's New in OutFrame-GG v4.13.0 (2026-12-05)
+
+- **Renamed from "Plan B" to OutFrame-GG**: `scripts/outframe_render.py`, `notebooks/OutFrame_GG_Colab_Runner.ipynb`, episode config `outframe_config.json`, env vars `OUTFRAME_*`, Modal app `outframe-gg` with Volumes `outframe-sources` / `outframe-outputs` / `outframe-bgm`. Legacy `planb_config.json` and `_planb_batch_state.json` are still read. Migrate existing data once with `python3 drivers/migrate_legacy_names.py --base-dir <series folder> --apply` and `modal volume rename planb-sources outframe-sources` (same for `-outputs`, `-bgm`), then `modal deploy pipeline/modal_app.py`.
 
 - **Correct colours on phones**: the final MP4 is now converted with the BT.709 matrix and tagged `bt709` (earlier versions used ffmpeg's default BT.601 matrix untagged, so phones showed greens/reds noticeably darker). `aq-mode=3` reduces banding in shadows and black-bar edges.
 - **Fur-edge temporal stability** (`pipeline/temporal.py`, `temporal_alpha_flow`, `temporal_alpha_weight`): object-motion optical flow aligns the previous matte to the current frame and blends it only inside the soft fur band, so edges boil less while the cat walks toward the camera; solid interior and clean background are untouched.
 - **Super-resolution shimmer reduction** (`sr_temporal`): the Real-ESRGAN detail layer is averaged across frames on static pixels (720p sources run Real-ESRGAN every time).
 - **Pop-moment focus pull** (`focus_pull`, 0–1, default `0.6`): while the subject breaks out of the frame the in-window background softly defocuses and dims, adding depth-of-field and brightness separation cues. QC compares against the intended background, so the effect is not scored as a defect.
 
-## What's New in Plan B v4.10.0 (2026-11-30)
+## What's New in OutFrame-GG v4.10.0 (2026-11-30)
 
 - **Three-Platform Render Channels & Unified Scheduler**: Routes episodes across **Google Colab L4 (Primary)** -> **Kaggle T4 (Overflow, BGM pending)** -> **Modal Serverless L4 (3rd Channel, `$30/mo` hard cap)** via `drivers/scheduler.py`, `pipeline/modal_app.py`, and `drivers/modal-run-batch.py` (see [docs/modal-setup.md](docs/modal-setup.md) and [docs/v4.10.0-three-channel-requirements.md](docs/v4.10.0-three-channel-requirements.md)). Enforces Drive pre-check, protected-episode guard (`01/02/03/04/05/06/07/13`), cross-channel lockfile (`_logs/scheduler_locks.json`), and zero-extra-spend budget gates.
 - **8 Consolidated Overlay Schemes + Dual-Layer Physical Shadow**: Expands `VALID_TECHS` to `A / F1 / F2 / G1 / M1 / FL / TP / B2` (25-episode `KNOWN_PRESETS` unchanged), adds optional `bar_ratio` and `shadow_dir` (`bottom_right` | `bottom_left` | `bottom`), auto-defaults `B2` to `pop_trigger="border_touch"`, and upgrades all non-`A` schemes to dual-layer contact + depth-scaled drop shadows.
 - **Formal Direct-Delivery & On-Demand Full-Frame QC**: Routine batches output finished MP4 deliverables directly (`--no-export-review-sheets`); full-frame numbered review sheets (`sheet_01`–`sheet_06`) are exported on demand (`--export-review-sheets`) only when a finished video fails visual review.
 
-## What Makes Plan B v4.10 Different
+## What Makes OutFrame-GG v4.10 Different
 
-Most AI naked-eye 3D videos bake borders into the video generator prompt, causing warped bars, flickering fur, and blurry compression. Plan B strictly separates **clean borderless generation (Block A)** from **lossless GPU 3D compositing + 100% all-frame cross-verified QC & auto-repair (Block B)**. **NVIDIA L4 is the minimum** for full renders (pure CPU `--patch-frames` requires 0 GPU).
+Most AI naked-eye 3D videos bake borders into the video generator prompt, causing warped bars, flickering fur, and blurry compression. OutFrame-GG strictly separates **clean borderless generation (Block A)** from **lossless GPU 3D compositing + 100% all-frame cross-verified QC & auto-repair (Block B)**. **NVIDIA L4 is the minimum** for full renders (pure CPU `--patch-frames` requires 0 GPU).
 
 1. **6-Module `pipeline/` Architecture + Quality Profiles (v4.7)**:
-   - Clean separation across `pipeline/config.py`, `pipeline/overlays.py`, `pipeline/matting.py`, `pipeline/qc.py`, `pipeline/repair.py`, and `pipeline/delivery.py` while keeping `scripts/plan_b_render_v4.py` 100% backward-compatible as unified CLI entry.
+   - Clean separation across `pipeline/config.py`, `pipeline/overlays.py`, `pipeline/matting.py`, `pipeline/qc.py`, `pipeline/repair.py`, and `pipeline/delivery.py` while keeping `scripts/outframe_render.py` 100% backward-compatible as unified CLI entry.
    - Externalized quality profiles: `profiles/standard.json` (10s, max 3 auto-repair rounds) and `profiles/premium.json` (20s, max 5 rounds, lazy SAM2 enabled).
 2. **Stage-Isolated Subprocesses + O(1)-RAM Disk Cache (v4.5+)**:
    - Each heavy stage runs in its own child subprocess (`--run-stage stage1..stage5`), so the OS reclaims **100% of host RAM, GPU VRAM, and CUDA allocator fragmentation** between stages and across episodes without hard-splitting clips into 50-frame chunks.
@@ -41,7 +45,7 @@ Most AI naked-eye 3D videos bake borders into the video generator prompt, causin
 6. **Technique Consolidation (`A / F1 / F2`) + Localized `pop_region` + Unified `-16 LUFS` Audio**:
    - Crisp `1080x1920` overlays (`A`, `F1`, `F2`) with optional `pop_region` (`all` | `top_only` | `bottom_only`), `-16 LUFS` loudnorm + `-3 dB` hard limiter (`True Peak <= -1.0 dBTP` after AAC), and strict hard QC + atomic delivery.
 
-### `planb_config.json` keys (all optional)
+### `outframe_config.json` keys (all optional)
 
 | Key | Meaning |
 | --- | --- |
@@ -105,21 +109,21 @@ naked-eye-3d-pipeline/
 │   ├── v4.5.0-usage-issues.md                # v4.5.0 run feedback log
 │   └── v4.6.0-requirements.md                # v4.6.0 spec & frame-indexed repair design
 ├── notebooks/
-│   └── PlanB_Colab_Runner.ipynb              # One-click Colab formal batch runner (v4.10.0 direct delivery)
+│   └── OutFrame_GG_Colab_Runner.ipynb              # One-click Colab formal batch runner (v4.10.0 direct delivery)
 ├── scripts/
-│   └── plan_b_render_v4.py                   # Plan B v4.10.0 unified CLI & backward-compatible facade
+│   └── outframe_render.py                   # OutFrame-GG v4.10.0 unified CLI & backward-compatible facade
 └── tests/
-    ├── test_plan_b_v41.py                    # v4.1 API regression (P0-1 .. P1-5)
-    ├── test_plan_b_v44.py                    # v4.4 audit regression + auto-imports v4.5/v4.6/v4.7/v4.10 for CI
-    ├── test_plan_b_v45.py                    # v4.5 DiskMatteSource, stage isolation, cache & monitor tests
-    ├── test_plan_b_v46.py                    # v4.6 100% frame audit, --patch-frames & loudnorm
-    ├── test_plan_b_v47.py                    # v4.7 modules, profiles, BiRefNet cross-check, RAFT/DIS, 12D & auto-repair
-    └── test_plan_b_v410.py                   # v4.10 8 overlays, dual-layer shadow, Modal budget gate & 3-channel scheduler
+    ├── test_outframe_v41.py                    # v4.1 API regression (P0-1 .. P1-5)
+    ├── test_outframe_v44.py                    # v4.4 audit regression + auto-imports v4.5/v4.6/v4.7/v4.10 for CI
+    ├── test_outframe_v45.py                    # v4.5 DiskMatteSource, stage isolation, cache & monitor tests
+    ├── test_outframe_v46.py                    # v4.6 100% frame audit, --patch-frames & loudnorm
+    ├── test_outframe_v47.py                    # v4.7 modules, profiles, BiRefNet cross-check, RAFT/DIS, 12D & auto-repair
+    └── test_outframe_v410.py                   # v4.10 8 overlays, dual-layer shadow, Modal budget gate & 3-channel scheduler
 ```
 
 ## Quick Start (Three-Platform Routing)
 
-1. **Colab L4 (Primary)**: Open `notebooks/PlanB_Colab_Runner.ipynb`, select **L4 GPU** (**T4 banned**; A100 only after L4 unavailable twice), keep `EXPORT_REVIEW_SHEETS = False`, run, and disconnect immediately when done.
+1. **Colab L4 (Primary)**: Open `notebooks/OutFrame_GG_Colab_Runner.ipynb`, select **L4 GPU** (**T4 banned**; A100 only after L4 unavailable twice), keep `EXPORT_REVIEW_SHEETS = False`, run, and disconnect immediately when done.
 2. **Kaggle T4 (Overflow)**: Follow `docs/kaggle-temp-render-channel.md` (max 2 concurrent GPU jobs, 30h/wk shared pool, outputs tagged `-Kaggle-T4`, BGM pending).
 3. **Modal L4 (3rd Channel)**: Follow `docs/modal-setup.md` (`modal deploy pipeline/modal_app.py`, then `drivers/modal-run-batch.py`; `$30/mo` hard spend cap, outputs tagged `-Modal-L4`, includes BGM).
 4. **Unified Planning**: Run `python3 drivers/scheduler.py --episodes ... --base-dir ... --plan-only` to generate a deduplicated, budget-gated dispatch plan.

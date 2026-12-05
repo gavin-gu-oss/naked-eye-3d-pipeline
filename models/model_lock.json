@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "description": "Unified model version lock for Plan B v4.7.5+. Verified Hugging Face commit SHAs and Real-ESRGAN SHA256 can be populated automatically on first Colab L4 run (never fabricate SHAs offline).",
+  "description": "Unified model version lock for OutFrame-GG v4.7.5+. Verified Hugging Face commit SHAs and Real-ESRGAN SHA256 can be populated automatically on first Colab L4 run (never fabricate SHAs offline).",
   "matanyone2": {
     "repository": "https://github.com/pq-yang/MatAnyone2.git",
     "source_commit": "0079197",

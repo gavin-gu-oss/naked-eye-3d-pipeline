@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Offline (CPU, no torch) regression tests for Plan B v4.10.0:
+Offline (CPU, no torch) regression tests for OutFrame-GG v4.10.0:
   1. 8 consolidated overlay schemes (A, F1, F2, G1, M1, FL, TP, B2) + configurable bar_ratio
   2. Dual-layer physical shadow (contact + drop) with shadow_dir support & open-window preservation
   3. B2 auto-default pop_trigger='border_touch' in resolve_episode_spec
@@ -24,7 +24,7 @@ from pipeline import modal_app as p_modal  # noqa: E402
 try:
     import cv2  # noqa: F401
     import numpy as np
-    import plan_b_render_v4 as r
+    import outframe_render as r
     HAS_CV2 = True
 except ImportError:
     HAS_CV2 = False
@@ -37,8 +37,8 @@ def _load_driver(name, rel_path):
     return mod
 
 
-scheduler_mod = _load_driver("planb_scheduler", os.path.join("drivers", "scheduler.py"))
-modal_driver_mod = _load_driver("planb_modal_driver", os.path.join("drivers", "modal-run-batch.py"))
+scheduler_mod = _load_driver("outframe_scheduler", os.path.join("drivers", "scheduler.py"))
+modal_driver_mod = _load_driver("outframe_modal_driver", os.path.join("drivers", "modal-run-batch.py"))
 
 
 @unittest.skipUnless(HAS_CV2, "opencv-python not installed")
@@ -91,7 +91,7 @@ class TestOverlaysAndShadowsV410(unittest.TestCase):
             ep_dir = os.path.join(td, "3D-18-竖线测试")
             os.makedirs(ep_dir)
             open(os.path.join(ep_dir, "3D-18-初版成片.mp4"), "wb").close()
-            with open(os.path.join(ep_dir, "planb_config.json"), "w", encoding="utf-8") as f:
+            with open(os.path.join(ep_dir, "outframe_config.json"), "w", encoding="utf-8") as f:
                 json.dump({"tech": "B2", "shadow_dir": "bottom"}, f)
             spec = r.resolve_episode_spec("3D-18", ep_dir)
             self.assertEqual(spec["tech"], "B2")

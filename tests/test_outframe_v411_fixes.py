@@ -1,5 +1,5 @@
 """
-Unit tests for Plan B Fix #1 (Border Alpha Clean Gate), Fix #2 (MatAnyone Tail Re-anchor Fusion),
+Unit tests for OutFrame-GG Fix #1 (Border Alpha Clean Gate), Fix #2 (MatAnyone Tail Re-anchor Fusion),
 Fix #4 (Border Hard-Cut & Active-Pop 12D Veto), and Modal A1/A2 (T4/L4/A10/A100/H100 + Repair Flags).
 """
 import os
@@ -47,7 +47,7 @@ if HAS_NUMPY:
         score_frame_12d,
         summarize_frame_qc,
     )
-    import scripts.plan_b_render_v4 as pbr  # noqa: E402
+    import scripts.outframe_render as pbr  # noqa: E402
 
 
 @unittest.skipUnless(HAS_NUMPY, "numpy not installed")
@@ -190,9 +190,9 @@ class TestModalA1A2FiveGpusAndFlags(unittest.TestCase):
             self.assertTrue(any(x.startswith(required) for x in filtered), required)
 
         # Verify Volume names, mount paths, and build-time import check remain intact
-        self.assertEqual(ma.VOL_SOURCES_NAME, "planb-sources")
-        self.assertEqual(ma.VOL_OUTPUTS_NAME, "planb-outputs")
-        self.assertEqual(ma.VOL_BGM_NAME, "planb-bgm")
+        self.assertEqual(ma.VOL_SOURCES_NAME, "outframe-sources")
+        self.assertEqual(ma.VOL_OUTPUTS_NAME, "outframe-outputs")
+        self.assertEqual(ma.VOL_BGM_NAME, "outframe-bgm")
         self.assertEqual(ma.VOL_SOURCES_MOUNT, "/vol/sources")
         self.assertEqual(ma.VOL_OUTPUTS_MOUNT, "/vol/outputs")
         self.assertEqual(ma.VOL_BGM_MOUNT, "/vol/bgm")

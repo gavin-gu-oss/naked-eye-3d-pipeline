@@ -1,5 +1,5 @@
 """
-Plan B v4.13.0 temporal stability helpers (pure OpenCV / NumPy, CPU-deterministic, offline testable).
+OutFrame-GG v4.13.0 temporal stability helpers (pure OpenCV / NumPy, CPU-deterministic, offline testable).
 
 1. FlowAlphaStabilizer — motion-compensated alpha smoothing for fur edges.
    MatAnyone2 mattes are temporally consistent on the body but the soft fur band "boils" frame to frame, which is

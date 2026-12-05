@@ -1,16 +1,16 @@
 # 三通道 GPU 对照表（Colab / Kaggle / Modal）
 
 > 版本：v4.11.1 现行 · 更新日期：2026-12-01
-> 来源：Colab 与 Kaggle 型号为 2026 年 11 月第三方核查（对照官方文档，见文末来源）；Modal 单价为 modal.com/pricing（2026 年 11 月 8 日复核）；管线门禁为代码实测（`scripts/plan_b_render_v4.py:245-268`）。
+> 来源：Colab 与 Kaggle 型号为 2026 年 11 月第三方核查（对照官方文档，见文末来源）；Modal 单价为 modal.com/pricing（2026 年 11 月 8 日复核）；管线门禁为代码实测（`scripts/outframe_render.py:245-268`）。
 > 仅记录、不改代码。本文件不改变任何通道的执行规则，选卡以各通道既有规则为准。
 
 ## 1. 管线硬门禁（代码事实）
 
-`verify_gpu_runtime()`（`scripts/plan_b_render_v4.py:245-268`）在运行前强制检查：
+`verify_gpu_runtime()`（`scripts/outframe_render.py:245-268`）在运行前强制检查：
 
 - 必须有 CUDA，静默 CPU 降级直接 ABORT。
-- 默认（无 `PLANB_ALLOW_T4=1`）：卡名不得含 `T4`，且显存 **≥ 22.0 GB**，宿主内存 ≥ 20 GB。报错原文：`NVIDIA L4/A10/A100/H100 required; pass --allow-t4 only on explicit Kaggle/Modal T4 channels.`
-- 放行 T4 时（`PLANB_ALLOW_T4=1`）：显存 **≥ 14.0 GB** 即可。
+- 默认（无 `OUTFRAME_ALLOW_T4=1`）：卡名不得含 `T4`，且显存 **≥ 22.0 GB**，宿主内存 ≥ 20 GB。报错原文：`NVIDIA L4/A10/A100/H100 required; pass --allow-t4 only on explicit Kaggle/Modal T4 channels.`
+- 放行 T4 时（`OUTFRAME_ALLOW_T4=1`）：显存 **≥ 14.0 GB** 即可。
 - 结论：**T4（16GB）是唯一需要特殊放行的卡**；L4 / A10 / L40S / A100 / H100 / G4（96GB）全部直接过默认门禁；V100（16GB）与 P100（16GB）默认门禁不过（< 22GB）。
 
 ## 2. 三通道 GPU 对照表
@@ -77,4 +77,4 @@ FP16 算力为 NVIDIA 官方标称值（稠密）；G4 一项未核实。Colab �
 - Colab 型号与档位：fastero.com《Google Colab GPU》（2026-11-11 核查）、thundercompute.com《Colab Alternatives》（2026-11 核查）。注：Colab 不公开 CU 费率与免费档限额，数字为第三方实测。
 - Kaggle T4 x2 与 P100 退役：fastero.com《Kaggle GPU》（2026-11-20 核查）、Kaggle 官方公告（P100 退役 2026-09-15）、Kaggle 文档（每周约 30 小时额度、周六 00:00 UTC 重置）。
 - Modal 单价：modal.com/pricing（2026-11-08 复核）；另见 continuumcode.ai、budgetforge.dev 交叉核对一致。
-- 管线门禁：`scripts/plan_b_render_v4.py:245-268`（`verify_gpu_runtime`），2026-12-01 代码实测。
+- 管线门禁：`scripts/outframe_render.py:245-268`（`verify_gpu_runtime`），2026-12-01 代码实测。

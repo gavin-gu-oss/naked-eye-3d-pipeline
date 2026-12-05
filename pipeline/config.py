@@ -1,5 +1,5 @@
 """
-Plan B v4.10.0 configuration, unified model_lock.json loader, quality profiles (standard/premium),
+OutFrame-GG v4.10.0 configuration, unified model_lock.json loader, quality profiles (standard/premium),
 25-episode presets, 8-scheme overlay registry, 3-platform render channel specs (Colab/Kaggle/Modal),
 run-mode definitions, and pop-out trigger/region helpers.
 """
@@ -207,7 +207,7 @@ DEFAULT_VETO_THRESHOLDS = {
     "max_pop_drop_ratio": 0.45,
 }
 
-# v4.12.0 Plan B+ episode-level quality gate thresholds (user confirmed 2026-12-01: <=2 residual D frames allowed)
+# v4.12.0 OutFrame-GG+ episode-level quality gate thresholds (user confirmed 2026-12-01: <=2 residual D frames allowed)
 DEFAULT_QUALITY_GATE_THRESHOLDS = {
     "max_residual_d_frames": 2,
     "min_active_pop_avg": 8.5,
@@ -222,7 +222,7 @@ DEFAULT_MODEL_LOCK_PATH = os.path.join(_REPO_ROOT, "models", "model_lock.json")
 
 def load_model_lock(path=None):
     """Load unified model version lock file (models/model_lock.json) with safe defaults."""
-    lock_path = path or os.environ.get("PLANB_MODEL_LOCK") or DEFAULT_MODEL_LOCK_PATH
+    lock_path = path or os.environ.get("OUTFRAME_MODEL_LOCK") or DEFAULT_MODEL_LOCK_PATH
     data = {}
     if lock_path and os.path.isfile(lock_path):
         with open(lock_path, "r", encoding="utf-8") as f:
@@ -239,30 +239,30 @@ def load_model_lock(path=None):
         "lock_path": lock_path if (lock_path and os.path.isfile(lock_path)) else None,
         "matanyone2": {
             "repository": m2.get("repository", "https://github.com/pq-yang/MatAnyone2.git"),
-            "source_commit": os.environ.get("PLANB_MATANYONE2_REF", m2.get("source_commit", "0079197")),
+            "source_commit": os.environ.get("OUTFRAME_MATANYONE2_REF", m2.get("source_commit", "0079197")),
             "hf_repository": m2.get("hf_repository", "PeiqingYang/MatAnyone2"),
-            "weights_revision": os.environ.get("PLANB_MATANYONE2_HF_REV", m2.get("weights_revision", "main")),
+            "weights_revision": os.environ.get("OUTFRAME_MATANYONE2_HF_REV", m2.get("weights_revision", "main")),
         },
         "matanyone1": {
             "repository": m1.get("repository", "https://github.com/pq-yang/MatAnyone.git"),
-            "source_commit": os.environ.get("PLANB_MATANYONE1_REF", m1.get("source_commit", "e5ddc53")),
+            "source_commit": os.environ.get("OUTFRAME_MATANYONE1_REF", m1.get("source_commit", "e5ddc53")),
             "hf_repository": m1.get("hf_repository", "PeiqingYang/MatAnyone"),
-            "weights_revision": os.environ.get("PLANB_MATANYONE1_HF_REV", m1.get("weights_revision", "main")),
+            "weights_revision": os.environ.get("OUTFRAME_MATANYONE1_HF_REV", m1.get("weights_revision", "main")),
         },
         "birefnet": {
             "repository": bf.get("repository", "ZhengPeng7/BiRefNet"),
-            "revision": os.environ.get("PLANB_BIREFNET_REV", bf.get("revision", "main")),
+            "revision": os.environ.get("OUTFRAME_BIREFNET_REV", bf.get("revision", "main")),
             "precision": bf.get("precision", "fp16"),
         },
         "sam2": {
-            "repository": os.environ.get("PLANB_SAM2_REPO", s2.get("repository", "facebook/sam2.1-hiera-small")),
-            "revision": os.environ.get("PLANB_SAM2_REV", s2.get("revision", "main")),
+            "repository": os.environ.get("OUTFRAME_SAM2_REPO", s2.get("repository", "facebook/sam2.1-hiera-small")),
+            "revision": os.environ.get("OUTFRAME_SAM2_REV", s2.get("revision", "main")),
         },
         "video_depth_anything": {
             "repository": vda.get("repository", "https://github.com/DepthAnything/Video-Depth-Anything.git"),
-            "source_ref": os.environ.get("PLANB_VDA_REF", vda.get("source_ref", "v1.3.1")),
+            "source_ref": os.environ.get("OUTFRAME_VDA_REF", vda.get("source_ref", "v1.3.1")),
             "hf_repository": vda.get("hf_repository", "depth-anything/Video-Depth-Anything-Small"),
-            "weights_revision": os.environ.get("PLANB_VDA_HF_REV", vda.get("weights_revision", "main")),
+            "weights_revision": os.environ.get("OUTFRAME_VDA_HF_REV", vda.get("weights_revision", "main")),
         },
         "raft_small": {
             "weights_enum": raft.get("weights_enum", "Raft_Small_Weights.DEFAULT"),
@@ -270,7 +270,7 @@ def load_model_lock(path=None):
         },
         "realesrgan": {
             "url": esr.get("url", "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth"),
-            "sha256": os.environ.get("PLANB_ESRGAN_SHA256") or esr.get("sha256"),
+            "sha256": os.environ.get("OUTFRAME_ESRGAN_SHA256") or esr.get("sha256"),
         },
     }
 
