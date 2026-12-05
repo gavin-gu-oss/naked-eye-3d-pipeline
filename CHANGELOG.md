@@ -5,6 +5,11 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.16.1] - 2026-12-05
+
+### Fixed — 成片色彩标记在新版 ffmpeg 下丢失
+- GitHub CI 换到 Ubuntu 26.04（ffmpeg 8.0.1）后，成片缺少 `color_primaries=bt709` 标记：ffmpeg 7/8 从画面帧上取色彩属性，不再只看输出参数。现在同时在滤镜链里给每帧打上 BT.709（`setparams`），并由 x264 直接写进码流（`colorprim/transfer/colormatrix`），新旧 ffmpeg 都输出完整的 BT.709 标记；像素数值不变。
+
 ## [4.16.0] - 2026-12-05
 
 ### Added — SeedVR2 底片（默认超分引擎）

@@ -31,11 +31,15 @@ def final_video_encode_args(crf=17, preset="slow"):
     displayed with shifted colours (a #30C050 green came back as ~#22A94B: greens/reds noticeably darker).
     Now the conversion uses the BT.709 matrix (limited range) and the stream carries explicit BT.709 tags.
     aq-mode=3 biases bits towards dark flat areas, reducing banding in drop shadows and black-bar edges.
+    v4.16.1: ffmpeg 7/8 take colour properties from the frames rather than the output options, so the tags are also
+    set on the frames (setparams) and written straight into the H.264 VUI (x264 colorprim/transfer/colormatrix);
+    otherwise ffmpeg 8 drops colour_primaries and players may guess the wrong gamut.
     """
     return [
-        "-vf", "scale=out_color_matrix=bt709:out_range=tv",
+        "-vf", "scale=out_color_matrix=bt709:out_range=tv,"
+               "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
         "-c:v", "libx264", "-crf", str(crf), "-preset", preset, "-g", "48", "-keyint_min", "24",
-        "-x264-params", "aq-mode=3",
+        "-x264-params", "aq-mode=3:colorprim=bt709:transfer=bt709:colormatrix=bt709",
         "-pix_fmt", "yuv420p",
         "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
     ]
