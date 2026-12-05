@@ -5,6 +5,18 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.16.2] - 2026-12-05
+
+### Docs — 资料全部更新到现行版本
+- README：架构说明改为三层合成 + 两种分辨率、模型清单加 SeedVR2 与 ViTMatte、项目目录补全 v4.11–v4.16 的模块/测试/文档、`sr_temporal` 说明、Modal 通道描述、快速上手加选卡现状说明（Modal 优先、Colab 其次、Kaggle 停用 3D、不用 T4；调度器代码顺序未改）。
+- SKILL：模型锁定清单、遮盖框引擎说明更新到 v4.15/v4.16。
+- Colab 运行器说明单元格重写为 v4.16.2。
+- `docs/gpu-channels.md` 新增第 6 节：SeedVR2 按显存分档与各卡对应、时间与费用估计（未实测）。
+- `docs/modal-setup.md`、`docs/kaggle-temp-render-channel.md` 加现行说明。
+
+### Changed
+- Modal 每集渲染函数超时从 3600 秒提到 7200 秒（`MODAL_EPISODE_TIMEOUT_SEC`），给 SeedVR2 底片留出时间。
+
 ## [4.16.1] - 2026-12-05
 
 ### Fixed — 成片色彩标记在新版 ffmpeg 下丢失

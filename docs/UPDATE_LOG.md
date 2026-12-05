@@ -14,6 +14,18 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-12-05 22:45] v4.16.2 资料更新 + 合并进 main
+- **更新时间**：2026-12-05 22:45（UTC+8）
+- **更新人**：Claude（按顾朋 2026-12-05 22:22 指令"合并进 main，资料更新到最新"）
+- **版本 / Commit**：`v4.16.2`；分支 `feat/v4.13.0-quality-stability`（v4.13.0–v4.16.2）合并进 `main`
+- **更新内容**：
+  1. README、SKILL、Colab 运行器说明、`docs/gpu-channels.md`、`docs/modal-setup.md`、`docs/kaggle-temp-render-channel.md` 更新到现行版本（详见 CHANGELOG 4.16.2）。
+  2. `pipeline/modal_app.py`：每集函数超时 3600 → 7200 秒。
+- **更新原因**：多份资料仍停在 v4.10（"8 套框""Real-ESRGAN 底片""Colab→Kaggle→Modal L4"），与 v4.13–v4.16 的实际管线不符；SeedVR2 增加单集 GPU 时间，Modal 1 小时超时有风险。
+- **变更文件**：`README.md`、`SKILL.md`、`notebooks/OutFrame_GG_Colab_Runner.ipynb`、`docs/gpu-channels.md`、`docs/modal-setup.md`、`docs/kaggle-temp-render-channel.md`、`pipeline/modal_app.py`、`pipeline/__init__.py`、`tests/test_outframe_v4*.py`（版本号）、`CHANGELOG.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：除 Modal 超时外均为文档；超时只放宽上限，不改变计费单价（按实际运行时间计费）。历史文档（`v4.5.0-usage-issues.md`、`v4.6.0-requirements.md`、`v4.10.0-three-channel-requirements.md`、`2026-12-01-gpu-and-frame-qc.md`、`frame-qc-before-encode.md`）为当时记录，保持原样。三个渲染通道配置与调度顺序不变。回滚点：合并前的 `main`（v4.12.0，`88344c1`）。
+- **验收状态**：CI 等价环境全部测试通过；推送后 GitHub CI（ffmpeg 8）通过再合并。
+
 ### [2026-12-05 22:05] v4.16.1 修复：新版 ffmpeg 下成片色彩标记丢失
 - **更新时间**：2026-12-05 22:05（UTC+8）
 - **更新人**：Claude（顾朋同意推送后，GitHub CI 首次运行发现）
