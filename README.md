@@ -5,7 +5,13 @@
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/gavin-gu-oss/naked-eye-3d-pipeline/blob/main/notebooks/OutFrame_GG_Colab_Runner.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU post-production pipeline (**OutFrame-GG v4.16.4 — 720p analysis, SeedVR2 base plate, 1080p edge refinement, break-out depth cues, parametric frame engine with platform safe zones, three-platform render channels**). It is subject-agnostic: any animal or object that can be matted can break out of the frame. See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU post-production pipeline (**OutFrame-GG v4.17.0 — golden-sample regression bench, 720p analysis, SeedVR2 base plate, 1080p edge refinement, break-out depth cues, parametric frame engine with platform safe zones, three-platform render channels**). It is subject-agnostic: any animal or object that can be matted can break out of the frame. See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+
+## What's New in OutFrame-GG v4.17.0 (2026-12-06)
+
+- **Golden samples**: four fixed real source clips (3 core + 1 stress) form the regression set — 3D-25 (short light fur, paw lands on the frame: the "ghost paw" case), 3D-16 (long backlit fur), 3D-20 (dark fur, tiny reed wisps, fast head shake), plus 3D-10 (heavy foreground occlusion, report only). Videos stay on Google Drive and in the Modal volume under `/_golden/`; the repo keeps only [`golden/golden_samples.json`](golden/golden_samples.json) (names, sha256, what each clip tests, acceptance rules) and the baseline. See [golden/README.md](golden/README.md).
+- **`scripts/golden_bench.py`**: `verify` / `stage` the files by sha256, `plan` the renders (Modal first; Kaggle T4 only with `--approve-kaggle-t4`, never compared with an L40S baseline), `check` the outputs against the acceptance rules (0 ghost frames, ≤1 pop transition, pop inside the sample's window, 12D ≥ 8.5, …) and the frozen baseline, `freeze` a passing run as the new baseline. Exit code 1 on any core failure or regression, so it can gate a merge.
+- **Modal `--source-folder`**: pins the exact episode folder in the sources volume (e.g. `_golden/3D-25-G01-…`). Golden folders live under `/_golden/`, which the default top-level lookup never enters, so golden and production runs of the same episode can't pick up each other's folder or cache.
 
 ## What's New in OutFrame-GG v4.16.4 (2026-12-05)
 
@@ -169,8 +175,12 @@ naked-eye-3d-pipeline/
 │   └── v4.6.0-requirements.md                # v4.6.0 spec & frame-indexed repair design
 ├── notebooks/
 │   └── OutFrame_GG_Colab_Runner.ipynb        # One-click Colab formal batch runner (direct delivery)
+├── golden/
+│   ├── golden_samples.json                   # v4.17 golden set: files, sha256, what each clip tests, acceptance rules
+│   └── README.md                             # How to verify, render, check and freeze the golden baseline
 ├── scripts/
-│   └── outframe_render.py                    # OutFrame-GG unified CLI (stages 1-5, scheduler hooks, QC & repair)
+│   ├── outframe_render.py                    # OutFrame-GG unified CLI (stages 1-5, scheduler hooks, QC & repair)
+│   └── golden_bench.py                       # v4.17 golden regression bench (verify / stage / plan / check / freeze)
 └── tests/
     ├── test_outframe_v41.py                    # v4.1 API regression (P0-1 .. P1-5)
     ├── test_outframe_v44.py                    # v4.4 audit regression + auto-imports every later suite for CI
@@ -184,6 +194,8 @@ naked-eye-3d-pipeline/
     ├── test_outframe_v414.py                   # v4.14 720p analysis canvas & layered 1080p delivery
     ├── test_outframe_v415.py                   # v4.15 frame engine golden identity, safe zone & tone
     ├── test_outframe_v416.py                   # v4.16 SeedVR2, edge refinement, depth cues & approach trigger
+    ├── test_outframe_v4164.py                  # v4.16.4 contact-safe pop (no half-transparent "ghost paw")
+    ├── test_outframe_v417.py                   # v4.17 golden manifest, file checks, plan policy, acceptance & baseline
     └── data/overlay_golden_v414_720.npz        # Golden frames for the v4.15 identity test
 ```
 

@@ -351,7 +351,7 @@ class TestV413SpecAndCacheKeys(unittest.TestCase):
         self.assertEqual(k(720, 1280, True, "stage2"), k(720, 1280, False, "stage2"))
 
     def test_version(self):
-        self.assertEqual(r.PIPELINE_VERSION, "4.16.4")
+        self.assertEqual(r.PIPELINE_VERSION, "4.17.0")
 
 
 if __name__ == "__main__":
