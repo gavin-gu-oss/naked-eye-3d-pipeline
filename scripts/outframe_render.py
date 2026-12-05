@@ -2525,9 +2525,10 @@ APPROACH_SURGE_FRACTION = 0.6
 def approach_target(overlap_px, z_smooth, fps, z_frame, ramp_sec=POP_RAMP_SEC, touch_px=BORDER_TOUCH_PX,
                     surge=APPROACH_SURGE_FRACTION):
     """
-    v4.16.0 (pure): break out while the subject touches the frame AND moves toward the camera hardest. Among the
-    touching frames, the first one whose approach speed reaches `surge` x the peak speed sets the moment; the fade
-    completes there. Returns None when the subject never touches the frame (caller falls back).
+    v4.16.0 (pure): choose the approach in which the subject breaks out — among the frames where it touches the frame,
+    the first one whose approach speed reaches `surge` x the peak speed. Since v4.16.4 build_pop_schedule then moves
+    the start back to the beginning of that contact (contact_safe_pop_target), so the subject is already in front of
+    the frame the moment it touches it. Returns None when the subject never touches the frame (caller falls back).
     """
     if overlap_px is None or z_smooth is None:
         return None
@@ -2558,6 +2559,71 @@ def target_to_eased_pop(target, fps, ramp_sec=POP_RAMP_SEC):
             p = max(0.0, p - step)
         lin[i] = p
     return (lin * lin * (3.0 - 2.0 * lin)).astype(np.float32)
+
+
+CONTACT_PX = 300                  # v4.16.4: REF px of subject on the frame that already counts as contact
+
+
+def _ramp_frames(fps, ramp_sec):
+    return int(np.ceil(max(0.0, ramp_sec) * float(fps or 24.0)))
+
+
+def contact_safe_pop_target(target, overlap_px, fps, ramp_sec=POP_RAMP_SEC, contact_px=CONTACT_PX):
+    """
+    v4.16.4 (pure): the subject may only switch between "behind the frame" and "in front of the frame" while nothing
+    of it covers the frame. Otherwise a paw that is already over the frame jumps through it, and during the fade it
+    is drawn half-transparent (the "ghost paw").
+      - pop on: moved earlier so the fade completes before the contact run that the trigger fell into begins;
+      - pop off: delayed until the subject has fully left the frame.
+    Returns (adjusted int8 target, report dict).
+    """
+    t = np.asarray(target, dtype=np.int8).copy()
+    n = len(t)
+    if overlap_px is None or n == 0:
+        return t, {"enabled": False}
+    contact = np.asarray(overlap_px)[:n] >= contact_px
+    r = _ramp_frames(fps, ramp_sec)
+    moved_on, held_off = [], []
+    # rising edges
+    k = 0
+    while k < n:
+        if t[k] == 1 and (k == 0 or t[k - 1] == 0):
+            j_end = min(n, k + r + 1)                       # frames covered by the fade
+            hit = np.nonzero(contact[k:j_end])[0]
+            if hit.size:
+                c = k + int(hit[0])
+                while c > 0 and contact[c - 1]:
+                    c -= 1                                  # first frame of that contact run
+                new_on = max(0, c - r)
+                if new_on < k:
+                    t[new_on:k] = 1
+                    moved_on.append({"from": k, "to": new_on})
+        k += 1
+    # falling edges
+    k = 1
+    while k < n:
+        if t[k] == 0 and t[k - 1] == 1:
+            j_end = min(n, k + r + 1)
+            if contact[k - 1:j_end].any():
+                e = k
+                while e < n and (contact[e] or contact[max(0, e - 1)]):
+                    e += 1
+                if e > k:
+                    t[k:e] = 1
+                    held_off.append({"from": k, "to": e})
+                k = e
+                continue
+        k += 1
+    return t, {"enabled": True, "contact_px": contact_px, "moved_on": moved_on, "held_off": held_off}
+
+
+def ghost_frames(pop, overlap_px, contact_px=CONTACT_PX, lo=0.02, hi=0.98):
+    """Frames where the subject covers the frame while only partly popped (drawn semi-transparent)."""
+    if overlap_px is None:
+        return []
+    p = np.asarray(pop, dtype=np.float32)
+    ov = np.asarray(overlap_px)[:len(p)]
+    return [int(i) for i in np.nonzero((ov >= contact_px) & (p > lo) & (p < hi))[0]]
 
 
 def count_transitions(target):
@@ -2613,8 +2679,18 @@ def build_pop_schedule(z_cat, fps, manual_z, default_z, auto_depth, pop_t=None, 
         print(f"{tag} trigger '{trigger}' unavailable -> using '{fallback}'", flush=True)
         trigger = fallback
     target = candidates[trigger]
+    raw_ghosts = ghost_frames(target_to_eased_pop(target, fps, ramp_sec), overlap_px)
+    target, guard = contact_safe_pop_target(target, overlap_px, fps, ramp_sec)
     pop = target_to_eased_pop(target, fps, ramp_sec)
+    if overlap_px is not None:                        # contact from frame 0: no fade at all while touching
+        ov = np.asarray(overlap_px)[:len(pop)] >= CONTACT_PX
+        pop = np.where((np.asarray(target)[:len(pop)] == 1) & ov, 1.0, pop).astype(np.float32)
+    guard["ghost_frames_before"] = len(raw_ghosts)
+    guard["ghost_frames_after"] = len(ghost_frames(pop, overlap_px))
+    if guard.get("moved_on") or guard.get("held_off"):
+        print(f"[PROOF][POP-GUARD] pop moved so the subject never jumps through the frame: {guard}", flush=True)
     info = {
+        "contact_guard": guard,
         "pop_mode": trigger,
         "z_frame": round(float(z_frame), 4),
         "z_frame_mode": z_mode,
