@@ -14,6 +14,22 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-12-05 17:00] v4.13.0 升级：成片色彩修正 + 毛边/超分时序稳定 + 破框焦点转移
+- **更新时间**：2026-12-05 17:00（UTC+8）
+- **更新人**：Claude（按顾朋 2026-12-05 指令"在效果、质量和成片稳定性上做提升"实施）
+- **版本 / Commit**：`v4.13.0`（分支 `feat/v4.13.0-quality-stability`，基于 `88344c1`）
+- **更新内容**：
+  1. **成片色彩修正（`pipeline/delivery.py`、`scripts/plan_b_render_v4.py`）**：最终编码改 BT.709 矩阵 + 显式色彩标签 + `aq-mode=3`，修复手机端偏色（绿色明显发暗）。
+  2. **毛边时序稳定（新增 `pipeline/temporal.py`）**：`FlowAlphaStabilizer` 主体运动光流对齐上一帧 alpha，只在毛边过渡带混合，接入 Stage 5 合成循环。
+  3. **超分细节时序稳定（Stage 1）**：`stabilize_sr_detail` 稳定 Real-ESRGAN 细节层，减少 720p 源片超分后的毛发闪烁。
+  4. **破框焦点转移（`pipeline/overlays.py`）**：破框时窗内背景轻微虚化 + 压暗，强化立体感；`focus_pull` 可调或关闭。
+  5. **质检适配（`pipeline/qc.py`）**：焦点转移时保真度与清晰度按预期背景计算，评分口径不变。
+  6. **新配置键**：`focus_pull`、`temporal_alpha_flow`、`temporal_alpha_weight`、`sr_temporal`（均可在 `planb_config.json` 覆盖）。
+- **更新原因**：提升成片效果（立体感）、画质（色彩准确、超分闪烁）与稳定性（毛边闪烁）。源片改 720p 后 Real-ESRGAN 会常态运行，超分时序稳定随之变为必要。
+- **变更文件**：`pipeline/temporal.py`（新）、`pipeline/overlays.py`、`pipeline/qc.py`、`pipeline/delivery.py`、`pipeline/__init__.py`、`scripts/plan_b_render_v4.py`、`tests/test_plan_b_v413.py`（新）、`tests/test_plan_b_v41.py`、`tests/test_plan_b_v44.py`、`tests/test_plan_b_v47.py`、`tests/test_plan_b_v410.py`、`tests/test_plan_b_v412_planb_plus.py`、`README.md`、`SKILL.md`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：版本号与配置进入 `render_key`，已交付成片不会被静默复用为新版本；受保护集数规则不变。Stage 1–4 缓存仅在 Real-ESRGAN 实际运行的集数失效。三通道（Colab / Kaggle / Modal）配置不变，Modal 镜像按 `pipeline` 包整体打包，自动带上新模块。回滚点 `88344c1`。
+- **验收状态**：本机 CPU 全量回归 115 项通过（1 项按原设计跳过）；v4.12 / v4.13 同一合成测试集端到端 A/B 渲染通过（A、M1 两种框型）。**尚未在 GPU 上用真实猫片实跑**，建议先跑 `3D-08` 单集复核。
+
 ### [2026-12-01 14:45] v4.12.0 升级：Modal L40S 选卡策略 + 方案 B+ 三层质量闭环 + 最终质检结果图交付
 - **更新时间**：2026-12-01 14:45（UTC+8）
 - **更新人**：Gemini（按顾朋审定方案及 `docs/2026-12-01-gpu-and-frame-qc.md` 实施）

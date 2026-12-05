@@ -81,6 +81,12 @@ Plan B v4.10.0 continues the formal direct-delivery policy established in v4.9.0
   - **Item 10** (close-up face width `>=40%` and dual top/bottom pop-out) is downgraded to a **reference metric** (record actual face width + pop-out status: dual / single / none); final PASS/FAIL is governed by the remaining 10 items.
 - **High-CTR 3:4 Cover (`1080x1440`)**: Built from the best peak pop-out candidate with crisp eye catchlights, unmistakable 3D overhang shadow, and 4–8 character hook text that never covers the cat's face or ears.
 
+## v4.13.0 Quality & Stability Defaults
+
+- Final MP4 uses the BT.709 matrix with explicit colour tags (fixes phone colour shift of v4.12 and earlier).
+- `temporal_alpha_flow` (default on, weight `0.5`) smooths the fur edge band with object-motion flow; `sr_temporal` (default on) stabilizes Real-ESRGAN detail for 720p sources.
+- `focus_pull` (default `0.6`) softly defocuses and dims the in-window background during pop-out; set `0` per episode in `planb_config.json` to disable.
+
 ## Gotchas
 
 - **Avoid Third-Party CLI WebSockets**: Never rely on `google-colab-cli exec` for long GPU runs. Use the official Google Colab Web Notebook.

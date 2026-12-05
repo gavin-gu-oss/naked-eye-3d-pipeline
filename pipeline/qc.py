@@ -254,7 +254,7 @@ def detect_border_hard_cut_run(alpha_f32, border_mask, inner_thresh=0.65, outer_
 
 def analyze_frame_qc(idx, fps, alpha_f32, prev_alpha_f32, eff_a, border_mask, ov_px, prev_ov_px, obj_pop_w,
                      raw_bgr=None, comp_bgr=None, flow_warp_mae=None, birefnet_metrics=None,
-                     open_window_mask=None, flow_reliable=True, scene_cut=False):
+                     open_window_mask=None, flow_reliable=True, scene_cut=False, focus_ref_bgr=None):
     """Compute comprehensive deterministic per-frame QC metrics for frame `idx` (0..N-1)."""
     cur_bin = alpha_f32 > 0.5
     fg_area = int(cur_bin.sum())
@@ -292,14 +292,26 @@ def analyze_frame_qc(idx, fps, alpha_f32, prev_alpha_f32, eff_a, border_mask, ov
 
     border_hard_cut_px = detect_border_hard_cut_run(eff_a, border_mask) if obj_pop_w > 0.5 else 0
 
+    # v4.13.0: when the pop-moment focus pull softened the background on purpose, fidelity is measured against that
+    # intended background and sharpness on the composite with the focus pull undone (same semantics as pre-v4.13).
+    fid_ref = focus_ref_bgr if focus_ref_bgr is not None else raw_bgr
     open_window_mae = 0.0
-    if raw_bgr is not None and comp_bgr is not None and open_window_mask is not None and open_window_mask.any():
+    if fid_ref is not None and comp_bgr is not None and open_window_mask is not None and open_window_mask.any():
         open_window_mae = float(np.mean(np.abs(comp_bgr[open_window_mask].astype(np.float32) -
-                                               raw_bgr[open_window_mask].astype(np.float32))))
+                                               fid_ref[open_window_mask].astype(np.float32))))
 
     sharpness_var = 120.0
     if comp_bgr is not None:
-        sm = cv2.cvtColor(cv2.resize(comp_bgr, (270, 480), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        sharp_src = comp_bgr
+        if focus_ref_bgr is not None and raw_bgr is not None:
+            undo = np.clip(comp_bgr.astype(np.int16) + raw_bgr.astype(np.int16) - focus_ref_bgr.astype(np.int16),
+                           0, 255).astype(np.uint8)
+            if open_window_mask is not None:
+                sharp_src = comp_bgr.copy()
+                sharp_src[open_window_mask] = undo[open_window_mask]
+            else:
+                sharp_src = undo
+        sm = cv2.cvtColor(cv2.resize(sharp_src, (270, 480), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
         sharpness_var = float(cv2.Laplacian(sm, cv2.CV_64F).var())
 
     edge_band = (alpha_f32 > 0.05) & (alpha_f32 < 0.95)
@@ -323,6 +335,7 @@ def analyze_frame_qc(idx, fps, alpha_f32, prev_alpha_f32, eff_a, border_mask, ov
         "pop_weight": round(float(obj_pop_w), 4),
         "open_window_mae": round(float(open_window_mae), 4),
         "sharpness_var": round(float(sharpness_var), 2),
+        "focus_pull_active": bool(focus_ref_bgr is not None),
         "soft_edge_px": soft_edge_px,
     }
     if birefnet_metrics:

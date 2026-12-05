@@ -3,7 +3,14 @@
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/gavin-gu-oss/naked-eye-3d-pipeline/blob/main/notebooks/PlanB_Colab_Runner.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-End-to-end **Naked-Eye 3D** pet short-video production skill and cinema-grade GPU post-production pipeline (**Plan B v4.10.0 Formal Production — Three-Platform Render Channels & 8-Scheme Overlay Engine**). See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+End-to-end **Naked-Eye 3D** pet short-video production skill and cinema-grade GPU post-production pipeline (**Plan B v4.13.0 — Three-Platform Render Channels, 8-Scheme Overlay Engine, Temporal Stability & Focus Pull**). See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+
+## What's New in Plan B v4.13.0 (2026-12-05)
+
+- **Correct colours on phones**: the final MP4 is now converted with the BT.709 matrix and tagged `bt709` (earlier versions used ffmpeg's default BT.601 matrix untagged, so phones showed greens/reds noticeably darker). `aq-mode=3` reduces banding in shadows and black-bar edges.
+- **Fur-edge temporal stability** (`pipeline/temporal.py`, `temporal_alpha_flow`, `temporal_alpha_weight`): object-motion optical flow aligns the previous matte to the current frame and blends it only inside the soft fur band, so edges boil less while the cat walks toward the camera; solid interior and clean background are untouched.
+- **Super-resolution shimmer reduction** (`sr_temporal`): the Real-ESRGAN detail layer is averaged across frames on static pixels (720p sources run Real-ESRGAN every time).
+- **Pop-moment focus pull** (`focus_pull`, 0–1, default `0.6`): while the subject breaks out of the frame the in-window background softly defocuses and dims, adding depth-of-field and brightness separation cues. QC compares against the intended background, so the effect is not scored as a defect.
 
 ## What's New in Plan B v4.10.0 (2026-11-30)
 
@@ -51,6 +58,9 @@ Most AI naked-eye 3D videos bake borders into the video generator prompt, causin
 | `pop_allow_retreat` | Allow the subject to go back behind the frame (default `false`) |
 | `pop_ramp_sec` | Pop transition length (default `0.12`; `0` = instant) |
 | `sr_strength` | Real-ESRGAN vs bicubic blend `0`..`1` (default `0.7`; `0` = no SR model) |
+| `sr_temporal` | Stabilize the Real-ESRGAN detail layer across frames (default `true`) |
+| `temporal_alpha_flow` / `temporal_alpha_weight` | Object-motion flow smoothing of the fur edge band (default `true` / `0.5`) |
+| `focus_pull` | Pop-moment background defocus + dim strength `0`..`1` (default `0.6`; `0` = off) |
 | `loudnorm_enabled` / `target_lufs` | Unified loudness normalization (default `true` / `-16.0`) |
 | `composite_linear` | Composite in linear light (default `false`, for A/B comparison) |
 | `qc_min_pop_px` / `qc_min_pop_frame_px` / `qc_min_pop_sec` | Real pop-out thresholds (defaults `4000` / `1500` / `0.5`) |
@@ -81,7 +91,8 @@ naked-eye-3d-pipeline/
 │   ├── matting.py                            # Stage 3.5 BiRefNet independent cross-check & lazy SAM2 anomaly relocator
 │   ├── qc.py                                 # RAFT/DIS optical flow, 12D S/A/B/C/D veto-first scorecard & review sheets
 │   ├── repair.py                             # Span merging, auto-repair planner, rollback guard & repair_history.jsonl
-│   ├── delivery.py                           # -16 LUFS audio graph, 3:4 cover scoring & atomic promotion
+│   ├── temporal.py                           # v4.13 fur-edge flow stabilizer & SR detail stabilization
+│   ├── delivery.py                           # -16 LUFS audio graph, BT.709 final encode, 3:4 cover & atomic promotion
 │   └── modal_app.py                          # Modal Serverless 3rd render channel (L4 GPU, 3 Volumes, $30/mo cap)
 ├── drivers/
 │   ├── modal-run-batch.py                    # Modal batch submit/poll/download driver & spend gate

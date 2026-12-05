@@ -109,6 +109,7 @@ from pipeline.delivery import (  # noqa: E402
     atomic_promote,
     build_audio_args,
     build_cover_windows,
+    final_video_encode_args,
     pick_bgm_track,
     score_cover_crops,
 )
@@ -121,7 +122,9 @@ from pipeline.matting import (  # noqa: E402
     unload_repair_models,
 )
 from pipeline.overlays import (  # noqa: E402
+    FOCUS_PULL_DEFAULT,
     B2_BAR_W,
+    focus_pull_schedule,
     B2_BAR_XS,
     F1_SCREEN,
     F2_WINDOW,
@@ -156,6 +159,12 @@ from pipeline.qc import (  # noqa: E402
     render_qc_summary_card,
     score_frame_12d,
     summarize_frame_qc,
+)
+from pipeline.temporal import (  # noqa: E402
+    TEMPORAL_ALPHA_FLOW_DEFAULT,
+    TEMPORAL_ALPHA_WEIGHT,
+    FlowAlphaStabilizer,
+    stabilize_sr_detail,
 )
 from pipeline.repair import (  # noqa: E402
     GPU_FIX_ACTIONS,
@@ -979,6 +988,10 @@ def resolve_episode_spec(ep, fdir, cli_source_override=None):
         "pop_allow_retreat": bool(cfg.get("pop_allow_retreat", False)),
         "pop_ramp_sec": float(cfg.get("pop_ramp_sec", POP_RAMP_SEC)),
         "sr_strength": float(cfg.get("sr_strength", DEFAULT_SR_STRENGTH)),
+        "sr_temporal": bool(cfg.get("sr_temporal", True)),
+        "temporal_alpha_flow": bool(cfg.get("temporal_alpha_flow", TEMPORAL_ALPHA_FLOW_DEFAULT)),
+        "temporal_alpha_weight": float(cfg.get("temporal_alpha_weight", TEMPORAL_ALPHA_WEIGHT)),
+        "focus_pull": float(np.clip(float(cfg.get("focus_pull", FOCUS_PULL_DEFAULT)), 0.0, 1.0)),
         "composite_linear": bool(cfg.get("composite_linear", False)),
         "qc_min_pop_px": int(cfg.get("qc_min_pop_px", QC_MIN_POP_PEAK_PX)),
         "qc_min_pop_frame_px": int(cfg.get("qc_min_pop_frame_px", QC_POP_FRAME_PX)),
@@ -1493,7 +1506,8 @@ def plan_stage1(probe, sr_strength):
     return "realesrgan"
 
 
-def stage1_prepare_video(in_mp4, out_1080_mp4, probe, sr_strength=DEFAULT_SR_STRENGTH, sr_batch_size=SR_BATCH_SIZE):
+def stage1_prepare_video(in_mp4, out_1080_mp4, probe, sr_strength=DEFAULT_SR_STRENGTH, sr_batch_size=SR_BATCH_SIZE,
+                         sr_temporal=True):
     """Returns (working_video_path, fps, frames, first_bgr, sr_info)."""
     mode = plan_stage1(probe, sr_strength)
     fps = probe["fps"] or 24.0
@@ -1539,6 +1553,7 @@ def stage1_prepare_video(in_mp4, out_1080_mp4, probe, sr_strength=DEFAULT_SR_STR
     first_bgr, idx = None, 0
     t_sr = 0.0
     batch_sz = max(1, int(sr_batch_size))
+    sr_state = {"detail": None, "base": None}
 
     def _run_sr_batch(bgr_batch):
         nonlocal batch_sz
@@ -1553,9 +1568,21 @@ def stage1_prepare_video(in_mp4, out_1080_mp4, probe, sr_strength=DEFAULT_SR_STR
         out = blend_sr_with_bicubic(sr, bic, sr_strength).clamp(0, 1)
         y0, x0 = (nh - TARGET_H) // 2, (nw - TARGET_W) // 2
         out = out[:, :, y0:y0 + TARGET_H, x0:x0 + TARGET_W]
-        out_np = (out.permute(0, 2, 3, 1).cpu().numpy() * 255.0 + 0.5).astype(np.uint8)
-        del t, sr, bic, out
-        return [cv2.cvtColor(out_np[k], cv2.COLOR_RGB2BGR) for k in range(out_np.shape[0])]
+        if not sr_temporal:
+            out_np = (out.permute(0, 2, 3, 1).cpu().numpy() * 255.0 + 0.5).astype(np.uint8)
+            del t, sr, bic, out
+            return [cv2.cvtColor(out_np[k], cv2.COLOR_RGB2BGR) for k in range(out_np.shape[0])]
+        # v4.13.0: stabilize the SR detail layer (blend - bicubic base) across frames on static pixels.
+        base = bic.clamp(0, 1)[:, :, y0:y0 + TARGET_H, x0:x0 + TARGET_W]
+        out_f = out.permute(0, 2, 3, 1).cpu().numpy() * 255.0
+        base_f = base.permute(0, 2, 3, 1).cpu().numpy() * 255.0
+        del t, sr, bic, out, base
+        res = []
+        for k in range(out_f.shape[0]):
+            stab, sr_state["detail"], sr_state["base"] = stabilize_sr_detail(
+                out_f[k], base_f[k], sr_state["detail"], sr_state["base"])
+            res.append(cv2.cvtColor(np.clip(stab + 0.5, 0, 255).astype(np.uint8), cv2.COLOR_RGB2BGR))
+        return res
 
     try:
         with torch.no_grad():
@@ -1611,6 +1638,7 @@ def stage1_prepare_video(in_mp4, out_1080_mp4, probe, sr_strength=DEFAULT_SR_STR
         del sr_model
     free_vram()
     info = {"mode": "realesrgan_x2_bicubic_blend" if mode == "realesrgan" else "resize_only",
+            "sr_temporal": bool(sr_temporal) if mode == "realesrgan" else False,
             "strength": round(float(sr_strength), 3) if mode == "realesrgan" else 0.0,
             "source_resolution": f"{probe['width']}x{probe['height']}",
             "sr_ms_per_frame": round(1000 * t_sr / max(1, idx), 1) if mode == "realesrgan" else None}
@@ -2237,14 +2265,19 @@ def stage_cache_keys(spec, matting_engine):
       - Changing sr_strength invalidates Stages 1-4; changing matting_engine invalidates Stages 3/3.5/4 only.
     """
     probe = spec.get("probe") or {}
-    s1 = _hash_dict({
+    s1_payload = {
         "v": "4.10.0",
         "source_sha256": spec.get("source_sha256"),
         "sr_strength": round(float(spec.get("sr_strength", DEFAULT_SR_STRENGTH)), 4),
         "stage1_mode": plan_stage1(probe, spec.get("sr_strength", DEFAULT_SR_STRENGTH)) if probe else "unknown",
         "esrgan_url": PINNED_DEPS["esrgan_url"],
         "esrgan_sha256": PINNED_DEPS.get("esrgan_sha256"),
-    })
+    }
+    # v4.13.0: SR detail temporal stabilization changes Stage 1 output only when Real-ESRGAN actually runs, so the
+    # key changes only for those sources (native 1080p / resize-only caches stay valid).
+    if probe and s1_payload["stage1_mode"] == "realesrgan":
+        s1_payload["sr_temporal"] = bool(spec.get("sr_temporal", True))
+    s1 = _hash_dict(s1_payload)
     s2 = _hash_dict({
         "stage1": s1,
         "birefnet_repo": PINNED_DEPS["birefnet_repo"],
@@ -2320,7 +2353,7 @@ def _exec_stage1(job):
     ts = time.time()
     out_mp4 = os.path.join(cache_dir, "stage1_1080.mp4")
     work_video, fps, n_frames, first_bgr, sr_info = stage1_prepare_video(
-        spec["source_video"], out_mp4, probe, spec["sr_strength"]
+        spec["source_video"], out_mp4, probe, spec["sr_strength"], sr_temporal=spec.get("sr_temporal", True)
     )
     assert n_frames == probe["frames"], f"ABORT: Stage 1 produced {n_frames} frames, source has {probe['frames']}."
     ok_w = cv2.imwrite(first_png, first_bgr, [int(cv2.IMWRITE_PNG_COMPRESSION), 1])
@@ -2657,6 +2690,10 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
         ramp_sec=spec["pop_ramp_sec"], allow_retreat=spec["pop_allow_retreat"],
         trigger=spec["pop_trigger"], z_p90=z_p90, overlap_px=overlap_pre)
 
+    focus_sched = focus_pull_schedule(obj_pop, fps)
+    focus_strength = float(spec.get("focus_pull", FOCUS_PULL_DEFAULT))
+    print(f"[PROOF][FOCUS-PULL] strength={focus_strength:.2f} peak={float(focus_sched.max()) if len(focus_sched) else 0:.2f}",
+          flush=True)
     fixes_by_frame, fixes_meta = load_frame_fixes(fdir, n_frames, explicit_path=job.get("frame_fixes_path"))
     if fixes_meta["fixed_frames"]:
         print(f"[PROOF][FRAME-FIXES] {ep}: loaded {fixes_meta['rule_count']} rule(s) covering "
@@ -2672,8 +2709,8 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
     ff_cmd = ["ffmpeg", "-y", "-v", "warning", "-f", "rawvideo", "-vcodec", "rawvideo",
               "-s", f"{TARGET_W}x{TARGET_H}", "-pix_fmt", "bgr24", "-r", f"{fps:.6f}", "-i", "-"]
     ff_cmd += a_inputs + a_filter + a_map
-    ff_cmd += ["-c:v", "libx264", "-crf", "17", "-preset", "slow", "-g", "48", "-keyint_min", "24", "-pix_fmt", "yuv420p",
-               "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", stage["mp4"]]
+    ff_cmd += final_video_encode_args()
+    ff_cmd += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", stage["mp4"]]
 
     overlay = build_static_overlay(tech, bar_ratio=bar_ratio)
     open_window_mask = overlay["Fa"] <= 1e-3
@@ -2681,11 +2718,16 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
     flow_engine = OpticalFlowEngine(prefer_raft=(run_mode != "cpu_patch")) if use_optical_flow else None
     biref_cache = {}
 
+    stab_holder = {"last": None}
+
     def _run_composite_pass(active_matte, compute_flow=True, encode_mp4=True):
         best_win = [None, None, None]
         cap_up = cv2.VideoCapture(work_video)
         proc = subprocess.Popen(ff_cmd, stdin=subprocess.PIPE) if encode_mp4 else None
         prev_keep = prev_alpha = prev_sig = prev_ov_px = prev_raw = None
+        alpha_stab = (FlowAlphaStabilizer(weight=spec.get("temporal_alpha_weight", TEMPORAL_ALPHA_WEIGHT))
+                      if spec.get("temporal_alpha_flow", TEMPORAL_ALPHA_FLOW_DEFAULT) else None)
+        stab_holder["last"] = alpha_stab
         ej, ov_frames, qc_recs, thumbs = [], [], [], []
         applied_log = {}
         written_cnt = 0
@@ -2710,15 +2752,18 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                         pop_w = pop_ovr
                 elif not is_auto_overridden:
                     alpha_f32 = stabilize_alpha(alpha_f32, prev_alpha, sig, prev_sig)
+                    if alpha_stab is not None and prev_raw is not None:
+                        alpha_f32, _ = alpha_stab(prev_raw, fr, prev_alpha, alpha_f32)
                 if prev_alpha is not None and pop_w > 0.5:
                     band = (alpha_f32 > 0.05) & (alpha_f32 < 0.95)
                     if band.any():
                         ej.append(float(np.mean(np.abs(alpha_f32[band] - prev_alpha[band]))))
-                comp, _, eff_a, ov_px = composite_depth_3d(
+                comp, _, eff_a, ov_px, focus_ref = composite_depth_3d(
                     fr, alpha_f32, None, tech, z_thresh, border_mask=border_mask,
                     obj_pop_weight=pop_w, overlay=overlay, linear=spec["composite_linear"],
                     return_overlap_px=True, pop_region_mask=pop_region_mask,
-                    shadow_dir=shadow_dir, bar_ratio=bar_ratio)
+                    shadow_dir=shadow_dir, bar_ratio=bar_ratio,
+                    focus_pull=focus_strength, focus_weight=float(focus_sched[i]), return_background=True)
                 applied_c = []
                 if frame_rules:
                     comp, applied_c = apply_frame_comp_fixes(i, comp, frame_rules, fdir)
@@ -2746,7 +2791,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                     i, fps, alpha_f32, prev_alpha, eff_a, border_mask, ov_px, prev_ov_px, pop_w,
                     raw_bgr=fr, comp_bgr=comp, flow_warp_mae=fw_mae,
                     birefnet_metrics=b_metrics, open_window_mask=open_window_mask,
-                    flow_reliable=fw_reliable, scene_cut=fw_scene_cut,
+                    flow_reliable=fw_reliable, scene_cut=fw_scene_cut, focus_ref_bgr=focus_ref,
                 )
                 qc_recs.append(rec)
                 thumbs.append(cv2.resize(comp, (REVIEW_THUMB_W, REVIEW_THUMB_H), interpolation=cv2.INTER_AREA))
@@ -2867,11 +2912,13 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                         cand_a = refine_alpha(cand_a)[0]
                     if pop_ovr is not None:
                         pop_w_f = pop_ovr
-                    cand_comp, _, cand_eff_a, cand_ov_px = composite_depth_3d(
+                    cand_comp, _, cand_eff_a, cand_ov_px, cand_focus_ref = composite_depth_3d(
                         raw_fr, cand_a, None, tech, z_thresh, border_mask=border_mask,
                         obj_pop_weight=pop_w_f, overlay=overlay, linear=spec["composite_linear"],
                         return_overlap_px=True, pop_region_mask=pop_region_mask,
                         shadow_dir=shadow_dir, bar_ratio=bar_ratio,
+                        focus_pull=focus_strength, focus_weight=float(focus_sched[f_idx]),
+                        return_background=True,
                     )
                     cand_fw = None
                     cand_fw_rel = True
@@ -2898,7 +2945,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                         f_idx, fps, cand_a, prev_a, cand_eff_a, border_mask, cand_ov_px, prev_ov, pop_w_f,
                         raw_bgr=raw_fr, comp_bgr=cand_comp, flow_warp_mae=cand_fw,
                         birefnet_metrics=cand_b, open_window_mask=open_window_mask,
-                        flow_reliable=cand_fw_rel, scene_cut=cand_fw_cut,
+                        flow_reliable=cand_fw_rel, scene_cut=cand_fw_cut, focus_ref_bgr=cand_focus_ref,
                     )
                     cand_sc = score_frame_12d(cand_rec, profile=profile)
 

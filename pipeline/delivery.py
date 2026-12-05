@@ -21,6 +21,25 @@ COVER_H = 1440
 COVER_OFFSETS = list(range(0, TARGET_H - COVER_H + 1, 40))
 
 
+def final_video_encode_args(crf=17, preset="slow"):
+    """
+    v4.13.0 final H.264 video encode arguments for the delivered 1080x1920 MP4.
+
+    Before v4.13.0 the raw bgr24 frames were converted to YUV with ffmpeg's default BT.601 matrix and the file was
+    left untagged. Phones and the Xiaohongshu player treat untagged HD video as BT.709, so every finished video
+    displayed with shifted colours (a #30C050 green came back as ~#22A94B: greens/reds noticeably darker).
+    Now the conversion uses the BT.709 matrix (limited range) and the stream carries explicit BT.709 tags.
+    aq-mode=3 biases bits towards dark flat areas, reducing banding in drop shadows and black-bar edges.
+    """
+    return [
+        "-vf", "scale=out_color_matrix=bt709:out_range=tv",
+        "-c:v", "libx264", "-crf", str(crf), "-preset", preset, "-g", "48", "-keyint_min", "24",
+        "-x264-params", "aq-mode=3",
+        "-pix_fmt", "yuv420p",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+    ]
+
+
 def pick_bgm_track(bgm_dir, ep, ep_seed):
     if not bgm_dir or not os.path.isdir(bgm_dir):
         return None

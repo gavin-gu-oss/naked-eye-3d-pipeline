@@ -443,12 +443,67 @@ def clean_border_alpha(eff_a, region, low=0.12, high=0.28):
     return out.astype(np.float32)
 
 
+FOCUS_PULL_DEFAULT = 0.6          # [focus_pull] 0 = off, 1 = strongest; scaled by the eased pop weight per frame
+FOCUS_PULL_SIGMA_MAX = 5.0        # px at 1080x1920 when focus_pull * pop == 1
+FOCUS_PULL_DIM_MAX = 0.10         # background brightness reduction when focus_pull * pop == 1
+
+
+def focus_pull_schedule(pop_weights, fps, ramp_sec=0.4):
+    """
+    Smooth per-frame focus-pull weights from the (fast, 0.12 s) pop schedule: a centered raised-cosine moving
+    average, so the background starts softening slightly before the break-out and never snaps between frames.
+    Pure function; returns float32 array in [0, 1] of the same length.
+    """
+    p = np.clip(np.asarray(pop_weights, dtype=np.float32), 0.0, 1.0)
+    n = int(round(max(0.0, float(ramp_sec)) * float(fps or 24.0)))
+    if n < 2 or p.size < 2:
+        return p
+    k = np.hanning(n + 2)[1:-1].astype(np.float32)
+    k /= k.sum()
+    pad = len(k) // 2
+    padded = np.pad(p, (pad, len(k) - 1 - pad), mode="edge")
+    return np.clip(np.convolve(padded, k, mode="valid"), 0.0, 1.0).astype(np.float32)
+
+
+def focus_pull_background(frame_bgr, alpha_f32, amount, sigma_max=FOCUS_PULL_SIGMA_MAX, dim_max=FOCUS_PULL_DIM_MAX):
+    """
+    v4.13.0 pop-moment focus pull: defocus and slightly dim everything that is NOT the subject, so the cat reads as
+    being in front of the frame (depth-of-field + brightness separation cues).
+      - Subject-excluded normalized convolution: blur(scene * (1-a)) / blur(1-a), so fur colour never bleeds into the
+        blurred background (no halo around ears/whiskers).
+      - Computed at half resolution (the result is a blur anyway).
+      - Returns float32 BGR; pixels with alpha == 1 are returned unchanged.
+    """
+    amt = float(np.clip(amount, 0.0, 1.0))
+    scene = frame_bgr.astype(np.float32)
+    if amt <= 0.01:
+        return scene
+    h, w = alpha_f32.shape
+    a = np.clip(alpha_f32.astype(np.float32), 0.0, 1.0)
+    wbg = 1.0 - a
+    hw, hh = w // 2, h // 2
+    s_half = cv2.resize(scene * wbg[:, :, None], (hw, hh), interpolation=cv2.INTER_AREA)
+    w_half = cv2.resize(wbg, (hw, hh), interpolation=cv2.INTER_AREA)
+    sig = max(0.3, sigma_max * amt / 2.0)
+    num = cv2.GaussianBlur(s_half, (0, 0), sig)
+    den = cv2.GaussianBlur(w_half, (0, 0), sig)[:, :, None]
+    blurred_half = num / np.maximum(den, 1e-3)
+    blurred = cv2.resize(blurred_half, (w, h), interpolation=cv2.INTER_LINEAR)
+    # Where there is no background support at all (deep inside the subject) fall back to the original pixel.
+    support = cv2.resize(np.clip(den[:, :, 0] * 8.0, 0.0, 1.0), (w, h), interpolation=cv2.INTER_LINEAR)[:, :, None]
+    blurred = blurred * support + scene * (1.0 - support)
+    target = blurred * (1.0 - dim_max * amt)
+    mix = (amt * wbg)[:, :, None]
+    return scene + mix * (target - scene)
+
+
 def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_rgba=None, border_mask=None,
                        obj_pop_weight=None, decontaminate=True, overlay=None, linear=False,
                        return_overlap_px=False, pop_region_mask=None,
                        shadow_dir=DEFAULT_SHADOW_DIR, bar_ratio=None,
                        border_alpha_gate=True, border_alpha_low=0.12, border_alpha_high=0.28,
-                       decontam_min_alpha=0.25):
+                       decontam_min_alpha=0.25, focus_pull=0.0, focus_weight=None,
+                       return_background=False):
     """
     3-layer RGBA compositing with v4.10.0 8-scheme overlays, dual-layer physical shadow,
     border alpha clean gate (prevents hazy leaks in black bars), and optional localized pop_region_mask.
@@ -483,6 +538,9 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
     border_overlap_ratio = overlap_px / float(border_px) if border_px else 0.0
 
     scene = frame_bgr.astype(np.float32)
+    fw_src = focus_weight if focus_weight is not None else obj_pop_weight
+    fp_amt = float(focus_pull) * (float(fw_src) if fw_src is not None else 0.0)
+    bg_scene = focus_pull_background(frame_bgr, alpha_f32, fp_amt) if fp_amt > 0.01 else scene
     pop_drive = min(1.0, border_overlap_ratio * 5.0)
     O = apply_dual_layer_shadow(O, eff_a, tech, pop_drive, shadow_dir=shadow_dir)
 
@@ -502,11 +560,16 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
     fa3, ea3 = Fa[:, :, None], eff_a[:, :, None]
     if linear:
         s_l, o_l, f_l = _to_linear(scene), _to_linear(O), _to_linear(fg)
+        s_l = _to_linear(bg_scene) if bg_scene is not scene else s_l
         mixed = _to_srgb(f_l * ea3 + (1.0 - ea3) * (s_l * (1.0 - fa3) + o_l * fa3))
     else:
-        mixed = fg * ea3 + (1.0 - ea3) * (scene * (1.0 - fa3) + O * fa3)
-    out = np.where(region[:, :, None], mixed, scene)
+        mixed = fg * ea3 + (1.0 - ea3) * (bg_scene * (1.0 - fa3) + O * fa3)
+    out = np.where(region[:, :, None], mixed, bg_scene)
     out = np.clip(out + 0.5, 0, 255).astype(np.uint8)
+    res = (out, border_overlap_ratio, eff_a)
     if return_overlap_px:
-        return out, border_overlap_ratio, eff_a, overlap_px
-    return out, border_overlap_ratio, eff_a
+        res = res + (overlap_px,)
+    if return_background:
+        # None when focus pull was inactive: QC then compares against the raw frame exactly as before v4.13.
+        res = res + ((np.clip(bg_scene + 0.5, 0, 255).astype(np.uint8) if bg_scene is not scene else None),)
+    return res
