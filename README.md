@@ -5,7 +5,12 @@
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/gavin-gu-oss/naked-eye-3d-pipeline/blob/main/notebooks/OutFrame_GG_Colab_Runner.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU post-production pipeline (**OutFrame-GG v4.16.0 — 720p analysis, SeedVR2 base plate, 1080p edge refinement, break-out depth cues, parametric frame engine with platform safe zones, three-platform render channels**). It is subject-agnostic: any animal or object that can be matted can break out of the frame. See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU post-production pipeline (**OutFrame-GG v4.16.2 — 720p analysis, SeedVR2 base plate, 1080p edge refinement, break-out depth cues, parametric frame engine with platform safe zones, three-platform render channels**). It is subject-agnostic: any animal or object that can be matted can break out of the frame. See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+
+## What's New in OutFrame-GG v4.16.2 (2026-12-05)
+
+- **v4.16.2**: documentation brought up to date (architecture, project tree, Colab runner, GPU channel and Modal guides); Modal render functions get a 2-hour timeout because SeedVR2 adds GPU time per episode.
+- **v4.16.1**: final MP4 keeps its BT.709 colour tags on ffmpeg 7/8 (tags are set on the frames and written into the H.264 stream).
 
 ## What's New in OutFrame-GG v4.16.0 (2026-12-05)
 
@@ -44,19 +49,24 @@ End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU 
 - **8 Consolidated Overlay Schemes + Dual-Layer Physical Shadow**: Expands `VALID_TECHS` to `A / F1 / F2 / G1 / M1 / FL / TP / B2` (25-episode `KNOWN_PRESETS` unchanged), adds optional `bar_ratio` and `shadow_dir` (`bottom_right` | `bottom_left` | `bottom`), auto-defaults `B2` to `pop_trigger="border_touch"`, and upgrades all non-`A` schemes to dual-layer contact + depth-scaled drop shadows.
 - **Formal Direct-Delivery & On-Demand Full-Frame QC**: Routine batches output finished MP4 deliverables directly (`--no-export-review-sheets`); full-frame numbered review sheets (`sheet_01`–`sheet_06`) are exported on demand (`--export-review-sheets`) only when a finished video fails visual review.
 
-## What Makes OutFrame-GG v4.10 Different
+## What Makes OutFrame-GG Different
 
 Most AI naked-eye 3D videos bake borders into the video generator prompt, causing warped bars, flickering edges, and blurry compression. OutFrame-GG strictly separates **clean borderless generation (Block A)** from **lossless GPU 3D compositing + 100% all-frame cross-verified QC & auto-repair (Block B)**. **NVIDIA L4 is the minimum** for full renders (pure CPU `--patch-frames` requires 0 GPU).
 
-1. **6-Module `pipeline/` Architecture + Quality Profiles (v4.7)**:
-   - Clean separation across `pipeline/config.py`, `pipeline/overlays.py`, `pipeline/matting.py`, `pipeline/qc.py`, `pipeline/repair.py`, and `pipeline/delivery.py` while keeping `scripts/outframe_render.py` 100% backward-compatible as unified CLI entry.
+0. **Three-Layer Composite at Two Resolutions (v4.14–v4.16)**:
+   - Every frame is split into a base plate, a virtual frame layer and a matted subject layer. Matting, verification, depth, compositing, 12D QC and auto-repair run on a 720x1280 analysis canvas; the deliverable is rebuilt once at 1080x1920 from a SeedVR2 base plate (Stage 1b), a guided-upsampled matte whose edge band is re-estimated at 1080p by ViTMatte, and a natively drawn 1080p frame.
+   - One parametric frame engine (core `A` `M1` `G1` `TP`, optional `F1` `FL` `F2`, special `B2`) with platform safe zones and adaptive tone; break-out depth cues (parallax, light wrap, motion-matched matte, frame recoil) and the `approach` pop trigger.
+1. **Modular `pipeline/` Architecture + Quality Profiles (v4.7+)**:
+   - Clean separation across `pipeline/config.py`, `overlays.py`, `matting.py`, `qc.py`, `repair.py`, `delivery.py`, `temporal.py`, `upscale.py`, `seedvr2.py`, `edge_refine.py` and `cues.py`, while keeping `scripts/outframe_render.py` backward-compatible as the unified CLI entry.
    - Externalized quality profiles: `profiles/standard.json` (10s, max 3 auto-repair rounds) and `profiles/premium.json` (20s, max 5 rounds, lazy SAM2 enabled).
 2. **Stage-Isolated Subprocesses + O(1)-RAM Disk Cache (v4.5+)**:
    - Each heavy stage runs in its own child subprocess (`--run-stage stage1..stage5`), so the OS reclaims **100% of host RAM, GPU VRAM, and CUDA allocator fragmentation** between stages and across episodes without hard-splitting clips into 50-frame chunks.
    - Completed stages (`stage1`..`stage4`) are cached by input fingerprint under `{cache_dir}/{ep}/`. Failed episodes preserve their cache so `--only-failed` resumes immediately without re-running GPU stages.
    - **On-Demand Depth Skipping (v4.7)**: Automatically skips Stage 4 Video-Depth-Anything when `pop_t`, `pop_frame_start`, or `pop_trigger="border_touch"` is configured.
 3. **Production vs. Verification Model Separation + RAFT Optical Flow (v4.7)**:
+   - **Stage 1b (Base Plate)**: [SeedVR2](https://github.com/ByteDance-Seed/SeedVR) through the pinned [ComfyUI-SeedVR2_VideoUpscaler](https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler) CLI `f736211` (Apache-2.0), low-frequency anchored to the source; Real-ESRGAN x2plus as the fast engine.
    - **Stage 3 (Production)**: [pq-yang/MatAnyone2](https://github.com/pq-yang/MatAnyone2) `0079197` streaming lossless PNG mattes (`DiskMatteSource`, O(1) RAM).
+   - **Stage 5 (1080p Edge Refinement)**: [ViTMatte](https://huggingface.co/hustvl/vitmatte-base-composition-1k) `bf486d0` (Apache-2.0) re-estimates the matte edge band at delivery resolution on GPU runs.
    - **Stage 3.5 (Independent Verification)**: [ZhengPeng7/BiRefNet](https://github.com/zhengpeng7/birefnet) `1024x1024` FP16 batched cross-check (`--birefnet-verify`, 0 new pip deps) catching persistent missing thin parts & background false positives.
    - **Optical-Flow Temporal Audit**: `torchvision.models.optical_flow.raft_small` in native **FP32** on CUDA GPU (0 new pip deps, avoiding cuDNN `grid_sample` FP16/FP32 mismatch; CPU fallback: OpenCV `DISOpticalFlow`) with on-demand forward-backward occlusion & scene-cut verification.
 4. **12-Dimension S/A/B/C/D Veto-First Scorecard & 100% Numbered Review Pack (v4.7)**:
@@ -64,8 +74,8 @@ Most AI naked-eye 3D videos bake borders into the video generator prompt, causin
 5. **Auto-Repair Closed Loop (`--auto-repair`) & Frame-Indexed Manual Patch (`--patch-frames`)**:
    - `--auto-repair` runs a fast in-memory preview audit first (no redundant intermediate MP4 encode), merges contiguous anomaly spans, escalates repairs across rounds (unified `refine_alpha` baseline, dual-neighbor optical-flow non-degradation + anti-BiRefNet self-verification rollback guard, optional lazy `--enable-sam2` with VRAM unloading), logs every attempt to `{ep}-repair-history.jsonl`, and **encodes the final MP4 only once**.
    - Manual `frame_fixes.json` + `--patch-frames` + `--export-review-cache` allows instant CPU-only targeted edits on exact frame indices without re-running Stage 1–4.
-6. **Technique Consolidation (`A / F1 / F2`) + Localized `pop_region` + Unified `-16 LUFS` Audio**:
-   - Crisp `1080x1920` overlays (`A`, `F1`, `F2`) with optional `pop_region` (`all` | `top_only` | `bottom_only`), `-16 LUFS` loudnorm + `-3 dB` hard limiter (`True Peak <= -1.0 dBTP` after AAC), and strict hard QC + atomic delivery.
+6. **Localized `pop_region` + Unified `-16 LUFS` Audio + BT.709 Delivery**:
+   - Optional `pop_region` (`all` | `top_only` | `bottom_only`), `-16 LUFS` loudnorm + `-3 dB` hard limiter (`True Peak <= -1.0 dBTP` after AAC), BT.709 final encode with explicit colour tags, strict hard QC and atomic delivery. No sound effects are added at the break-out.
 
 ### `outframe_config.json` keys (all optional)
 
@@ -87,7 +97,7 @@ Most AI naked-eye 3D videos bake borders into the video generator prompt, causin
 | `sr_model` | SeedVR2 tier: `auto` (by VRAM, default), `7b_fp16`, `3b_fp16`, `3b_q8` |
 | `sr_batch` | SeedVR2 frames per batch (4n+1; default by tier) |
 | `sr_strength` | Stage 1b base plate: SR vs bicubic blend `0`..`1` (default `1.0` for SeedVR2, `0.7` for Real-ESRGAN; `0` = plain bicubic, chosen explicitly) |
-| `sr_temporal` | Stabilize the Real-ESRGAN detail layer across frames (default `true`) |
+| `sr_temporal` | Stabilize the super-resolution detail layer across frames, SeedVR2 or Real-ESRGAN (default `true`) |
 | `temporal_alpha_flow` / `temporal_alpha_weight` | Object-motion flow smoothing of the soft edge band (default `true` / `0.5`) |
 | `focus_pull` | Pop-moment background defocus + dim strength `0`..`1` (default `0.6`; `0` = off) |
 | `edge_refine` | 1080p ViTMatte edge refinement: `auto` (GPU runs, default), `on` (requires GPU), `off` |
@@ -119,48 +129,64 @@ naked-eye-3d-pipeline/
 ├── requirements.txt                          # Mirrors PINNED_PIP_PKGS (tests enforce it)
 ├── .github/workflows/cpu-regression.yml      # CPU regression on every push
 ├── models/
-│   └── model_lock.json                       # Unified model version lock & optional SHA256 checks
+│   └── model_lock.json                       # Model version lock (MatAnyone2, BiRefNet, VDA, SeedVR2 CLI, ViTMatte, ...)
 ├── profiles/
 │   ├── standard.json                         # 10s standard profile (12D weights/thresholds, max 3 repair rounds)
 │   └── premium.json                          # 20s premium profile (stricter thresholds, max 5 rounds, lazy SAM2)
 ├── pipeline/
-│   ├── config.py                             # Presets, 8-scheme registry, 3-channel specs, profile loader & depth policy
-│   ├── overlays.py                           # 8 RGBA overlays (A/F1/F2/G1/M1/FL/TP/B2), dual-layer shadow & pop_region
+│   ├── config.py                             # Presets, REF/WORK/DELIVERY canvases, 3-channel specs, profiles & depth policy
+│   ├── overlays.py                           # v4.15 parametric frame engine, safe zones, tone, shadows & compositor
 │   ├── matting.py                            # Stage 3.5 BiRefNet independent cross-check & lazy SAM2 anomaly relocator
 │   ├── qc.py                                 # RAFT/DIS optical flow, 12D S/A/B/C/D veto-first scorecard & review sheets
 │   ├── repair.py                             # Span merging, auto-repair planner, rollback guard & repair_history.jsonl
 │   ├── temporal.py                           # v4.13 soft-edge flow stabilizer & SR detail stabilization
 │   ├── upscale.py                            # v4.14 guided matte upsampling & 16-bit layer I/O for 1080p delivery
+│   ├── seedvr2.py                            # v4.16 SeedVR2 base-plate tiers, CLI args, low-frequency anchoring
+│   ├── edge_refine.py                        # v4.16 1080p ViTMatte edge-band refinement with temporal stabilization
+│   ├── cues.py                               # v4.16 parallax, light wrap, motion-matched matte & frame recoil
 │   ├── delivery.py                           # -16 LUFS audio graph, BT.709 final encode, 3:4 cover & atomic promotion
-│   └── modal_app.py                          # Modal Serverless 3rd render channel (L4 GPU, 3 Volumes, $30/mo cap)
+│   └── modal_app.py                          # Modal Serverless 3rd render channel (L40S first, 3 Volumes, $30/mo cap)
 ├── drivers/
+│   ├── migrate_legacy_names.py               # One-off Plan B -> OutFrame-GG name migration (dry-run by default)
 │   ├── modal-run-batch.py                    # Modal batch submit/poll/download driver & spend gate
 │   └── scheduler.py                          # Unified 3-platform scheduler (Colab -> Kaggle -> Modal) & lockfile dedup
 ├── docs/
 │   ├── UPDATE_LOG.md                         # Per-push GitHub update audit trail
+│   ├── gpu-channels.md                       # GPU choice per channel, SeedVR2 tier per GPU, costs
+│   ├── frame-qc-before-encode.md             # Frame QC before the final encode
 │   ├── modal-setup.md                        # Modal Serverless setup, Volume init & batch run guide
+│   ├── 2026-12-01-gpu-and-frame-qc.md        # 2026-12-01 GPU & frame-QC decision record
 │   ├── v4.10.0-three-channel-requirements.md # v4.10.0 3-channel & 8-overlay requirements spec
 │   ├── kaggle-temp-render-channel.md         # Kaggle T4 overflow channel guide
 │   ├── v4.5.0-usage-issues.md                # v4.5.0 run feedback log
 │   └── v4.6.0-requirements.md                # v4.6.0 spec & frame-indexed repair design
 ├── notebooks/
-│   └── OutFrame_GG_Colab_Runner.ipynb              # One-click Colab formal batch runner (v4.10.0 direct delivery)
+│   └── OutFrame_GG_Colab_Runner.ipynb        # One-click Colab formal batch runner (direct delivery)
 ├── scripts/
-│   └── outframe_render.py                   # OutFrame-GG v4.10.0 unified CLI & backward-compatible facade
+│   └── outframe_render.py                    # OutFrame-GG unified CLI (stages 1-5, scheduler hooks, QC & repair)
 └── tests/
     ├── test_outframe_v41.py                    # v4.1 API regression (P0-1 .. P1-5)
-    ├── test_outframe_v44.py                    # v4.4 audit regression + auto-imports v4.5/v4.6/v4.7/v4.10 for CI
+    ├── test_outframe_v44.py                    # v4.4 audit regression + auto-imports every later suite for CI
     ├── test_outframe_v45.py                    # v4.5 DiskMatteSource, stage isolation, cache & monitor tests
     ├── test_outframe_v46.py                    # v4.6 100% frame audit, --patch-frames & loudnorm
     ├── test_outframe_v47.py                    # v4.7 modules, profiles, BiRefNet cross-check, RAFT/DIS, 12D & auto-repair
-    └── test_outframe_v410.py                   # v4.10 8 overlays, dual-layer shadow, Modal budget gate & 3-channel scheduler
+    ├── test_outframe_v410.py                   # v4.10 8 overlays, dual-layer shadow, Modal budget gate & 3-channel scheduler
+    ├── test_outframe_v411_fixes.py             # v4.11 fixes
+    ├── test_outframe_v412_plus.py              # v4.12 GPU policy & 3-layer quality gate
+    ├── test_outframe_v413.py                   # v4.13 BT.709 encode, edge & SR stability, focus pull, rename compat
+    ├── test_outframe_v414.py                   # v4.14 720p analysis canvas & layered 1080p delivery
+    ├── test_outframe_v415.py                   # v4.15 frame engine golden identity, safe zone & tone
+    ├── test_outframe_v416.py                   # v4.16 SeedVR2, edge refinement, depth cues & approach trigger
+    └── data/overlay_golden_v414_720.npz        # Golden frames for the v4.15 identity test
 ```
 
 ## Quick Start (Three-Platform Routing)
 
+> Current GPU choice per channel is recorded in [`docs/gpu-channels.md`](docs/gpu-channels.md) (2026-12-01 owner decision: Modal first on L40S, Colab L4 second, Kaggle closed to 3D renders, T4 never used). `drivers/scheduler.py` keeps its built-in Colab → Kaggle → Modal plan order; deployers can change channels for their own setup.
+
 1. **Colab L4 (Primary)**: Open `notebooks/OutFrame_GG_Colab_Runner.ipynb`, select **L4 GPU** (**T4 banned**; A100 only after L4 unavailable twice), keep `EXPORT_REVIEW_SHEETS = False`, run, and disconnect immediately when done.
 2. **Kaggle T4 (Overflow)**: Follow `docs/kaggle-temp-render-channel.md` (max 2 concurrent GPU jobs, 30h/wk shared pool, outputs tagged `-Kaggle-T4`, BGM pending).
-3. **Modal L4 (3rd Channel)**: Follow `docs/modal-setup.md` (`modal deploy pipeline/modal_app.py`, then `drivers/modal-run-batch.py`; `$30/mo` hard spend cap, outputs tagged `-Modal-L4`, includes BGM).
+3. **Modal (3rd Channel, L40S first)**: Follow `docs/modal-setup.md` (`modal deploy pipeline/modal_app.py`, then `drivers/modal-run-batch.py`; `$30/mo` hard spend cap, outputs tagged with the GPU, e.g. `-Modal-L40S`, includes BGM). See `docs/gpu-channels.md` for the SeedVR2 tier each GPU gets.
 4. **Unified Planning**: Run `python3 drivers/scheduler.py --episodes ... --base-dir ... --plan-only` to generate a deduplicated, budget-gated dispatch plan.
 
 ## Supported 3D Framing Techniques (v4.15.0 — one engine, 8 presets)

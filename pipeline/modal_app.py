@@ -112,6 +112,9 @@ def filter_vda_requirements(lines, excluded=VDA_EXCLUDED_PKGS):
     return out
 
 
+MODAL_EPISODE_TIMEOUT_SEC = 7200   # v4.16.2: SeedVR2 base plate adds GPU time per episode (was 3600)
+
+
 def resolve_modal_gpu(gpu="L40S"):
     """Normalize user GPU tier (L40S/L4/A100/A10/H100/T4) -> (canonical_label, modal_gpu_spec)."""
     g = str(gpu or "L40S").strip().upper()
@@ -395,7 +398,7 @@ if modal is not None:
             "output_dir": out_ep_dir,
         }
 
-    @app.function(image=image, gpu="L40S", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
+    @app.function(image=image, gpu="L40S", timeout=MODAL_EPISODE_TIMEOUT_SEC, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
     def render_episode_modal_l40s(
         episode: str, gpu_label: str = "L40S", profile: str = "standard",
         export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
@@ -407,7 +410,7 @@ if modal is not None:
             frame_fixes, export_review_cache, patch_frames, reanchor_tail,
         )
 
-    @app.function(image=image, gpu="T4", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
+    @app.function(image=image, gpu="T4", timeout=MODAL_EPISODE_TIMEOUT_SEC, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
     def render_episode_modal_t4(
         episode: str, gpu_label: str = "T4", profile: str = "standard",
         export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
@@ -419,7 +422,7 @@ if modal is not None:
             frame_fixes, export_review_cache, patch_frames, reanchor_tail,
         )
 
-    @app.function(image=image, gpu="L4", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
+    @app.function(image=image, gpu="L4", timeout=MODAL_EPISODE_TIMEOUT_SEC, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
     def render_episode_modal(
         episode: str, gpu_label: str = "L4", profile: str = "standard",
         export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
@@ -431,7 +434,7 @@ if modal is not None:
             frame_fixes, export_review_cache, patch_frames, reanchor_tail,
         )
 
-    @app.function(image=image, gpu="A10", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
+    @app.function(image=image, gpu="A10", timeout=MODAL_EPISODE_TIMEOUT_SEC, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
     def render_episode_modal_a10(
         episode: str, gpu_label: str = "A10", profile: str = "standard",
         export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
@@ -443,7 +446,7 @@ if modal is not None:
             frame_fixes, export_review_cache, patch_frames, reanchor_tail,
         )
 
-    @app.function(image=image, gpu="A100-40GB", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
+    @app.function(image=image, gpu="A100-40GB", timeout=MODAL_EPISODE_TIMEOUT_SEC, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
     def render_episode_modal_a100(
         episode: str, gpu_label: str = "A100", profile: str = "standard",
         export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
@@ -455,7 +458,7 @@ if modal is not None:
             frame_fixes, export_review_cache, patch_frames, reanchor_tail,
         )
 
-    @app.function(image=image, gpu="H100", timeout=3600, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
+    @app.function(image=image, gpu="H100", timeout=MODAL_EPISODE_TIMEOUT_SEC, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
     def render_episode_modal_h100(
         episode: str, gpu_label: str = "H100", profile: str = "standard",
         export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
