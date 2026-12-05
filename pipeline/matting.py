@@ -1,5 +1,5 @@
 """
-Plan B v4.7.5 Independent Matting Cross-Verification (BiRefNet Stage 3.5) & Lazy SAM2 Anomaly Relocator.
+OutFrame-GG v4.7.5 Independent Matting Cross-Verification (BiRefNet Stage 3.5) & Lazy SAM2 Anomaly Relocator.
 
 Core principle:
   - Production model (MatAnyone2) and independent verification model (BiRefNet) are strictly separated.

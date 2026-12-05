@@ -1,5 +1,5 @@
 """
-Plan B v4.7.5 Frame-Indexed Targeted Repair & Auto-Repair Closed Loop (with Rollback + repair_history.jsonl).
+OutFrame-GG v4.7.5 Frame-Indexed Targeted Repair & Auto-Repair Closed Loop (with Rollback + repair_history.jsonl).
 
 Capabilities:
   - Strict CPU vs GPU isolation (`allow_gpu=False` NEVER triggers BiRefNet or SAM2)

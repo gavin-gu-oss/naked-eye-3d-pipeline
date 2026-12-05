@@ -1,5 +1,5 @@
 """
-Unit tests for Plan B v4.13.0 (effect, quality & finished-video stability):
+Unit tests for OutFrame-GG v4.13.0 (effect, quality & finished-video stability):
   1. Final MP4 encode: BT.709 matrix + explicit colour tags (pre-v4.13 untagged BT.601 shifted colours on phones).
   2. FlowAlphaStabilizer: object-motion flow smoothing of the fur edge band (less boiling, no lag on real shape
      changes, interior/background bit-identical, scene cuts untouched).
@@ -24,7 +24,7 @@ for _p in (_REPO_ROOT, os.path.join(_REPO_ROOT, "scripts")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-import plan_b_render_v4 as r  # noqa: E402
+import outframe_render as r  # noqa: E402
 from pipeline.delivery import final_video_encode_args  # noqa: E402
 from pipeline.overlays import (  # noqa: E402
     build_static_overlay,
@@ -278,6 +278,64 @@ class TestV413FocusPull(unittest.TestCase):
         self.assertLess(rec_fp["open_window_mae"], 0.5)
         self.assertTrue(rec_fp["focus_pull_active"])
         self.assertLess(abs(rec_fp["sharpness_var"] - rec_0["sharpness_var"]), rec_0["sharpness_var"] * 0.05 + 1)
+
+
+class TestV413RenameCompat(unittest.TestCase):
+    """OutFrame-GG rename: new names are primary, legacy Plan B files keep working, migration never overwrites."""
+
+    def test_config_prefers_new_name_and_falls_back_to_legacy(self):
+        with tempfile.TemporaryDirectory() as td:
+            self.assertEqual(r.find_episode_config(td), (None, None))
+            with open(os.path.join(td, "planb_config.json"), "w") as f:
+                json.dump({"tech": "M1"}, f)
+            p, name = r.find_episode_config(td)
+            self.assertEqual(name, "planb_config.json")
+            with open(os.path.join(td, "outframe_config.json"), "w") as f:
+                json.dump({"tech": "A"}, f)
+            p, name = r.find_episode_config(td)
+            self.assertEqual(name, "outframe_config.json")
+
+    def test_legacy_batch_state_is_read(self):
+        with tempfile.TemporaryDirectory() as td:
+            with open(os.path.join(td, "_planb_batch_state.json"), "w") as f:
+                json.dump({"episodes": {"3D-07": {"status": "passed"}}}, f)
+            self.assertIn("3D-07", r.load_batch_state(td)["episodes"])
+            r.save_batch_state(td, {"episodes": {"3D-08": {}}})
+            self.assertTrue(os.path.isfile(os.path.join(td, r.LOGS_SUBDIR, "_outframe_batch_state.json")))
+            self.assertIn("3D-08", r.load_batch_state(td)["episodes"])
+
+    def test_migration_script_dry_run_apply_and_no_overwrite(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "outframe_migrate", os.path.join(_REPO_ROOT, "drivers", "migrate_legacy_names.py"))
+        mig = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mig)
+        with tempfile.TemporaryDirectory() as td:
+            a, b = os.path.join(td, "3D-01"), os.path.join(td, "3D-02")
+            os.makedirs(a)
+            os.makedirs(b)
+            for d in (a, b):
+                with open(os.path.join(d, "planb_config.json"), "w") as f:
+                    f.write("{}")
+            with open(os.path.join(b, "outframe_config.json"), "w") as f:
+                f.write('{"keep": 1}')
+            mig.main(["--base-dir", td])                                   # dry run changes nothing
+            self.assertTrue(os.path.isfile(os.path.join(a, "planb_config.json")))
+            mig.main(["--base-dir", td, "--apply"])
+            self.assertTrue(os.path.isfile(os.path.join(a, "outframe_config.json")))
+            self.assertFalse(os.path.isfile(os.path.join(a, "planb_config.json")))
+            with open(os.path.join(b, "outframe_config.json")) as f:
+                self.assertEqual(json.load(f), {"keep": 1})                # never overwritten
+            self.assertTrue(os.path.isfile(os.path.join(b, "planb_config.json")))
+
+    def test_modal_names(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("outframe_modal_names", os.path.join(_REPO_ROOT, "pipeline", "modal_app.py"))
+        src = open(os.path.join(_REPO_ROOT, "pipeline", "modal_app.py"), encoding="utf-8").read()
+        self.assertIn('APP_NAME = "outframe-gg"', src)
+        for v in ("outframe-sources", "outframe-outputs", "outframe-bgm"):
+            self.assertIn(v, src)
+        self.assertNotIn("planb", src.lower())
 
 
 class TestV413SpecAndCacheKeys(unittest.TestCase):

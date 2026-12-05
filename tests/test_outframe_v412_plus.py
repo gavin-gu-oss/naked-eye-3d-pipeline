@@ -1,8 +1,8 @@
 """
-Unit tests for Plan B v4.12.0:
+Unit tests for OutFrame-GG v4.12.0:
   1. GPU selection policy: Modal primary (L40S -> L4; A100/A10/H100 approval backups),
      Colab secondary (L4 -> A100; H100/G4 approval backups), Kaggle T4 preserved on-demand.
-  2. Plan B+ auto-repair: border_hard_cut mapped into Round 1/2 repair actions.
+  2. OutFrame-GG+ auto-repair: border_hard_cut mapped into Round 1/2 repair actions.
   3. Episode quality gate: <=2 residual D-grade frames PASS, >=3 NEEDS_REVIEW;
      active_pop_avg, contiguous bad run, and tail recall drift gates.
   4. Final QC result card ({ep}-质检结果图.jpg) rendering & channel naming.
@@ -76,7 +76,7 @@ class TestV412GpuChannelPolicy(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_NUMPY, "numpy not installed")
-class TestV412PlanBPlusQualityGateAndCard(unittest.TestCase):
+class TestV412OutFramePlusQualityGateAndCard(unittest.TestCase):
     def _make_rec(self, idx, grade="A", score=9.2, recall=0.96, pop_w=1.0, hard_cut=0):
         return {
             "frame": idx,

@@ -1,5 +1,5 @@
 """
-Plan B v4.10.0 3-Layer RGBA Overlay & Dual-Layer Physical Shadow Compositing Engine.
+OutFrame-GG v4.10.0 3-Layer RGBA Overlay & Dual-Layer Physical Shadow Compositing Engine.
 
 8 Consolidated Overlay Schemes:
   - A:  Cinema pure-black letterbox bars (configurable bar_ratio, default 21.8% top/bottom)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Plan B v4.10.0 Formal Production Naked-Eye 3D Renderer (Three-Platform: Colab L4 primary / Kaggle T4 overflow / Modal L4)
+OutFrame-GG v4.10.0 Formal Production Naked-Eye 3D Renderer (Three-Platform: Colab L4 primary / Kaggle T4 overflow / Modal L4)
 
 v4.10.0 = 8 consolidated overlay schemes (A / F1 / F2 / G1 / M1 / FL / TP / B2) + dual-layer physical shadow
           (contact + depth-scaled drop shadow) + three-platform render channels (Colab + Kaggle + Modal) &
@@ -183,18 +183,18 @@ from pipeline import repair as _repair_mod  # noqa: E402
 
 DEFAULT_BASE_DIR = "/content/drive/MyDrive/小红书视频工作流/裸眼3D大系列-第一批25条"
 DEFAULT_BGM_DIR = "/content/drive/MyDrive/小红书视频工作流/_BGM库"
-WORK_DIR = "/content/planb_work"
+WORK_DIR = "/content/outframe_work"
 CACHE_ROOT_DIR = None             # defaults to os.path.join(WORK_DIR, "cache")
 VDA_DIR = "/content/Video-Depth-Anything"
-MATANYONE2_DIR = os.environ.get("PLANB_MATANYONE2_DIR", "/content/MatAnyone2")
-MATANYONE1_DIR = os.environ.get("PLANB_MATANYONE1_DIR", "/content/MatAnyone")
+MATANYONE2_DIR = os.environ.get("OUTFRAME_MATANYONE2_DIR", "/content/MatAnyone2")
+MATANYONE1_DIR = os.environ.get("OUTFRAME_MATANYONE1_DIR", "/content/MatAnyone")
 WEIGHTS_DIR = "/content/weights"
 LOGS_SUBDIR = "_logs"
-BATCH_STATE_FILE = "_planb_batch_state.json"
+BATCH_STATE_FILE = "_outframe_batch_state.json"
 VDA_MAX_RES = 960                 # exact half-res 540x960 for 9:16 portrait (short side >= 518 ViT input, ~44% less RAM than 1280)
 SR_BATCH_SIZE = 4                 # batched Real-ESRGAN FP16 inference on L4/A100 (falls back to 1 on OOM)
 
-# ---- render tunables (planb_config.json keys in brackets) -------------------------------------------------
+# ---- render tunables (outframe_config.json keys in brackets) -------------------------------------------------
 DEFAULT_SR_STRENGTH = 0.70        # [sr_strength] 0 = no Real-ESRGAN at all, 1 = raw Real-ESRGAN
 POP_ON_MARGIN = 0.02              # pop out when subject depth >= z_frame + margin
 POP_OFF_MARGIN = 0.05             # retreat (only if allowed) when depth <= z_frame - margin ...
@@ -253,7 +253,7 @@ def _get_host_ram_gb():
 
 
 def verify_gpu_runtime():
-    """Enforce CUDA GPU presence and L4/A10/A100/H100 class VRAM & RAM (T4 allowed only with PLANB_ALLOW_T4=1)."""
+    """Enforce CUDA GPU presence and L4/A10/A100/H100 class VRAM & RAM (T4 allowed only with OUTFRAME_ALLOW_T4=1)."""
     global GPU_NAME, VRAM_GB, DEVICE
     import torch
 
@@ -264,7 +264,7 @@ def verify_gpu_runtime():
     VRAM_GB = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
     ram_gb = _get_host_ram_gb()
     ram_info = f", {ram_gb:.1f} GB Host RAM" if ram_gb is not None else ""
-    allow_t4 = os.environ.get("PLANB_ALLOW_T4", "0") == "1"
+    allow_t4 = os.environ.get("OUTFRAME_ALLOW_T4", "0") == "1"
     print(f"[PROOF][GPU] {GPU_NAME} ({VRAM_GB:.1f} GB VRAM{ram_info}, allow_t4={allow_t4})", flush=True)
     if allow_t4:
         assert VRAM_GB >= 14.0, f"ABORT: Insufficient GPU VRAM ({VRAM_GB:.1f} GB < 14 GB) even with --allow-t4."
@@ -456,7 +456,7 @@ class ResourceMonitor:
             while not self._stop.wait(self.interval_sec):
                 self._record_once()
 
-        self._thread = threading.Thread(target=_loop, name="planb-resource-monitor", daemon=True)
+        self._thread = threading.Thread(target=_loop, name="outframe-resource-monitor", daemon=True)
         self._thread.start()
         return self
 
@@ -807,7 +807,7 @@ def decode_check(path, n_frames):
 
 
 def check_source_against_config(probe, cfg):
-    """Pure (unit-tested). Returns (errors, warnings) for the real clip vs planb_config.json target specs."""
+    """Pure (unit-tested). Returns (errors, warnings) for the real clip vs outframe_config.json target specs."""
     errors, warnings = [], []
     if not probe.get("has_video"):
         errors.append("no_video_stream")
@@ -860,7 +860,7 @@ def _revision_sort_key(filename):
 def resolve_source_video(ep, fdir, cfg=None, cli_source_override=None):
     """
     P0-3: Deterministically resolve the approved raw source video.
-    Priority: CLI --source-video > planb_config.json `source_video` > `source_revision` (e.g. "R5")
+    Priority: CLI --source-video > outframe_config.json `source_video` > `source_revision` (e.g. "R5")
               > highest `{ep}-初版成片-R*.mp4` > `{ep}-初版成片.mp4`.
     Returns (abs_path, selection_reason, all_candidates_basenames).
     """
@@ -877,16 +877,16 @@ def resolve_source_video(ep, fdir, cfg=None, cli_source_override=None):
         sv = cfg["source_video"]
         p = sv if os.path.isabs(sv) else os.path.join(fdir, sv)
         if not os.path.isfile(p):
-            raise FileNotFoundError(f"[{ep}] planb_config.json source_video not found: {p} (available raw clips: {candidates})")
-        return p, "planb_config.json", candidates
+            raise FileNotFoundError(f"[{ep}] outframe_config.json source_video not found: {p} (available raw clips: {candidates})")
+        return p, "outframe_config.json", candidates
 
     if cfg and cfg.get("source_revision"):
         rev = str(cfg["source_revision"]).upper().lstrip("-")
         fn = f"{ep}-初版成片.mp4" if rev in ("R0", "BASE", "") else f"{ep}-初版成片-{rev}.mp4"
         p = os.path.join(fdir, fn)
         if not os.path.isfile(p):
-            raise FileNotFoundError(f"[{ep}] planb_config.json source_revision={rev} not found: {fn} (available: {candidates})")
-        return p, f"planb_config.json:{rev}", candidates
+            raise FileNotFoundError(f"[{ep}] outframe_config.json source_revision={rev} not found: {fn} (available: {candidates})")
+        return p, f"outframe_config.json:{rev}", candidates
 
     if candidates:
         chosen = os.path.join(fdir, candidates[0])
@@ -911,19 +911,35 @@ def _doc_tech_hint(fdir):
     return None, None
 
 
+EPISODE_CONFIG_FILE = "outframe_config.json"
+LEGACY_EPISODE_CONFIG_FILE = "planb_config.json"      # pre-rename (Plan B) name; still read, migrate with drivers/migrate_legacy_names.py
+
+
+def find_episode_config(fdir):
+    """Returns (path, file_name) of the episode config, preferring outframe_config.json; (None, None) if absent."""
+    for name in (EPISODE_CONFIG_FILE, LEGACY_EPISODE_CONFIG_FILE):
+        p = os.path.join(fdir, name)
+        if os.path.exists(p):
+            if name == LEGACY_EPISODE_CONFIG_FILE:
+                print(f"[WARN][CONFIG] {fdir}: using legacy {name}; rename it to {EPISODE_CONFIG_FILE} "
+                      f"(drivers/migrate_legacy_names.py does this in bulk).", flush=True)
+            return p, name
+    return None, None
+
+
 def resolve_episode_spec(ep, fdir, cli_source_override=None):
     """
-    Episode spec from planb_config.json > built-in presets. Production notes (.md/.txt) are NOT parsed for
+    Episode spec from outframe_config.json > built-in presets. Production notes (.md/.txt) are NOT parsed for
     parameters any more (they caused e.g. 10 s clips to be checked as 20 s); a differing tech in the notes is only
     reported as a warning. expected_duration_sec / expected_fps default to the real clip at preflight.
     """
-    cfg_path = os.path.join(fdir, "planb_config.json")
+    cfg_path, cfg_name = find_episode_config(fdir)
     cfg = {}
     config_source = "preset_or_default"
-    if os.path.exists(cfg_path):
+    if cfg_path:
         with open(cfg_path, "r", encoding="utf-8") as f:
             cfg = json.load(f)
-        config_source = "planb_config.json"
+        config_source = cfg_name
 
     preset_tech, preset_z, preset_cover_t, _ = KNOWN_PRESETS.get(ep, ("A", 0.50, 8.2, 10.0))
     tech = str(cfg.get("tech") or preset_tech).upper()
@@ -2196,7 +2212,7 @@ def build_pop_schedule(z_cat, fps, manual_z, default_z, auto_depth, pop_t=None, 
                        pop_frame_start=None, pop_frame_end=None):
     """
     Pure (unit-tested). Returns (obj_pop float32[N], z_frame, info). Every available trigger's start time is reported
-    in info["candidates"] so the most natural one can be chosen on real footage (planb_config pop_trigger / pop_t / pop_frame_start).
+    in info["candidates"] so the most natural one can be chosen on real footage (outframe_config pop_trigger / pop_t / pop_frame_start).
     """
     n = len(z_cat) if z_cat is not None else len(overlap_px)
     candidates, z_frame, z_mode = {}, float(manual_z if manual_z is not None else default_z), "manual_or_default"
@@ -3055,7 +3071,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
         biref_cache.clear()
         free_vram()
 
-    # ---- v4.12.0 Plan B+ quality gate & final QC result card ----
+    # ---- v4.12.0 OutFrame-GG+ quality gate & final QC result card ----
     quality_gate = evaluate_episode_quality_gate(frame_qc)
     frame_qc["quality_gate"] = quality_gate
     if not quality_gate["passed"]:
@@ -3192,7 +3208,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                   "source_reason": spec["source_reason"], "source_candidates": spec["source_candidates"],
                   "source_sha256": spec.get("source_sha256"), "source_size_bytes": os.path.getsize(in_mp4),
                   "source_probe": probe, "preflight_warnings": spec.get("warnings", [])},
-        "config": {"config_source": spec["config_source"], "planb_config": spec.get("config"), "tech": tech,
+        "config": {"config_source": spec["config_source"], "outframe_config": spec.get("config"), "tech": tech,
                    "bar_ratio": bar_ratio, "shadow_dir": shadow_dir,
                    "pop_region": spec.get("pop_region", "all"),
                    "z_thresh": round(float(z_thresh), 4), "auto_depth_enabled": bool(auto_depth and spec["manual_z"] is None),
@@ -3522,7 +3538,7 @@ def process_episode(
             print(f"[PROOF][PATCH-FRAMES] Restoring review cache from {review_cache_src} -> {cache_dir}", flush=True)
             restore_review_cache(review_cache_src, cache_dir)
 
-    print(f"\n================ [PLAN B v{PIPELINE_VERSION} | {profile} | {GPU_NAME} | isolated={use_subproc} | patch={patch_frames}] {ep} "
+    print(f"\n================ [OUTFRAME-GG v{PIPELINE_VERSION} | {profile} | {GPU_NAME} | isolated={use_subproc} | patch={patch_frames}] {ep} "
           f"({os.path.basename(fdir)}, Tech={tech}, PopRegion={spec.get('pop_region', 'all')}, Source={os.path.basename(in_mp4)}) ================", flush=True)
 
     job = {
@@ -3716,7 +3732,7 @@ def preflight_episodes(base_dir, episodes, cli_source_override=None, probe_sourc
     if cli_source_override and len(episodes) > 1:
         raise ValueError("--source-video can only be used when rendering a single episode.")
     specs, failures = [], {}
-    print(f"\n[PLAN][PREFLIGHT] Plan B v{PIPELINE_VERSION} — validating {len(episodes)} episode(s):", flush=True)
+    print(f"\n[PLAN][PREFLIGHT] OutFrame-GG v{PIPELINE_VERSION} — validating {len(episodes)} episode(s):", flush=True)
     for ep in episodes:
         try:
             fdir = discover_episode_dir(base_dir, ep)
@@ -3750,8 +3766,13 @@ def preflight_episodes(base_dir, episodes, cli_source_override=None, probe_sourc
     return specs, failures
 
 
+LEGACY_BATCH_STATE_FILE = "_planb_batch_state.json"   # pre-rename name, read-only fallback
+
+
 def load_batch_state(base_dir):
-    for p in (os.path.join(base_dir, LOGS_SUBDIR, BATCH_STATE_FILE), os.path.join(base_dir, BATCH_STATE_FILE)):
+    for p in (os.path.join(base_dir, LOGS_SUBDIR, BATCH_STATE_FILE), os.path.join(base_dir, BATCH_STATE_FILE),
+              os.path.join(base_dir, LOGS_SUBDIR, LEGACY_BATCH_STATE_FILE),
+              os.path.join(base_dir, LEGACY_BATCH_STATE_FILE)):
         if os.path.exists(p):
             try:
                 with open(p, "r", encoding="utf-8") as f:
@@ -3772,7 +3793,7 @@ def save_batch_state(base_dir, state):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=f"Plan B v{PIPELINE_VERSION} Naked-Eye 3D Renderer")
+    parser = argparse.ArgumentParser(description=f"OutFrame-GG v{PIPELINE_VERSION} Naked-Eye 3D Renderer")
     parser.add_argument("--episodes", nargs="*", default=[])
     parser.add_argument("--base-dir", default=DEFAULT_BASE_DIR)
     parser.add_argument("--bgm-dir", default=DEFAULT_BGM_DIR)
@@ -3816,7 +3837,7 @@ def main():
     parser.add_argument("--no-optical-flow", dest="optical_flow", action="store_false",
                         help="Disable optical-flow temporal audit")
     parser.add_argument("--auto-repair", dest="auto_repair", action="store_true", default=True,
-                        help="Enable Plan B+ pre-encode auto-repair closed loop with rollback (default: enabled)")
+                        help="Enable OutFrame-GG+ pre-encode auto-repair closed loop with rollback (default: enabled)")
     parser.add_argument("--no-auto-repair", dest="auto_repair", action="store_false",
                         help="Disable automatic multi-round suspect-frame repair")
     parser.add_argument("--max-repair-rounds", type=int, default=None,
@@ -3828,14 +3849,14 @@ def main():
     parser.add_argument("--no-reanchor-tail", action="store_true",
                         help="Disable Fix #2 close-up tail BiRefNet + MatAnyone reverse re-anchor fusion")
     parser.add_argument("--allow-t4", action="store_true",
-                        help="Explicitly allow T4 16GB GPU on Modal/Kaggle T4 channels (sets PLANB_ALLOW_T4=1)")
+                        help="Explicitly allow T4 16GB GPU on Modal/Kaggle T4 channels (sets OUTFRAME_ALLOW_T4=1)")
     # Internal worker dispatch for isolated stage subprocesses
     parser.add_argument("--run-stage", choices=["stage1", "stage2", "stage3", "stage35", "stage4", "stage5"], default=None,
                         help=argparse.SUPPRESS)
     parser.add_argument("--stage-job", default=None, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.allow_t4:
-        os.environ["PLANB_ALLOW_T4"] = "1"
+        os.environ["OUTFRAME_ALLOW_T4"] = "1"
 
     if args.run_stage:
         assert args.stage_job, "--run-stage requires --stage-job"
@@ -3959,7 +3980,7 @@ def main():
         if args.monitor_log:
             print(f"[PROOF][RESOURCES] {monitor.summary()}", flush=True)
         n_fail = sum(1 for r in results.values() if r["status"] != "passed")
-        print(f"[PROOF][COMPLETE] Plan B v{PIPELINE_VERSION} on {GPU_NAME}: {len(results) - n_fail} passed, {n_fail} failed."
+        print(f"[PROOF][COMPLETE] OutFrame-GG v{PIPELINE_VERSION} on {GPU_NAME}: {len(results) - n_fail} passed, {n_fail} failed."
               + (" Re-run failures with --only-failed." if n_fail else ""), flush=True)
         return 1 if n_fail else 0
     finally:

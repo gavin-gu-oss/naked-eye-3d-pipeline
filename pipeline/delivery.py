@@ -1,5 +1,5 @@
 """
-Plan B v4.7.0 Audio Loudness (-16 LUFS), 3:4 Cover Selection & Atomic Delivery helpers.
+OutFrame-GG v4.7.0 Audio Loudness (-16 LUFS), 3:4 Cover Selection & Atomic Delivery helpers.
 """
 import glob
 import os

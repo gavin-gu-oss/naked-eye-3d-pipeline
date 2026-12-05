@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Offline (CPU, no torch required) regression tests for Plan B v4.10.0:
+Offline (CPU, no torch required) regression tests for OutFrame-GG v4.10.0:
   1. 6-module pipeline/ architecture + unified models/model_lock.json + standard/premium profiles + on-demand depth
   2. BiRefNet independent cross-verification metrics (compare_matte_vs_reference) + pop_region (top_only / bottom_only)
   3. OpticalFlowEngine (CPU DISOpticalFlow motion-compensated warp MAE + on-demand FB occlusion/scene-cut check +
@@ -25,7 +25,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
 
-import plan_b_render_v4 as r  # noqa: E402
+import outframe_render as r  # noqa: E402
 from pipeline import config as p_cfg  # noqa: E402
 from pipeline import delivery as p_del  # noqa: E402
 from pipeline import matting as p_mat  # noqa: E402
@@ -69,7 +69,7 @@ class TestModulesAndProfilesV47(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             fp = os.path.join(td, "dummy.pth")
             with open(fp, "wb") as f:
-                f.write(b"planb-weights")
+                f.write(b"outframe-weights")
             ok_none, sha = p_cfg.verify_file_sha256(fp, None)
             self.assertTrue(ok_none)
             ok_match, _ = p_cfg.verify_file_sha256(fp, sha)
@@ -302,7 +302,7 @@ class TestAutoRepairClosedLoopV47(unittest.TestCase):
             ep_dir = os.path.join(base, "3D-07-自动修复测试")
             os.makedirs(ep_dir)
             _make_clip(os.path.join(ep_dir, "3D-07-初版成片.mp4"), seconds=1.0, audio=(1.0, 0.8))
-            with open(os.path.join(ep_dir, "planb_config.json"), "w", encoding="utf-8") as f:
+            with open(os.path.join(ep_dir, "outframe_config.json"), "w", encoding="utf-8") as f:
                 json.dump({"tech": "A", "pop_t": 0.1}, f)
             n = 24
 
@@ -388,7 +388,7 @@ class TestAutoRepairClosedLoopV47(unittest.TestCase):
             ep_dir = os.path.join(base, "3D-08-直出测试")
             os.makedirs(ep_dir)
             _make_clip(os.path.join(ep_dir, "3D-08-初版成片.mp4"), seconds=1.0, audio=(1.0, 0.8))
-            with open(os.path.join(ep_dir, "planb_config.json"), "w", encoding="utf-8") as f:
+            with open(os.path.join(ep_dir, "outframe_config.json"), "w", encoding="utf-8") as f:
                 json.dump({"tech": "A", "pop_t": 0.1}, f)
             n = 24
 

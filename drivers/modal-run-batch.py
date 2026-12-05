@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Plan B v4.10.0 — Modal Batch Render Driver (drivers/modal-run-batch.py).
+OutFrame-GG v4.10.0 — Modal Batch Render Driver (drivers/modal-run-batch.py).
 
 Submits one or more episodes to Modal Serverless (pipeline/modal_app.py), enforces the $30/month
 hard spend cap before dispatch, downloads finished -Modal-<GPU>.mp4 + covers + QC/manifest files
@@ -105,10 +105,10 @@ def plan_modal_batch(episodes, base_dir, gpu="L40S", spend_log_path=None, budget
 
 
 def main():
-    parser = argparse.ArgumentParser(description=f"Plan B v{PIPELINE_VERSION} Modal Batch Render Driver")
+    parser = argparse.ArgumentParser(description=f"OutFrame-GG v{PIPELINE_VERSION} Modal Batch Render Driver")
     parser.add_argument("--episodes", nargs="+", required=True, help="Episode IDs (e.g. 3D-08 3D-09)")
     parser.add_argument("--base-dir", required=True, help="Local/Drive series root containing 3D-XX folders")
-    parser.add_argument("--bgm-dir", default=None, help="Optional BGM folder to sync to planb-bgm Volume")
+    parser.add_argument("--bgm-dir", default=None, help="Optional BGM folder to sync to outframe-bgm Volume")
     parser.add_argument("--gpu", default="L40S", choices=list(MODAL_SUPPORTED_GPUS),
                         help="Modal GPU tier: L40S (primary) / L4 (secondary) / A100 / A10 / H100 (approval backups) / T4")
     parser.add_argument("--profile", default="standard", choices=["standard", "premium"])
@@ -194,7 +194,7 @@ def main():
             run_records.append({"episode": ep, "status": "failed", "error": f"modal_run_failed(rc={rc_run})"})
             continue
 
-        # Download outputs from planb-outputs Volume back into ep_dir (never deleting existing files)
+        # Download outputs from outframe-outputs Volume back into ep_dir (never deleting existing files)
         rc_dl = _run([modal_bin, "volume", "get", VOL_OUTPUTS_NAME, f"/{folder_name}", args.base_dir], dry_run=args.dry_run)
         run_records.append({
             "episode": ep,

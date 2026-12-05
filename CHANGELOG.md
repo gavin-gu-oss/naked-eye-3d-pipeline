@@ -7,6 +7,11 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ## [4.13.0] - 2026-12-05
 
+### Renamed: Plan B → OutFrame-GG
+- 项目名由 "Plan B" 改为 **OutFrame-GG**（仓库名 `naked-eye-3d-pipeline` 不变）：主脚本 `scripts/outframe_render.py`、Notebook `notebooks/OutFrame_GG_Colab_Runner.ipynb`、测试 `tests/test_outframe_v*.py`、每集配置 `outframe_config.json`、环境变量 `OUTFRAME_*`、Modal 应用 `outframe-gg` 与存储卷 `outframe-sources` / `outframe-outputs` / `outframe-bgm`、批次状态 `_outframe_batch_state.json`、工作目录 `/content/outframe_work`。
+- 兼容：旧 `planb_config.json` 与 `_planb_batch_state.json` 仍可读（打印警告）。新增 `drivers/migrate_legacy_names.py`（默认演练，`--apply` 执行，绝不覆盖已有文件），并给出 `modal volume rename` 迁移命令（数据原地保留）。
+- 本文件与 `docs/UPDATE_LOG.md` 中 v4.12.0 及以前的历史条目保持原文（留痕记录），其中的 Plan B 文件名指改名前路径。
+
 ### Fixed
 - **成片偏色（`pipeline/delivery.py` 新增 `final_video_encode_args`）**：v4.12 及以前最终编码把 bgr24 按 ffmpeg 默认 BT.601 矩阵转 YUV 且不写色彩标签，手机和小红书播放器按 BT.709 解码，所有成片都偏色（实测纯绿 `#30C050` 显示成约 `#22A94B`，合成测试片背景绿通道低 16 级）。现改为 BT.709 矩阵 + 显式 `bt709` 标签；另加 `aq-mode=3` 减少阴影与黑条边缘色带。
 
