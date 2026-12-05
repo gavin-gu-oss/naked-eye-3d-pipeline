@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """
-OutFrame-GG v4.10.0 — Unified Three-Platform Render Scheduler (drivers/scheduler.py).
+OutFrame-GG — Unified Three-Platform Render Scheduler (drivers/scheduler.py).
 
-Routing Strategy:
-  1. Colab L4 (Primary)   -> Preferred canonical output (3D-XX-最终剪辑版-B块.mp4, with BGM)
-  2. Kaggle T4 (Overflow) -> Overflow when Colab L4 is unavailable / quota-tight (-Kaggle-T4.mp4, BGM待补)
-  3. Modal L4 (3rd Chan)  -> Fill-in serverless L4 ($30/month free credit cap, -Modal-L4.mp4, with BGM)
+Routing Strategy (owner decision, v4.12.0+; Kaggle approval gate v4.16.3):
+  1. Modal (Primary)      -> L40S first, L4 second ($30/month free credit cap, -Modal-<GPU>.mp4, with BGM)
+  2. Colab (Secondary)    -> L4 first, A100 second (3D-XX-最终剪辑版-B块.mp4, with BGM)
+  3. Kaggle T4 (Approval) -> only with --approve-kaggle-t4 after the owner agreed, because a T4 run switches models
+                             (see pipeline.config.T4_MODEL_SWITCH); -Kaggle-T4.mp4, BGM待补
 
 Hard Guardrails:
   - Pre-checks Drive / base_dir before dispatch to skip episodes that already have a passed deliverable.
   - Strictly protects existing approved episodes (3D-01/02/03/04/05/06/07/13) unless --force.
   - Maintains per-episode lock file (_logs/scheduler_locks.json) preventing duplicate concurrent generation
     across Colab, Kaggle, and Modal.
-  - Multi-channel coexistence: when Colab and another channel both exist, Colab is marked canonical;
+  - Multi-channel coexistence: when Colab and another channel both exist, Colab's file (no suffix) is canonical;
     other channel files are NEVER deleted.
   - Zero-extra-spend cost gate across all 3 platforms (Modal $30/mo hard cap, Kaggle 2-concurrent & 30h/wk,
     Colab AI Pro balance check).
@@ -37,6 +38,7 @@ from pipeline.config import (  # noqa: E402
     MODAL_MONTHLY_BUDGET_USD,
     PIPELINE_VERSION,
     PROTECTED_EPISODES,
+    T4_MODEL_SWITCH,
     channel_output_filename,
 )
 from pipeline.modal_app import check_modal_budget  # noqa: E402
@@ -159,10 +161,13 @@ def build_dispatch_plan(
     modal_budget_usd=MODAL_MONTHLY_BUDGET_USD,
     lock_path=None,
     force=False,
+    kaggle_t4_approved=False,
 ):
     """
     Pure unified 3-channel routing engine (v4.12.0):
-      Priority: Modal (L40S -> L4) -> Colab (L4 -> A100) -> Kaggle T4 (on-demand when kaggle_slots_free > 0).
+      Priority: Modal (L40S -> L4) -> Colab (L4 -> A100) -> Kaggle T4.
+      Kaggle T4 needs kaggle_slots_free > 0 AND kaggle_t4_approved (owner approval, v4.16.3): a T4 run switches
+      models (T4_MODEL_SWITCH). Without approval such episodes are listed under "awaiting_approval", not dispatched.
       Backup GPUs (Modal A100/A10/H100; Colab H100/G4) require explicit user approval before switching.
     """
     locks_data = load_locks(lock_path) if lock_path else {"locks": {}}
@@ -172,6 +177,7 @@ def build_dispatch_plan(
     assignments = []
     skipped = []
     deferred = []
+    awaiting_approval = []
     bgm_pending_eps = []
 
     colab_units = float(colab_units_remaining)
@@ -220,7 +226,12 @@ def build_dispatch_plan(
             colab_units -= 1.0
             continue
 
-        # Route 3: Kaggle T4 (on-demand when explicitly enabled via kaggle_slots_free > 0)
+        # Route 3: Kaggle T4 — only after explicit owner approval (T4 switches models)
+        if kaggle_slots > 0 and kaggle_hrs >= 0.5 and not kaggle_t4_approved:
+            awaiting_approval.append({"episode": ep, "channel": "kaggle", "gpu": "T4",
+                                      "reason": "kaggle_t4_requires_owner_approval",
+                                      "model_switch": dict(T4_MODEL_SWITCH)})
+            continue
         if kaggle_slots > 0 and kaggle_hrs >= 0.5:
             assignments.append({
                 "episode": ep,
@@ -229,6 +240,9 @@ def build_dispatch_plan(
                 "output_filename": channel_output_filename(ep, "kaggle", "T4", "mp4"),
                 "bgm_included": False,
                 "note": "BGM待补",
+                "approved_by_owner": True,
+                "model_switch": dict(T4_MODEL_SWITCH),
+                "run_flags": ["--allow-t4"],
                 "est_quota": "~0.32 Kaggle GPU hr",
             })
             kaggle_slots -= 1
@@ -245,6 +259,7 @@ def build_dispatch_plan(
         "assignments": assignments,
         "skipped": skipped,
         "deferred": deferred,
+        "awaiting_approval": awaiting_approval,
         "bgm_pending_episodes": sorted(set(bgm_pending_eps)),
         "quota_snapshot": {
             "colab_units_remaining_after": round(colab_units, 2),
@@ -263,7 +278,10 @@ def main():
     parser.add_argument("--base-dir", required=True, help="Series root folder containing 3D-XX subfolders")
     parser.add_argument("--colab-unavailable", action="store_true", help="Mark Colab L4 as currently unavailable")
     parser.add_argument("--colab-units", type=float, default=114.41, help="Remaining Colab compute units")
-    parser.add_argument("--kaggle-slots", type=int, default=0, help="On-demand Kaggle T4 concurrent slots (default 0; pass 1-2 when explicitly using Kaggle)")
+    parser.add_argument("--kaggle-slots", type=int, default=0, help="Kaggle T4 concurrent slots (default 0; pass 1-2 when Kaggle is available)")
+    parser.add_argument("--approve-kaggle-t4", action="store_true",
+                        help="Owner has approved Kaggle T4 for these episodes (T4 switches models, see T4_MODEL_SWITCH). "
+                             "Without it, T4-eligible episodes are listed under awaiting_approval.")
     parser.add_argument("--kaggle-hours", type=float, default=20.0, help="Remaining Kaggle weekly GPU hours")
     parser.add_argument("--modal-unavailable", action="store_true", help="Disable Modal fallback")
     parser.add_argument("--force", action="store_true", help="Ignore existing deliverables & protected list")
@@ -286,6 +304,7 @@ def main():
         modal_spend_log=spend_log,
         lock_path=lock_path,
         force=args.force,
+        kaggle_t4_approved=args.approve_kaggle_t4,
     )
 
     if not args.plan_only:
@@ -298,6 +317,11 @@ def main():
         json.dump(plan, f, ensure_ascii=False, indent=2)
 
     print(json.dumps(plan, ensure_ascii=False, indent=2))
+    if plan["awaiting_approval"]:
+        eps = ", ".join(a["episode"] for a in plan["awaiting_approval"])
+        print(f"[APPROVAL] Kaggle T4 needs the owner's approval for: {eps}. A T4 run switches models "
+              f"({T4_MODEL_SWITCH['super_resolution']}). Re-run with --approve-kaggle-t4 once approved.",
+              file=sys.stderr, flush=True)
     print(f"\n[SCHEDULER] Report saved -> {report_path}", flush=True)
     return 0
 

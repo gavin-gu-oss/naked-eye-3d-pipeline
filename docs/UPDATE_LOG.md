@@ -14,6 +14,19 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-12-05 23:10] v4.16.3 通道策略落实到代码：Modal 优先、Colab 其次、Kaggle T4 须经同意
+- **更新时间**：2026-12-05 23:10（UTC+8）
+- **更新人**：Claude（按顾朋 2026-12-05 22:52 指令"Modal 优先、Colab 其次、Kaggle 的 T4 要等我同意，因为 T4 要换另一种模型"）
+- **版本 / Commit**：`v4.16.3`（分支 `feat/v4.16.3-kaggle-t4-approval`，合并进 `main`）
+- **更新内容**：
+  1. 调度器 Kaggle T4 派单须 `--approve-kaggle-t4`；未同意的集数进 `awaiting_approval`，标明模型切换内容。
+  2. 管线 SeedVR2 T4 档（`3b_q8`）须 T4 运行获准，否则报错停止。
+  3. 资料同步，并更正 v4.16.2 README 中关于调度顺序的错误说明。
+- **更新原因**：用户明确通道策略；原代码只要传 `--kaggle-slots` 就会派 Kaggle T4，没有单独的同意环节，且 T4 会自动换用另一档 SeedVR2 模型。
+- **变更文件**：`drivers/scheduler.py`、`pipeline/config.py`、`pipeline/seedvr2.py`、`scripts/outframe_render.py`、`pipeline/__init__.py`、`tests/test_outframe_v410.py`、`tests/test_outframe_v416.py`、`tests/test_outframe_v44.py`、`tests/test_outframe_v4*.py`（版本号）、`README.md`、`notebooks/OutFrame_GG_Colab_Runner.ipynb`、`docs/gpu-channels.md`、`docs/kaggle-temp-render-channel.md`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：Modal、Colab 派单逻辑不变；以前靠 `--kaggle-slots` 直接派 Kaggle 的用法现在需加 `--approve-kaggle-t4`。回滚点：v4.16.2（`9eba2d5`）。
+- **验收状态**：CI 等价环境全部测试通过；推送后 GitHub CI 通过再合并。
+
 ### [2026-12-05 22:45] v4.16.2 资料更新 + 合并进 main
 - **更新时间**：2026-12-05 22:45（UTC+8）
 - **更新人**：Claude（按顾朋 2026-12-05 22:22 指令"合并进 main，资料更新到最新"）

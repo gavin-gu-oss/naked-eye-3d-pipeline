@@ -46,15 +46,28 @@ SEEDVR2_VAE = "ema_vae_fp16.safetensors"
 SEEDVR2_TIER_ORDER = ("7b_fp16", "3b_fp16", "3b_q8")
 
 
-def pick_seedvr2_tier(vram_gb, requested="auto"):
-    """Pure: the best tier that fits `vram_gb`; an explicit tier is honoured. Raises when nothing fits."""
+LOW_VRAM_TIERS = ("3b_q8",)          # T4-class model: used only on an approved T4 run (v4.16.3)
+
+
+def pick_seedvr2_tier(vram_gb, requested="auto", low_vram_approved=False):
+    """
+    Pure: the best tier that fits `vram_gb`; an explicit tier is honoured. Raises when nothing fits.
+    The low-VRAM (T4) tier is a different model, so it is chosen only when the T4 run was approved by the owner
+    (`--allow-t4` / OUTFRAME_ALLOW_T4=1); otherwise the run stops instead of switching models silently.
+    """
     req = str(requested or "auto").strip().lower()
     if req != "auto":
         if req not in SEEDVR2_TIERS:
             raise ValueError(f"Unknown sr_model '{requested}' (valid: auto, {', '.join(SEEDVR2_TIER_ORDER)})")
+        if req in LOW_VRAM_TIERS and not low_vram_approved:
+            raise RuntimeError(f"SeedVR2 tier '{req}' is the T4 model; it needs an approved T4 run (--allow-t4).")
         return req
     for name in SEEDVR2_TIER_ORDER:
         if float(vram_gb or 0.0) >= SEEDVR2_TIERS[name]["min_vram_gb"]:
+            if name in LOW_VRAM_TIERS and not low_vram_approved:
+                raise RuntimeError(
+                    f"This GPU has {vram_gb} GB VRAM, so SeedVR2 would switch to the T4 model ({name}). That needs the "
+                    f"owner's approval: run with --allow-t4 once approved, or set \"sr_engine\": \"realesrgan\".")
             return name
     raise RuntimeError(
         f"SeedVR2 needs a GPU with >= {SEEDVR2_TIERS['3b_q8']['min_vram_gb']:.0f} GB VRAM (found {vram_gb} GB). "
