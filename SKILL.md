@@ -107,6 +107,12 @@ OutFrame-GG v4.16.0 continues the formal direct-delivery policy established in v
 - `temporal_alpha_flow` (default on, weight `0.5`) smooths the soft edge band (hair, fur, feathers, fabric) with object-motion flow; `sr_temporal` (default on) stabilizes Real-ESRGAN detail of the Stage 1b base plate.
 - `focus_pull` (default `0.6`) softly defocuses and dims the in-window background during pop-out; set `0` per episode in `outframe_config.json` to disable.
 
+## v4.17.0 Golden Samples (regression gate)
+
+- Before merging anything that touches matting, pop timing, frames or delivery, re-render the core golden set (G01 3D-25, G02 3D-16, G03 3D-20) on Modal and run `python3 scripts/golden_bench.py check --outputs <dir> --gpu L40S`. Exit code 1 means a core sample failed or regressed against `golden/baseline.json`; S01 (3D-10, foreground occlusion) is report-only.
+- Golden source clips live on Drive (`小红书视频工作流/黄金样片｜OutFrame-GG 回归基准 v1`) and in the Modal volume under `/_golden/`; render with `--source-folder '_golden/<folder>'`. Never overwrite a file of an existing set — a new or replaced clip means a new `set_version` and a new baseline.
+- Freeze a baseline only after a passing run has also been looked at by a person; pop windows and score floors are first estimates until then.
+
 ## Gotchas
 
 - **Avoid Third-Party CLI WebSockets**: Never rely on `google-colab-cli exec` for long GPU runs. Use the official Google Colab Web Notebook.

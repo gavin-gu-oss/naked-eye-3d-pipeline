@@ -179,6 +179,33 @@ def record_modal_spend(spend_log_path, ep, gpu, elapsed_sec, status="passed"):
     return cost, m_entry["total_usd"]
 
 
+def resolve_modal_source_dir(root, episode, source_folder=""):
+    """
+    v4.17.0: pick the episode folder inside the sources volume.
+    With `source_folder` (a path relative to the volume root, e.g. "_golden/3D-25-G01-..."), exactly that folder is used
+    and its last part must belong to the episode. Golden samples live under "_golden/", which the old top-level scan
+    never enters, so production runs and golden runs can never pick up each other's folder.
+    Without it, the old rule stays: first sorted top-level entry equal to the episode or starting with "<episode>-".
+    """
+    if source_folder:
+        rel = str(source_folder).strip().strip("/")
+        parts = [p for p in rel.split("/") if p]
+        if not parts or any(p in (".", "..") for p in parts):
+            raise ValueError(f"source_folder '{source_folder}' must be a plain relative path")
+        name = parts[-1]
+        if not (name == episode or name.startswith(f"{episode}-")):
+            raise ValueError(f"source_folder '{name}' does not belong to episode {episode}")
+        full = os.path.join(root, *parts)
+        if not os.path.isdir(full):
+            raise FileNotFoundError(f"source_folder '{name}' not found in {root}")
+        return full
+    for entry in sorted(os.listdir(root)):
+        full = os.path.join(root, entry)
+        if os.path.isdir(full) and (entry == episode or entry.startswith(f"{episode}-")):
+            return full
+    raise FileNotFoundError(f"Episode folder for {episode} not found in {root}")
+
+
 def build_modal_render_cmd(ep, base_dir, bgm_dir, cache_dir, profile="standard",
                            export_review_sheets=False, auto_repair=True, force=False,
                            frame_fixes=None, export_review_cache=False, patch_frames=False,
@@ -280,6 +307,7 @@ if modal is not None:
         export_review_cache: bool = False,
         patch_frames: bool = False,
         reanchor_tail: bool = True,
+        source_folder: str = "",
     ) -> dict:
         t0 = time.time()
         gpu_label, _ = resolve_modal_gpu(gpu_label)
@@ -294,18 +322,11 @@ if modal is not None:
         vol_sources.reload()
         vol_bgm.reload()
         work_base = "/tmp/outframe_modal_work"
-        cache_dir = os.path.join(VOL_OUTPUTS_MOUNT, "_cache", episode)
+        src_ep_dir = resolve_modal_source_dir(VOL_SOURCES_MOUNT, episode, source_folder)
+        cache_key = os.path.basename(src_ep_dir) if source_folder else episode
+        cache_dir = os.path.join(VOL_OUTPUTS_MOUNT, "_cache", cache_key)
         os.makedirs(work_base, exist_ok=True)
         os.makedirs(cache_dir, exist_ok=True)
-
-        src_ep_dir = None
-        for entry in sorted(os.listdir(VOL_SOURCES_MOUNT)):
-            full = os.path.join(VOL_SOURCES_MOUNT, entry)
-            if os.path.isdir(full) and (entry == episode or entry.startswith(f"{episode}-")):
-                src_ep_dir = full
-                break
-        if src_ep_dir is None:
-            raise FileNotFoundError(f"Episode folder for {episode} not found in {VOL_SOURCES_MOUNT}")
 
         local_ep_dir = os.path.join(work_base, os.path.basename(src_ep_dir))
         if os.path.exists(local_ep_dir):
@@ -403,11 +424,11 @@ if modal is not None:
         episode: str, gpu_label: str = "L40S", profile: str = "standard",
         export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
         frame_fixes: str = "", export_review_cache: bool = False, patch_frames: bool = False,
-        reanchor_tail: bool = True,
+        reanchor_tail: bool = True, source_folder: str = "",
     ) -> dict:
         return _run_episode_modal_impl(
             episode, "L40S", profile, export_review_sheets, auto_repair, force,
-            frame_fixes, export_review_cache, patch_frames, reanchor_tail,
+            frame_fixes, export_review_cache, patch_frames, reanchor_tail, source_folder,
         )
 
     @app.function(image=image, gpu="T4", timeout=MODAL_EPISODE_TIMEOUT_SEC, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
@@ -415,11 +436,11 @@ if modal is not None:
         episode: str, gpu_label: str = "T4", profile: str = "standard",
         export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
         frame_fixes: str = "", export_review_cache: bool = False, patch_frames: bool = False,
-        reanchor_tail: bool = True,
+        reanchor_tail: bool = True, source_folder: str = "",
     ) -> dict:
         return _run_episode_modal_impl(
             episode, "T4", profile, export_review_sheets, auto_repair, force,
-            frame_fixes, export_review_cache, patch_frames, reanchor_tail,
+            frame_fixes, export_review_cache, patch_frames, reanchor_tail, source_folder,
         )
 
     @app.function(image=image, gpu="L4", timeout=MODAL_EPISODE_TIMEOUT_SEC, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
@@ -427,11 +448,11 @@ if modal is not None:
         episode: str, gpu_label: str = "L4", profile: str = "standard",
         export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
         frame_fixes: str = "", export_review_cache: bool = False, patch_frames: bool = False,
-        reanchor_tail: bool = True,
+        reanchor_tail: bool = True, source_folder: str = "",
     ) -> dict:
         return _run_episode_modal_impl(
             episode, "L4", profile, export_review_sheets, auto_repair, force,
-            frame_fixes, export_review_cache, patch_frames, reanchor_tail,
+            frame_fixes, export_review_cache, patch_frames, reanchor_tail, source_folder,
         )
 
     @app.function(image=image, gpu="A10", timeout=MODAL_EPISODE_TIMEOUT_SEC, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
@@ -439,11 +460,11 @@ if modal is not None:
         episode: str, gpu_label: str = "A10", profile: str = "standard",
         export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
         frame_fixes: str = "", export_review_cache: bool = False, patch_frames: bool = False,
-        reanchor_tail: bool = True,
+        reanchor_tail: bool = True, source_folder: str = "",
     ) -> dict:
         return _run_episode_modal_impl(
             episode, "A10", profile, export_review_sheets, auto_repair, force,
-            frame_fixes, export_review_cache, patch_frames, reanchor_tail,
+            frame_fixes, export_review_cache, patch_frames, reanchor_tail, source_folder,
         )
 
     @app.function(image=image, gpu="A100-40GB", timeout=MODAL_EPISODE_TIMEOUT_SEC, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
@@ -451,11 +472,11 @@ if modal is not None:
         episode: str, gpu_label: str = "A100", profile: str = "standard",
         export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
         frame_fixes: str = "", export_review_cache: bool = False, patch_frames: bool = False,
-        reanchor_tail: bool = True,
+        reanchor_tail: bool = True, source_folder: str = "",
     ) -> dict:
         return _run_episode_modal_impl(
             episode, "A100", profile, export_review_sheets, auto_repair, force,
-            frame_fixes, export_review_cache, patch_frames, reanchor_tail,
+            frame_fixes, export_review_cache, patch_frames, reanchor_tail, source_folder,
         )
 
     @app.function(image=image, gpu="H100", timeout=MODAL_EPISODE_TIMEOUT_SEC, retries=_COMMON_RETRIES, volumes=_COMMON_VOLUMES)
@@ -463,11 +484,11 @@ if modal is not None:
         episode: str, gpu_label: str = "H100", profile: str = "standard",
         export_review_sheets: bool = False, auto_repair: bool = True, force: bool = False,
         frame_fixes: str = "", export_review_cache: bool = False, patch_frames: bool = False,
-        reanchor_tail: bool = True,
+        reanchor_tail: bool = True, source_folder: str = "",
     ) -> dict:
         return _run_episode_modal_impl(
             episode, "H100", profile, export_review_sheets, auto_repair, force,
-            frame_fixes, export_review_cache, patch_frames, reanchor_tail,
+            frame_fixes, export_review_cache, patch_frames, reanchor_tail, source_folder,
         )
 
     _GPU_DISPATCH = {
@@ -491,6 +512,7 @@ if modal is not None:
         export_review_cache: bool = False,
         patch_frames: bool = False,
         no_reanchor_tail: bool = False,
+        source_folder: str = "",
     ):
         gpu_label, _ = resolve_modal_gpu(gpu)
         fn = _GPU_DISPATCH[gpu_label]
@@ -505,5 +527,6 @@ if modal is not None:
             export_review_cache=export_review_cache,
             patch_frames=patch_frames,
             reanchor_tail=not no_reanchor_tail,
+            source_folder=source_folder,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
