@@ -44,6 +44,7 @@ v4.3.0: lossless matte, foreground decontamination, gentle matte refinement, pop
 v4.1.x / v4.2.0: aligned mattes, hard QC + atomic delivery, source revision resolve, cover scoring, pinned deps.
 """
 import argparse
+import contextlib
 import datetime
 import gc
 import glob
@@ -85,8 +86,15 @@ from pipeline.config import (  # noqa: E402
     PIPELINE_VERSION,
     POP_TRIGGERS,
     RUN_MODES,
+    DELIVERY_H,
+    DELIVERY_W,
+    GEOM_SCALE,
+    REF_H,
+    REF_W,
     TARGET_H,
     TARGET_W,
+    WORK_H,
+    WORK_W,
     VALID_POP_REGIONS,
     VALID_SHADOW_DIRS,
     VALID_TECHS,
@@ -100,6 +108,7 @@ from pipeline.config import (  # noqa: E402
 from pipeline.delivery import (  # noqa: E402
     BGM_GAIN_DB,
     COVER_H,
+    COVER_H_DELIVERY,
     COVER_OFFSETS,
     LIMITER_DB,
     MAX_TRUE_PEAK_DBTP,
@@ -160,6 +169,7 @@ from pipeline.qc import (  # noqa: E402
     score_frame_12d,
     summarize_frame_qc,
 )
+from pipeline.upscale import guided_upsample_alpha, load_alpha16, save_alpha16  # noqa: E402
 from pipeline.temporal import (  # noqa: E402
     TEMPORAL_ALPHA_FLOW_DEFAULT,
     TEMPORAL_ALPHA_WEIGHT,
@@ -239,7 +249,19 @@ GPU_NAME = "UNINITIALIZED"
 VRAM_GB = 0.0
 DEVICE = None
 
-_ELLIPSE = {k: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)) for k in (7, 21, 31)}
+def _odd_scaled(n):
+    v = max(3, int(round(n * GEOM_SCALE)))
+    return v if v % 2 == 1 else v + 1
+
+
+# Morphology kernels are authored in REF px (1080-wide) and scaled to the analysis canvas (v4.14.0).
+_ELLIPSE = {k: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (_odd_scaled(k), _odd_scaled(k))) for k in (7, 21, 31)}
+_AREA_SCALE = GEOM_SCALE * GEOM_SCALE        # REF px^2 -> canvas px^2
+
+
+def to_ref_px(canvas_px):
+    """Pixel count measured on the analysis canvas -> REF (1080x1920) units used by every QC threshold."""
+    return int(round(float(canvas_px) / _AREA_SCALE))
 
 
 # =========================================================================================================
@@ -1049,10 +1071,13 @@ class MatteCache:
         return len(self.frames)
 
     def frame_u8(self, i):
-        return self.frames[i]
+        f = self.frames[i]
+        if f.shape[:2] != (TARGET_H, TARGET_W):          # same-aspect matte at another size -> analysis canvas
+            f, _ = align_alpha_frame(f)
+        return f
 
     def alpha(self, i):
-        return self.frames[i].astype(np.float32) / 255.0
+        return self.frame_u8(i).astype(np.float32) / 255.0
 
     def __iter__(self):
         for i in range(len(self.frames)):
@@ -1174,7 +1199,7 @@ def fill_small_holes(alpha_f, max_hole_frac=0.002):
     if n <= 2:
         return alpha_f
     h, w = body.shape
-    max_px = max(30, int(area * max_hole_frac))
+    max_px = max(int(round(30 * _AREA_SCALE)), int(area * max_hole_frac))
     x, y, bw, bh, a = (stats[:, k] for k in range(5))
     small = (a <= max_px) & (x > 0) & (y > 0) & (x + bw < w) & (y + bh < h)
     small[0] = False
@@ -1195,8 +1220,8 @@ def refine_alpha(alpha_f, prev_keep=None):
     Returns (alpha_refined, keep_map_u8).
       - Main body + components >= 8% of it are kept and refreshed to KEEP_HISTORY_FRAMES.
       - A smaller component touching last frame's kept area survives on history only, decaying by 1 per frame,
-        so a paw/tail tip never blinks out but a stray fragment cannot persist forever.
-      - Feathered keep mask; solid interior core; soft silhouette edge (fur / whiskers) untouched; small holes filled.
+        so a thin part (paw, tail tip, handle) never blinks out but a stray fragment cannot persist forever.
+      - Feathered keep mask; solid interior core; soft silhouette edge (hair / fur / fine strands) untouched; small holes filled.
     """
     alpha_f = alpha_f.astype(np.float32)
     bin_mask = (alpha_f > 0.20).astype(np.uint8)
@@ -1204,28 +1229,28 @@ def refine_alpha(alpha_f, prev_keep=None):
     life = np.zeros(num_labels, dtype=np.int16)
     if num_labels > 1:
         areas = stats[1:, cv2.CC_STAT_AREA]
-        min_keep = max(400, int(int(areas.max()) * 0.08))
+        min_keep = max(int(round(400 * _AREA_SCALE)), int(int(areas.max()) * 0.08))
         life[1:][areas >= min_keep] = KEEP_HISTORY_FRAMES
         if prev_keep is not None and np.any(prev_keep):
             prev_d = cv2.dilate(prev_keep, _ELLIPSE[31])
             prev_life = np.zeros(num_labels, dtype=np.int16)
             np.maximum.at(prev_life, labels.ravel(), prev_d.ravel().astype(np.int16))
-            hist = (life == 0) & (prev_life > 0) & (stats[:, cv2.CC_STAT_AREA] >= 40)
+            hist = (life == 0) & (prev_life > 0) & (stats[:, cv2.CC_STAT_AREA] >= max(8, int(round(40 * _AREA_SCALE))))
             hist[0] = False
             life[hist] = prev_life[hist] - 1
     keep_map = life[labels].clip(0, 255).astype(np.uint8)
     keep = (keep_map > 0).astype(np.uint8)
-    keep_soft = cv2.GaussianBlur(cv2.dilate(keep, _ELLIPSE[21]).astype(np.float32), (0, 0), 4.0)
+    keep_soft = cv2.GaussianBlur(cv2.dilate(keep, _ELLIPSE[21]).astype(np.float32), (0, 0), 4.0 * GEOM_SCALE)
     a = alpha_f * np.clip(keep_soft, 0.0, 1.0)
     a = fill_small_holes(a)
     core = cv2.erode((a > 0.85).astype(np.uint8), _ELLIPSE[7])
-    core_soft = cv2.GaussianBlur(core.astype(np.float32), (0, 0), 1.5)
+    core_soft = cv2.GaussianBlur(core.astype(np.float32), (0, 0), 1.5 * GEOM_SCALE)
     a = np.maximum(a, core_soft * (a > 0.5))
     a[a < 0.02] = 0.0
     return np.clip(a, 0.0, 1.0).astype(np.float32), keep_map
 
 
-def clean_cat_alpha(alpha_u8):
+def clean_subject_alpha(alpha_u8):
     """Backward-compatible wrapper (single frame, no temporal history)."""
     if alpha_u8.ndim == 3:
         alpha_u8 = cv2.cvtColor(alpha_u8, cv2.COLOR_BGR2GRAY)
@@ -1238,7 +1263,7 @@ def motion_signature(frame_bgr):
 
 
 def stabilize_alpha(alpha, prev_alpha, sig, prev_sig, static_delta=6.0, max_jump=0.20, weight_prev=0.45):
-    """Causal EMA on pixels whose COLOUR did not change (a cat and a background of equal brightness still count as
+    """Causal EMA on pixels whose COLOUR did not change (a subject and a background of equal brightness still count as
     motion), removing residual matte shimmer without motion trails. sig = motion_signature(frame) (H,W,3) or grey."""
     if prev_alpha is None or prev_sig is None:
         return alpha
@@ -1306,8 +1331,8 @@ def evaluate_qc_metrics(
     if vstream is None:
         failures.append("missing_video_stream")
     else:
-        if width != TARGET_W or height != TARGET_H:
-            failures.append(f"wrong_resolution:{width}x{height}!=1080x1920")
+        if width != DELIVERY_W or height != DELIVERY_H:
+            failures.append(f"wrong_resolution:{width}x{height}!={DELIVERY_W}x{DELIVERY_H}")
         if pix_fmt and pix_fmt != "yuv420p":
             failures.append(f"wrong_pix_fmt:{pix_fmt}!=yuv420p")
         if actual_fps is None or abs(actual_fps - expected_fps) > 0.25:
@@ -1502,9 +1527,10 @@ def cover_crop_resize(img, w=TARGET_W, h=TARGET_H):
     return img[y0:y0 + h, x0:x0 + w]
 
 
-def needs_super_resolution(src_w, src_h):
-    """Native ~1080p (or larger) sources skip Real-ESRGAN: per-frame SR there only adds fur shimmer."""
-    return not (src_w >= TARGET_W * 0.92 and src_h >= TARGET_H * 0.92)
+def needs_super_resolution(src_w, src_h, size=None):
+    """Sources already at ~delivery size (or larger) skip Real-ESRGAN: per-frame SR there only adds texture shimmer."""
+    w, h = (DELIVERY_W, DELIVERY_H) if size is None else size
+    return not (src_w >= w * 0.92 and src_h >= h * 0.92)
 
 
 def blend_sr_with_bicubic(sr, bic, strength):
@@ -1512,20 +1538,43 @@ def blend_sr_with_bicubic(sr, bic, strength):
     return sr * s + bic * (1.0 - s)
 
 
-def plan_stage1(probe, sr_strength):
-    """Pure (unit-tested): 'reuse' | 'resize' | 'realesrgan'."""
-    if (probe.get("width"), probe.get("height")) == (TARGET_W, TARGET_H) and not probe.get("rotation") and \
-            probe.get("codec") in ("h264", "hevc", "mpeg4", "vp9", "av1", "prores"):
+def _reusable_codec(probe):
+    return not probe.get("rotation") and probe.get("codec") in ("h264", "hevc", "mpeg4", "vp9", "av1", "prores")
+
+
+def plan_stage1(probe, sr_strength=None):
+    """Pure (unit-tested). v4.14.0 Stage 1 builds the 720x1280 working video: 'reuse' | 'resize' (never SR)."""
+    if (probe.get("width"), probe.get("height")) == (WORK_W, WORK_H) and _reusable_codec(probe):
         return "reuse"
-    if sr_strength <= 0.0 or not needs_super_resolution(probe.get("width") or 0, probe.get("height") or 0):
+    return "resize"
+
+
+def plan_base_plate(probe, sr_strength, size=None):
+    """
+    Pure (unit-tested). Stage 1b builds the 1080x1920 base plate for the final layered composite:
+    'reuse' (source already 1080x1920) | 'resize' (source >= ~1080p, or sr_strength == 0) | 'realesrgan'.
+    """
+    w, h = (DELIVERY_W, DELIVERY_H) if size is None else size
+    if (probe.get("width"), probe.get("height")) == (w, h) and _reusable_codec(probe):
+        return "reuse"
+    if sr_strength <= 0.0 or not needs_super_resolution(probe.get("width") or 0, probe.get("height") or 0, (w, h)):
         return "resize"
     return "realesrgan"
 
 
+def stage1_prepare_work_video(in_mp4, out_mp4, probe):
+    """v4.14.0 Stage 1: 720x1280 working video for every analysis stage (reuse or area-resize, never SR)."""
+    return stage1_prepare_video(in_mp4, out_mp4, probe, sr_strength=0.0, size=(WORK_W, WORK_H))
+
+
 def stage1_prepare_video(in_mp4, out_1080_mp4, probe, sr_strength=DEFAULT_SR_STRENGTH, sr_batch_size=SR_BATCH_SIZE,
-                         sr_temporal=True):
-    """Returns (working_video_path, fps, frames, first_bgr, sr_info)."""
-    mode = plan_stage1(probe, sr_strength)
+                         sr_temporal=True, size=None):
+    """
+    Cover-crop the source to `size` (default: 1080x1920 delivery base plate), super-resolving with Real-ESRGAN only
+    when the source is smaller than the target. Returns (video_path, fps, frames, first_bgr, info).
+    """
+    tw, th = (DELIVERY_W, DELIVERY_H) if size is None else (int(size[0]), int(size[1]))
+    mode = plan_base_plate(probe, sr_strength, (tw, th))
     fps = probe["fps"] or 24.0
     os.makedirs(os.path.dirname(os.path.abspath(out_1080_mp4)), exist_ok=True)
     if mode == "reuse":
@@ -1537,11 +1586,13 @@ def stage1_prepare_video(in_mp4, out_1080_mp4, probe, sr_strength=DEFAULT_SR_STR
         ok, first = cap.read()
         cap.release()
         assert ok, "Cannot decode first frame of source"
-        print(f"[PROOF][STAGE1] Source already {TARGET_W}x{TARGET_H} -> reused as-is (no re-encode).", flush=True)
+        print(f"[PROOF][STAGE1] Source already {tw}x{th} -> reused as-is (no re-encode).", flush=True)
         return in_mp4, fps, int(probe["frames"]), first, {"mode": "reuse_source", "strength": 0.0,
                                                           "source_resolution": f"{probe['width']}x{probe['height']}"}
-    import torch
-    import torch.nn.functional as F
+    torch = F = None
+    if mode == "realesrgan":                            # torch only when super-resolution actually runs
+        import torch
+        import torch.nn.functional as F
 
     sr_model = None
     if mode == "realesrgan":
@@ -1562,7 +1613,7 @@ def stage1_prepare_video(in_mp4, out_1080_mp4, probe, sr_strength=DEFAULT_SR_STR
 
     ff = subprocess.Popen([
         "ffmpeg", "-y", "-v", "warning", "-f", "rawvideo", "-vcodec", "rawvideo",
-        "-s", f"{TARGET_W}x{TARGET_H}", "-pix_fmt", "bgr24", "-r", f"{fps:.6f}", "-i", "-",
+        "-s", f"{tw}x{th}", "-pix_fmt", "bgr24", "-r", f"{fps:.6f}", "-i", "-",
         "-c:v", "libx264", "-crf", "6", "-preset", "fast", "-pix_fmt", "yuv420p", out_1080_mp4,
     ], stdin=subprocess.PIPE)
     cap = cv2.VideoCapture(in_mp4)
@@ -1577,19 +1628,19 @@ def stage1_prepare_video(in_mp4, out_1080_mp4, probe, sr_strength=DEFAULT_SR_STR
         t = torch.from_numpy(np.stack(rgbs, axis=0)).permute(0, 3, 1, 2).half().to(DEVICE) / 255.0
         sr = sr_model(t).float().clamp(0, 1)
         _, _, oh, ow = sr.shape
-        scale = max(TARGET_W / ow, TARGET_H / oh)
+        scale = max(tw / ow, th / oh)
         nw, nh = int(round(ow * scale)), int(round(oh * scale))
         sr = F.interpolate(sr, size=(nh, nw), mode="bicubic", align_corners=False, antialias=scale < 1.0)
         bic = F.interpolate(t.float(), size=(nh, nw), mode="bicubic", align_corners=False)
         out = blend_sr_with_bicubic(sr, bic, sr_strength).clamp(0, 1)
-        y0, x0 = (nh - TARGET_H) // 2, (nw - TARGET_W) // 2
-        out = out[:, :, y0:y0 + TARGET_H, x0:x0 + TARGET_W]
+        y0, x0 = (nh - th) // 2, (nw - tw) // 2
+        out = out[:, :, y0:y0 + th, x0:x0 + tw]
         if not sr_temporal:
             out_np = (out.permute(0, 2, 3, 1).cpu().numpy() * 255.0 + 0.5).astype(np.uint8)
             del t, sr, bic, out
             return [cv2.cvtColor(out_np[k], cv2.COLOR_RGB2BGR) for k in range(out_np.shape[0])]
         # v4.13.0: stabilize the SR detail layer (blend - bicubic base) across frames on static pixels.
-        base = bic.clamp(0, 1)[:, :, y0:y0 + TARGET_H, x0:x0 + TARGET_W]
+        base = bic.clamp(0, 1)[:, :, y0:y0 + th, x0:x0 + tw]
         out_f = out.permute(0, 2, 3, 1).cpu().numpy() * 255.0
         base_f = base.permute(0, 2, 3, 1).cpu().numpy() * 255.0
         del t, sr, bic, out, base
@@ -1601,7 +1652,7 @@ def stage1_prepare_video(in_mp4, out_1080_mp4, probe, sr_strength=DEFAULT_SR_STR
         return res
 
     try:
-        with torch.no_grad():
+        with (torch.no_grad() if torch is not None else contextlib.nullcontext()):
             pending = []
             while True:
                 ret, frame = cap.read()
@@ -1611,7 +1662,7 @@ def stage1_prepare_video(in_mp4, out_1080_mp4, probe, sr_strength=DEFAULT_SR_STR
                         if len(pending) < batch_sz:
                             continue
                     else:
-                        bgr = cover_crop_resize(frame)
+                        bgr = cover_crop_resize(frame, tw, th)
                         if first_bgr is None:
                             first_bgr = bgr.copy()
                         ff.stdin.write(np.ascontiguousarray(bgr).tobytes())
@@ -1652,11 +1703,12 @@ def stage1_prepare_video(in_mp4, out_1080_mp4, probe, sr_strength=DEFAULT_SR_STR
     assert ff.returncode == 0, "ffmpeg failed during Stage 1"
     if sr_model is not None:
         del sr_model
-    free_vram()
+        free_vram()
     info = {"mode": "realesrgan_x2_bicubic_blend" if mode == "realesrgan" else "resize_only",
             "sr_temporal": bool(sr_temporal) if mode == "realesrgan" else False,
             "strength": round(float(sr_strength), 3) if mode == "realesrgan" else 0.0,
             "source_resolution": f"{probe['width']}x{probe['height']}",
+            "output_resolution": f"{tw}x{th}",
             "sr_ms_per_frame": round(1000 * t_sr / max(1, idx), 1) if mode == "realesrgan" else None}
     return out_1080_mp4, fps, idx, first_bgr, info
 
@@ -2075,7 +2127,7 @@ def measure_subject_depth_both(matte_iter, depths_norm, n_frames):
 
 
 def measure_subject_depth(matte_iter, depths_norm, n_frames, percentile=None):
-    """Per-frame subject depth: median (default) or a high percentile (head / paws first). Holds the last value."""
+    """Per-frame subject depth: median (default) or a high percentile (the nearest part first). Holds the last value."""
     z = np.zeros(n_frames, dtype=np.float32)
     last_val, count = 0.25, 0
     for i, a in enumerate(matte_iter):
@@ -2099,7 +2151,7 @@ def subject_border_overlap(matte, border_mask, s=4):
     for i in range(len(matte)):
         fr_u8 = matte.frame_u8(i) if hasattr(matte, "frame_u8") else matte.frames[i]
         small = cv2.resize(fr_u8, (TARGET_W // s, TARGET_H // s), interpolation=cv2.INTER_AREA)
-        out[i] = int(np.sum((small > 127) & bm)) * s * s
+        out[i] = to_ref_px(int(np.sum((small > 127) & bm)) * s * s)
     return out
 
 
@@ -2278,22 +2330,29 @@ def stage_cache_keys(spec, matting_engine):
     Per-stage cache fingerprints. Downstream keys chain upstream keys so:
       - Changing pop_t / pop_trigger / tech / BGM / cover_t reuses Stages 1-4 immediately (0 GPU work).
       - Changing source_video invalidates Stages 1-4 automatically.
-      - Changing sr_strength invalidates Stages 1-4; changing matting_engine invalidates Stages 3/3.5/4 only.
+      - v4.14.0: Stage 1 (720p working video) depends only on the source; Stage 1b (1080p base plate) carries every
+        super-resolution setting, so changing sr_strength / sr_temporal re-runs Stage 1b only, never the matting.
     """
     probe = spec.get("probe") or {}
-    s1_payload = {
-        "v": "4.10.0",
+    s1 = _hash_dict({
+        "v": "4.14.0-work",
         "source_sha256": spec.get("source_sha256"),
-        "sr_strength": round(float(spec.get("sr_strength", DEFAULT_SR_STRENGTH)), 4),
-        "stage1_mode": plan_stage1(probe, spec.get("sr_strength", DEFAULT_SR_STRENGTH)) if probe else "unknown",
+        "work_size": f"{WORK_W}x{WORK_H}",
+        "stage1_mode": plan_stage1(probe) if probe else "unknown",
+    })
+    sr_strength = float(spec.get("sr_strength", DEFAULT_SR_STRENGTH))
+    s1b_payload = {
+        "v": "4.14.0-base",
+        "source_sha256": spec.get("source_sha256"),
+        "delivery_size": f"{DELIVERY_W}x{DELIVERY_H}",
+        "sr_strength": round(sr_strength, 4),
+        "base_mode": plan_base_plate(probe, sr_strength) if probe else "unknown",
         "esrgan_url": PINNED_DEPS["esrgan_url"],
         "esrgan_sha256": PINNED_DEPS.get("esrgan_sha256"),
     }
-    # v4.13.0: SR detail temporal stabilization changes Stage 1 output only when Real-ESRGAN actually runs, so the
-    # key changes only for those sources (native 1080p / resize-only caches stay valid).
-    if probe and s1_payload["stage1_mode"] == "realesrgan":
-        s1_payload["sr_temporal"] = bool(spec.get("sr_temporal", True))
-    s1 = _hash_dict(s1_payload)
+    if probe and s1b_payload["base_mode"] == "realesrgan":
+        s1b_payload["sr_temporal"] = bool(spec.get("sr_temporal", True))
+    s1b = _hash_dict(s1b_payload)
     s2 = _hash_dict({
         "stage1": s1,
         "birefnet_repo": PINNED_DEPS["birefnet_repo"],
@@ -2325,7 +2384,7 @@ def stage_cache_keys(spec, matting_engine):
         "vda_hf_rev": PINNED_DEPS["vda_hf_rev"],
         "vda_max_res": VDA_MAX_RES,
     })
-    return {"stage1": s1, "stage2": s2, "stage3": s3, "stage35": s35, "stage4": s4}
+    return {"stage1": s1, "stage1b": s1b, "stage2": s2, "stage3": s3, "stage35": s35, "stage4": s4}
 
 
 def _done_path(cache_dir, stage_name):
@@ -2367,10 +2426,8 @@ def _exec_stage1(job):
         return cached, True
     os.makedirs(cache_dir, exist_ok=True)
     ts = time.time()
-    out_mp4 = os.path.join(cache_dir, "stage1_1080.mp4")
-    work_video, fps, n_frames, first_bgr, sr_info = stage1_prepare_video(
-        spec["source_video"], out_mp4, probe, spec["sr_strength"], sr_temporal=spec.get("sr_temporal", True)
-    )
+    out_mp4 = os.path.join(cache_dir, "stage1_work.mp4")
+    work_video, fps, n_frames, first_bgr, sr_info = stage1_prepare_work_video(spec["source_video"], out_mp4, probe)
     assert n_frames == probe["frames"], f"ABORT: Stage 1 produced {n_frames} frames, source has {probe['frames']}."
     ok_w = cv2.imwrite(first_png, first_bgr, [int(cv2.IMWRITE_PNG_COMPRESSION), 1])
     assert ok_w, f"Failed writing {first_png}"
@@ -2384,6 +2441,41 @@ def _exec_stage1(job):
         "elapsed_sec": round(time.time() - ts, 1),
     }
     _write_stage_done(cache_dir, "stage1", data)
+    return data, False
+
+
+def _exec_stage1b(job):
+    """v4.14.0 Stage 1b: 1080x1920 base plate for the final layered composite (Real-ESRGAN only if the source is smaller)."""
+    cache_dir = job["cache_dir"]
+    spec = job["spec"]
+    probe = spec["probe"]
+    key = job["cache_keys"]["stage1b"]
+    cached = _read_stage_done(cache_dir, "stage1b", key)
+    if cached and os.path.isfile(cached.get("base_video", "")):
+        print(f"[PROOF][CACHE-HIT] {spec['episode']} stage1b -> {os.path.basename(cached['base_video'])}", flush=True)
+        return cached, True
+    if plan_base_plate(probe, spec["sr_strength"]) == "realesrgan" and not _cuda_available_quiet():
+        raise RuntimeError(
+            f"[STAGE1B] {spec['episode']}: the {probe.get('width')}x{probe.get('height')} source needs Real-ESRGAN for the "
+            f"1080p base plate but no CUDA GPU is available. Run on a GPU channel, or set \"sr_strength\": 0 in "
+            f"outframe_config.json to use plain bicubic upscaling on purpose (never applied silently).")
+    os.makedirs(cache_dir, exist_ok=True)
+    ts = time.time()
+    out_mp4 = os.path.join(cache_dir, "stage1b_base_1080.mp4")
+    base_video, fps, n_frames, _first, base_info = stage1_prepare_video(
+        spec["source_video"], out_mp4, probe, spec["sr_strength"], sr_temporal=spec.get("sr_temporal", True),
+        size=(DELIVERY_W, DELIVERY_H),
+    )
+    assert n_frames == probe["frames"], f"ABORT: Stage 1b produced {n_frames} frames, source has {probe['frames']}."
+    data = {
+        "cache_key": key,
+        "base_video": base_video,
+        "fps": float(fps),
+        "n_frames": int(n_frames),
+        "base_info": base_info,
+        "elapsed_sec": round(time.time() - ts, 1),
+    }
+    _write_stage_done(cache_dir, "stage1b", data)
     return data, False
 
 
@@ -2619,6 +2711,18 @@ def _export_suspect_triptychs_from_files(work_video, out_mp4, matte, suspect_det
     return paths
 
 
+def delivery_cover(cand, cover_hi_frames):
+    """3:4 cover (1080x1440) cut from the 1080p delivery frame of the chosen candidate; upscaled fallback otherwise."""
+    _sc, _t, crop_lo, metrics = cand
+    fi = metrics.get("frame_index")
+    hi = cover_hi_frames.get(fi) if fi is not None else None
+    if hi is not None:
+        y = int(round(metrics.get("crop_y", 0) * DELIVERY_W / float(TARGET_W)))
+        y = max(0, min(DELIVERY_H - COVER_H_DELIVERY, y))
+        return hi[y:y + COVER_H_DELIVERY]
+    return cv2.resize(crop_lo, (DELIVERY_W, COVER_H_DELIVERY), interpolation=cv2.INTER_LANCZOS4)
+
+
 def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
     """
     v4.7.0 Stage 5: O(1)-RAM 1080P compositing + RAFT/DIS optical-flow temporal audit + 12D S/A/B/C/D veto-first
@@ -2723,7 +2827,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
         in_mp4, probe["has_audio"], bgm_path, dur_sec, loudnorm=loudnorm_on, target_lufs=target_lufs
     )
     ff_cmd = ["ffmpeg", "-y", "-v", "warning", "-f", "rawvideo", "-vcodec", "rawvideo",
-              "-s", f"{TARGET_W}x{TARGET_H}", "-pix_fmt", "bgr24", "-r", f"{fps:.6f}", "-i", "-"]
+              "-s", f"{DELIVERY_W}x{DELIVERY_H}", "-pix_fmt", "bgr24", "-r", f"{fps:.6f}", "-i", "-"]
     ff_cmd += a_inputs + a_filter + a_map
     ff_cmd += final_video_encode_args()
     ff_cmd += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", stage["mp4"]]
@@ -2735,11 +2839,75 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
     biref_cache = {}
 
     stab_holder = {"last": None}
+    cover_hi_frames = {}
+    last_layers = {}
 
-    def _run_composite_pass(active_matte, compute_flow=True, encode_mp4=True):
+    base_plate = job.get("base_plate") or {}
+    assert base_plate.get("base_video") and os.path.isfile(base_plate["base_video"]), \
+        f"Stage 1b base plate missing for {ep}; the 1080p deliverable is built from it."
+
+    def _render_delivery(layers_dir, layer_params, keep_indices):
+        """
+        v4.14.0 final layered composite at 1080x1920: base plate (Stage 1b) + matte guided-upsampled from the final
+        720p layer + overlay drawn natively at 1080 + the exact per-frame pop / focus weights of the audited pass.
+        Encodes the deliverable once (BT.709, audio graph). Returns {frame_index: 1080p composite} for cover frames.
+        """
+        size_hi = (DELIVERY_W, DELIVERY_H)
+        ov_hi = build_static_overlay(tech, bar_ratio=bar_ratio, size=size_hi)
+        bm_hi = get_frame_border_mask(tech, bar_ratio=bar_ratio, size=size_hi)
+        prm_hi = build_pop_region_mask(spec.get("pop_region", "all"), DELIVERY_H, DELIVERY_W)
+        cap_b = cv2.VideoCapture(base_plate["base_video"])
+        proc_d = subprocess.Popen(ff_cmd, stdin=subprocess.PIPE)
+        kept, n_written = {}, 0
+        try:
+            for i in range(n_frames):
+                ok_b, base = cap_b.read()
+                assert ok_b, f"Base plate ended early at frame {i}/{n_frames}"
+                if base.shape[:2] != (DELIVERY_H, DELIVERY_W):
+                    base = cover_crop_resize(base, DELIVERY_W, DELIVERY_H)
+                prm = layer_params[i]
+                if prm["replace"]:
+                    rp = prm["replace"][-1]
+                    img = cv2.imread(rp if os.path.isabs(rp) else os.path.join(fdir, rp), cv2.IMREAD_COLOR)
+                    assert img is not None, f"replace_frame image not readable for frame {i}: {rp}"
+                    comp_hi = cv2.resize(img, size_hi, interpolation=cv2.INTER_LANCZOS4) \
+                        if img.shape[:2] != (DELIVERY_H, DELIVERY_W) else img
+                else:
+                    a_hi = guided_upsample_alpha(load_alpha16(os.path.join(layers_dir, f"{i:05d}.png")), base)
+                    comp_hi = composite_depth_3d(
+                        base, a_hi, None, tech, z_thresh, border_mask=bm_hi, obj_pop_weight=prm["pop_w"],
+                        overlay=ov_hi, linear=spec["composite_linear"], pop_region_mask=prm_hi,
+                        shadow_dir=shadow_dir, bar_ratio=bar_ratio,
+                        focus_pull=focus_strength, focus_weight=float(focus_sched[i]))[0]
+                proc_d.stdin.write(np.ascontiguousarray(comp_hi).tobytes())
+                n_written += 1
+                if i in keep_indices:
+                    kept[i] = comp_hi.copy()
+                if i % 48 == 0:
+                    print(f"  [HEARTBEAT][DELIVERY-1080] {i}/{n_frames} frames...", flush=True)
+        finally:
+            cap_b.release()
+            proc_d.stdin.close()
+            proc_d.wait()
+        assert proc_d.returncode == 0, f"ffmpeg failed on {ep} (1080p delivery encode)"
+        assert n_written == n_frames, f"ABORT: delivery wrote {n_written} frames, expected {n_frames}"
+        return kept
+
+    def _run_composite_pass(active_matte, compute_flow=True, encode_mp4=True, export_layers=None):
+        """
+        encode_mp4=True renders the 1080p deliverable at the end of the pass. export_layers (default: encode_mp4)
+        writes the final matte layers; the preview audit pass exports them too, so when auto-repair accepts no
+        change the deliverable is rendered straight from the audited layers without a second analysis pass.
+        """
         best_win = [None, None, None]
         cap_up = cv2.VideoCapture(work_video)
-        proc = subprocess.Popen(ff_cmd, stdin=subprocess.PIPE) if encode_mp4 else None
+        if export_layers is None:
+            export_layers = encode_mp4
+        layers_dir = os.path.join(cache_dir, "delivery_layers") if export_layers else None
+        if layers_dir:
+            shutil.rmtree(layers_dir, ignore_errors=True)
+            os.makedirs(layers_dir, exist_ok=True)
+        layer_params = []
         prev_keep = prev_alpha = prev_sig = prev_ov_px = prev_raw = None
         alpha_stab = (FlowAlphaStabilizer(weight=spec.get("temporal_alpha_weight", TEMPORAL_ALPHA_WEIGHT))
                       if spec.get("temporal_alpha_flow", TEMPORAL_ALPHA_FLOW_DEFAULT) else None)
@@ -2780,6 +2948,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                     return_overlap_px=True, pop_region_mask=pop_region_mask,
                     shadow_dir=shadow_dir, bar_ratio=bar_ratio,
                     focus_pull=focus_strength, focus_weight=float(focus_sched[i]), return_background=True)
+                ov_px = to_ref_px(ov_px)
                 applied_c = []
                 if frame_rules:
                     comp, applied_c = apply_frame_comp_fixes(i, comp, frame_rules, fdir)
@@ -2814,32 +2983,40 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                 ov_frames.append(ov_px)
                 prev_alpha, prev_sig, prev_ov_px, prev_raw = alpha_f32, sig, ov_px, fr
 
-                if proc is not None:
-                    proc.stdin.write(np.ascontiguousarray(comp).tobytes())
+                if layers_dir:
+                    save_alpha16(os.path.join(layers_dir, f"{i:05d}.png"), alpha_f32)
+                    layer_params.append({
+                        "pop_w": float(pop_w),
+                        "replace": [r_["path"] for r_ in (frame_rules or []) if r_.get("action") == "replace_frame"],
+                    })
                 written_cnt += 1
 
                 t_sec = i / fps
                 for wi, (ta, tb) in enumerate(cover_windows):
                     if ta <= t_sec < tb and (i % 3 == 0):
                         sc, crop_y, metrics = score_cover_crops(comp, alpha_f32, eff_a, border_mask, tech)
+                        metrics = dict(metrics, frame_index=int(i))
                         if best_win[wi] is None or sc > best_win[wi][0]:
                             best_win[wi] = (sc, t_sec, comp[crop_y:crop_y + COVER_H].copy(), metrics)
                 if i % 48 == 0:
                     print(f"  [HEARTBEAT][COMPOSITE] {i}/{n_frames} frames...", flush=True)
         finally:
             cap_up.release()
-            if proc is not None:
-                proc.stdin.close()
-                proc.wait()
-        if proc is not None:
-            assert proc.returncode == 0, f"ffmpeg failed on {ep}"
         assert written_cnt == n_frames, f"ABORT: wrote {written_cnt} frames, expected {n_frames}"
+        if layers_dir:
+            last_layers.update({"dir": layers_dir, "params": layer_params, "best_win": best_win})
+        if layers_dir and encode_mp4:
+            ts_d = time.time()
+            keep = {int(w[3]["frame_index"]) for w in best_win if w is not None}
+            cover_hi_frames.clear()
+            cover_hi_frames.update(_render_delivery(layers_dir, layer_params, keep))
+            timings["delivery_1080_sec"] = round(time.time() - ts_d, 1)
         return best_win, ej, ov_frames, qc_recs, thumbs, applied_log
 
     ts = time.time()
     defer_encode = bool(auto_repair_on and max_repair_rounds > 0)
     best_per_win, edge_jitter, overlap_px_frames, frame_qc_records, thumbs_bgr, applied_fixes_log = _run_composite_pass(
-        matte, encode_mp4=not defer_encode
+        matte, encode_mp4=not defer_encode, export_layers=True
     )
     if defer_encode:
         timings["preview_audit_sec"] = round(time.time() - ts, 1)
@@ -2936,6 +3113,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                         focus_pull=focus_strength, focus_weight=float(focus_sched[f_idx]),
                         return_background=True,
                     )
+                    cand_ov_px = to_ref_px(cand_ov_px)
                     cand_fw = None
                     cand_fw_rel = True
                     cand_fw_cut = False
@@ -3046,6 +3224,17 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
         auto_repair_summary["final_suspect_count"] = frame_qc["suspect_count"]
         unload_repair_models(biref_cache, keep_keys=("birefnet_resolved_rev", "sam2_resolved_rev"))
 
+    if defer_encode and not auto_repair_summary["accepted_frames"]:
+        # v4.14.0: nothing was changed by auto-repair -> the audited layers are final; skip the second analysis pass.
+        print(f"[PROOF][SINGLE-ENCODE] No accepted repairs: rendering the 1080p deliverable from the audited layers.", flush=True)
+        ts_enc = time.time()
+        keep = {int(w[3]["frame_index"]) for w in best_per_win if w is not None}
+        cover_hi_frames.clear()
+        cover_hi_frames.update(_render_delivery(last_layers["dir"], last_layers["params"], keep))
+        timings["delivery_1080_sec"] = round(time.time() - ts_enc, 1)
+        timings["composite_sec"] = timings["delivery_1080_sec"]
+        timings["composite_ms_per_frame"] = round(1000 * timings["composite_sec"] / max(1, n_frames), 1)
+        defer_encode = False
     if defer_encode:
         had_repairs = len(auto_repair_summary["accepted_frames"]) > 0
         print(f"[PROOF][SINGLE-ENCODE] Encoding final MP4 once (accepted_repairs={len(auto_repair_summary['accepted_frames'])}, recompute_flow={had_repairs})...", flush=True)
@@ -3134,7 +3323,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
     cover_cand_meta = []
     if valid_cands:
         best_overall = max(valid_cands, key=lambda x: x[0])
-        cv2.imwrite(stage["cover"], best_overall[2], [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+        cv2.imwrite(stage["cover"], delivery_cover(best_overall, cover_hi_frames), [int(cv2.IMWRITE_JPEG_QUALITY), 95])
         tiles = []
         for idx_c, (sc, ts_c, img34, metrics) in enumerate(valid_cands, 1):
             sm = cv2.resize(img34, (540, 720), interpolation=cv2.INTER_AREA)
@@ -3214,13 +3403,20 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                    "z_thresh": round(float(z_thresh), 4), "auto_depth_enabled": bool(auto_depth and spec["manual_z"] is None),
                    "expected_duration_sec": spec["expected_duration_sec"], "expected_fps": spec["expected_fps"],
                    "cover_t": spec["cover_t"], "cover_windows": cover_windows, "composite_linear": spec["composite_linear"]},
-        "super_resolution": sr_info,
+        "super_resolution": (job.get("base_plate") or {}).get("base_info", sr_info),
+        "resolution": {
+            "analysis_canvas": f"{TARGET_W}x{TARGET_H}",
+            "delivery": f"{DELIVERY_W}x{DELIVERY_H}",
+            "work_video": sr_info,
+            "base_plate": (job.get("base_plate") or {}).get("base_info"),
+            "delivery_method": "layered: base plate (Stage 1b) + guided-upsampled matte + native 1080p overlay",
+        },
         "pop": pop_info,
         "frame_fixes": {**fixes_meta, "applied": applied_fixes_log},
         "auto_repair": auto_repair_summary,
         "models": {"model_lock_path": MODEL_LOCK.get("lock_path"),
                    "esrgan_url": PINNED_DEPS["esrgan_url"],
-                   "esrgan_sha256": sha256_file(ESRGAN_PATH) if sr_info["mode"].startswith("realesrgan") and os.path.exists(ESRGAN_PATH) else None,
+                   "esrgan_sha256": sha256_file(ESRGAN_PATH) if str(((job.get("base_plate") or {}).get("base_info") or {}).get("mode", "")).startswith("realesrgan") and os.path.exists(ESRGAN_PATH) else None,
                    "birefnet_repo": PINNED_DEPS["birefnet_repo"],
                    "birefnet_rev": birefnet_rev,
                    "stage35_birefnet_rev": s35.get("verifier_rev_resolved") if s35 else None,
@@ -3324,9 +3520,12 @@ def _run_stage_worker(stage_name, job_path):
         INSTALL_LOG.update(job["install_log"])
 
     if stage_name == "stage1":
-        if plan_stage1(spec["probe"], spec["sr_strength"]) == "realesrgan":
-            verify_gpu_runtime()
         _exec_stage1(job)
+        return 0
+    if stage_name == "stage1b":
+        if plan_base_plate(spec["probe"], spec["sr_strength"]) == "realesrgan":
+            verify_gpu_runtime()
+        _exec_stage1b(job)
         return 0
     if stage_name == "stage2":
         verify_gpu_runtime()
@@ -3364,6 +3563,9 @@ def _run_stage_worker(stage_name, job_path):
         profile = load_profile(job.get("profile", "standard"))
         skip_d_w, _ = should_skip_depth_stage(spec, profile)
         s4 = _read_stage_done(cache_dir, "stage4", keys["stage4"]) if not skip_d_w else None
+        s1b = _read_stage_done(cache_dir, "stage1b", keys["stage1b"])
+        assert s1b is not None, "Stage 1b base plate cache missing before Stage 5"
+        job["base_plate"] = s1b
         _exec_stage5(job, s1, s2, s3, s4, s35=s35)
         return 0
     raise ValueError(f"Unknown stage: {stage_name}")
@@ -3587,6 +3789,30 @@ def process_episode(
         else:
             s1, _ = _exec_stage1(job)
         timings["stage1_sec"] = round(time.time() - ts, 1)
+
+    # ---- Stage 1b (v4.14.0: 1080x1920 base plate for the final layered composite) --------------------------
+    if monitor:
+        monitor.set_stage(f"{ep}:stage1b")
+    s1b = _read_stage_done(cache_dir, "stage1b", keys["stage1b"])
+    if s1b and os.path.isfile(s1b.get("base_video", "")):
+        print(f"[PROOF][CACHE-HIT] {ep} stage1b -> {os.path.basename(s1b['base_video'])}", flush=True)
+        cache_hits["stage1b"] = True
+        timings["stage1b_sec"] = 0.0
+    else:
+        if patch_frames and plan_base_plate(spec["probe"], spec["sr_strength"]) == "realesrgan" and \
+                not _cuda_available_quiet():
+            raise FileNotFoundError(f"[PATCH-FRAMES] {ep} stage1b base plate cache missing in {cache_dir} and no GPU "
+                                    f"for Real-ESRGAN (run once with a GPU or export the review cache).")
+        cache_hits["stage1b"] = False
+        ts = time.time()
+        if use_subproc:
+            _invoke_stage_subprocess("stage1b", job)
+            s1b = _read_stage_done(cache_dir, "stage1b", keys["stage1b"])
+            assert s1b is not None, f"Stage 1b subprocess did not write stage1b.done.json for {ep}"
+        else:
+            s1b, _ = _exec_stage1b(job)
+        timings["stage1b_sec"] = round(time.time() - ts, 1)
+    job["base_plate"] = s1b
 
     matte_src = None
     # ---- Stage 2 (BiRefNet first-frame mask) -------------------------------------------------------------
@@ -3851,7 +4077,7 @@ def main():
     parser.add_argument("--allow-t4", action="store_true",
                         help="Explicitly allow T4 16GB GPU on Modal/Kaggle T4 channels (sets OUTFRAME_ALLOW_T4=1)")
     # Internal worker dispatch for isolated stage subprocesses
-    parser.add_argument("--run-stage", choices=["stage1", "stage2", "stage3", "stage35", "stage4", "stage5"], default=None,
+    parser.add_argument("--run-stage", choices=["stage1", "stage1b", "stage2", "stage3", "stage35", "stage4", "stage5"], default=None,
                         help=argparse.SUPPRESS)
     parser.add_argument("--stage-job", default=None, help=argparse.SUPPRESS)
     args = parser.parse_args()

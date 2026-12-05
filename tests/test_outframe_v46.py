@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
 
 import outframe_render as r  # noqa: E402
 
-H, W = r.TARGET_H, r.TARGET_W
+H, W = r.REF_H, r.REF_W          # tests author coordinates on the 1080x1920 reference canvas
 HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 
 
@@ -48,9 +48,9 @@ class TestTechConsolidationV46(unittest.TestCase):
         self.assertFalse(hasattr(r, "make_polaroid_overlay"))
         for dead in ("B", "C", "D", "E"):
             with self.assertRaises(ValueError):
-                r.build_static_overlay(dead)
+                r.build_static_overlay(dead, size=(r.REF_W, r.REF_H))
             with self.assertRaises(ValueError):
-                r.get_frame_border_mask(dead)
+                r.get_frame_border_mask(dead, size=(r.REF_W, r.REF_H))
 
     def test_25_episode_remap_counts_and_spot_checks(self):
         self.assertEqual(len(r.KNOWN_PRESETS), 25)
@@ -69,7 +69,7 @@ class TestTechConsolidationV46(unittest.TestCase):
 
 class TestAllFrameAuditAndReviewSheets(unittest.TestCase):
     def test_programmatic_audit_flags_flicker_ghosting_blob_and_pop_drop(self):
-        bm = r.get_frame_border_mask("A")
+        bm = r.get_frame_border_mask("A", size=(r.REF_W, r.REF_H))
         base = np.zeros((H, W), dtype=np.float32)
         base[250:1200, 340:740] = 1.0  # cleanly crossing top bar (< 419)
         recs = []
@@ -128,16 +128,17 @@ class TestFrameIndexedFixes(unittest.TestCase):
             r.parse_frame_spec("10-5", 20)
 
     def test_apply_alpha_and_comp_fixes(self):
+        # Repairs operate on the matte at analysis-canvas size (720x1280 since v4.14.0)
         with tempfile.TemporaryDirectory() as td:
             # Build 5-frame MatteCache: frame 2 is blank (broken), frames 1 and 3 are solid 1.0
-            arr = np.zeros((5, H, W), dtype=np.uint8)
+            arr = np.zeros((5, r.TARGET_H, r.TARGET_W), dtype=np.uint8)
             arr[1, 300:900, 300:700] = 255
             arr[3, 300:900, 300:700] = 255
             matte = r.MatteCache(arr, "test")
 
             # 1. interpolate_alpha fixes frame 2 from frames 1 and 3
             a_fix, pop_ovr, acts = r.apply_frame_alpha_fixes(
-                2, matte.alpha(2), np.zeros((H, W, 3), np.uint8),
+                2, matte.alpha(2), np.zeros((r.TARGET_H, r.TARGET_W, 3), np.uint8),
                 [{"action": "interpolate_alpha", "_run_start": 2, "_run_end": 2}],
                 matte, td, 5,
             )
@@ -146,10 +147,10 @@ class TestFrameIndexedFixes(unittest.TestCase):
             self.assertTrue(any("interpolate_alpha(1->3)" in x for x in acts))
 
             # 2. tighten_edge removes 0.20 semi-alpha ghosting
-            semi = np.full((H, W), 0.20, np.float32)
+            semi = np.full((r.TARGET_H, r.TARGET_W), 0.20, np.float32)
             semi[500:700, 400:600] = 0.95
             a_t, _, _ = r.apply_frame_alpha_fixes(
-                1, semi, np.zeros((H, W, 3), np.uint8),
+                1, semi, np.zeros((r.TARGET_H, r.TARGET_W, 3), np.uint8),
                 [{"action": "tighten_edge", "low": 0.30, "high": 0.80}],
                 matte, td, 5,
             )
@@ -158,9 +159,9 @@ class TestFrameIndexedFixes(unittest.TestCase):
 
             # 3. override_pop + replace_alpha + replace_frame
             custom_a = os.path.join(td, "alpha_00004.png")
-            cv2.imwrite(custom_a, np.full((H, W), 200, np.uint8))
+            cv2.imwrite(custom_a, np.full((r.TARGET_H, r.TARGET_W), 200, np.uint8))
             a_r, pop_r, _ = r.apply_frame_alpha_fixes(
-                4, matte.alpha(4), np.zeros((H, W, 3), np.uint8),
+                4, matte.alpha(4), np.zeros((r.TARGET_H, r.TARGET_W, 3), np.uint8),
                 [{"action": "replace_alpha", "path": "alpha_00004.png"}, {"action": "override_pop", "value": 0.0}],
                 matte, td, 5,
             )
@@ -168,9 +169,9 @@ class TestFrameIndexedFixes(unittest.TestCase):
             self.assertEqual(pop_r, 0.0)
 
             custom_f = os.path.join(td, "frame_00004.png")
-            cv2.imwrite(custom_f, np.full((H, W, 3), (11, 22, 33), np.uint8))
+            cv2.imwrite(custom_f, np.full((r.TARGET_H, r.TARGET_W, 3), (11, 22, 33), np.uint8))
             comp_r, c_acts = r.apply_frame_comp_fixes(
-                4, np.zeros((H, W, 3), np.uint8),
+                4, np.zeros((r.TARGET_H, r.TARGET_W, 3), np.uint8),
                 [{"action": "replace_frame", "path": "frame_00004.png"}], td,
             )
             self.assertEqual(tuple(comp_r[10, 10]), (11, 22, 33))

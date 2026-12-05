@@ -1,22 +1,22 @@
 """
 OutFrame-GG v4.13.0 temporal stability helpers (pure OpenCV / NumPy, CPU-deterministic, offline testable).
 
-1. FlowAlphaStabilizer — motion-compensated alpha smoothing for fur edges.
-   MatAnyone2 mattes are temporally consistent on the body but the soft fur band "boils" frame to frame, which is
-   most visible exactly where the cat breaks out over a flat black bar / matte border. The pre-v4.13 stabilizer
-   (`stabilize_alpha`) only smooths pixels whose colour did not change, so it does nothing while the cat is walking
+1. FlowAlphaStabilizer — motion-compensated alpha smoothing for soft subject edges.
+   MatAnyone2 mattes are temporally consistent on the body but the soft edge band (hair, fur, feathers, fabric) "boils" frame to frame, which is
+   most visible exactly where the subject breaks out over a flat black bar / matte border. The pre-v4.13 stabilizer
+   (`stabilize_alpha`) only smooths pixels whose colour did not change, so it does nothing while the subject is moving
    towards the camera — i.e. during the whole pop-out. This stabilizer warps the previous (already stabilized) alpha
    into the current frame with dense backward optical flow and blends it in, but only:
      * inside the soft edge band (solid interior / clean background are never touched -> no lag, no trails),
      * where the flow is photometrically trustworthy (warped previous frame matches the current frame),
-     * where the two alphas roughly agree (a real shape change, e.g. a paw entering, always wins),
+     * where the two alphas roughly agree (a real shape change, e.g. a limb or part entering, always wins),
    and never across a scene cut.
 
    It deliberately uses its own OpenCV DIS flow, not the QC engine's RAFT, so the 12D optical-flow audit in
    pipeline/qc.py stays an independent measurement rather than grading the stabilizer with the same flow field.
 
 2. stabilize_sr_detail — temporal stabilization of the Real-ESRGAN detail layer (Stage 1).
-   Per-frame super-resolution hallucinates slightly different fur texture every frame ("fur shimmer"). We split the
+   Per-frame super-resolution hallucinates slightly different fine texture every frame ("texture shimmer"). We split the
    SR output into a bicubic base + detail layer and, on pixels whose base did not change, average the detail with
    the previous frame's detail. Moving pixels keep their own detail, so there is no ghosting.
 """
@@ -44,8 +44,8 @@ class FlowAlphaStabilizer:
 
     Why "object-motion" flow: dense flow is least reliable exactly at the silhouette, where foreground and background
     move differently and DIS smears background motion into the edge (synthetic GT test: warped-alpha error in the
-    edge band 0.17 with raw DIS flow vs 0.077 with interior-propagated flow; oracle 0.035). The fur band moves with
-    the cat, so we take the flow of the solid interior (alpha > 0.9, eroded) and propagate it outwards with a
+    edge band 0.17 with raw DIS flow vs 0.077 with interior-propagated flow; oracle 0.035). The soft edge band moves with
+    the subject, so we take the flow of the solid interior (alpha > 0.9, eroded) and propagate it outwards with a
     normalized-convolution blur. Its photometric reliability is measured on the interior and propagated the same way.
     """
 

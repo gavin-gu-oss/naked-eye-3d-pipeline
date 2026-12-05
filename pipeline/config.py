@@ -9,7 +9,21 @@ import os
 
 from . import PIPELINE_VERSION  # noqa: F401
 
-TARGET_W, TARGET_H = 1080, 1920
+# v4.14.0 resolution model:
+#   REF       1080x1920  geometry/threshold authoring units (overlay designs, QC pixel thresholds are written in these)
+#   WORK       720x1280  working canvas for every analysis stage (matting, verification, depth, composite, QC, repair)
+#   DELIVERY  1080x1920  final deliverable; produced by layered upscaling: base plate super-resolved (or native 1080p
+#                        source), matte guided-upsampled, overlay drawn natively at 1080, then composited once.
+REF_W, REF_H = 1080, 1920
+WORK_W, WORK_H = 720, 1280
+DELIVERY_W, DELIVERY_H = 1080, 1920
+TARGET_W, TARGET_H = WORK_W, WORK_H          # compositing canvas of the analysis stages (name kept for compatibility)
+GEOM_SCALE = WORK_W / float(REF_W)            # 0.6667: REF px -> WORK px
+
+
+def canvas_scale(width):
+    """Scale factor from REF (1080-wide) units to a canvas of the given width."""
+    return float(width) / float(REF_W)
 
 # v4.10.0: 8 consolidated overlay schemes (A, F1, F2, G1, M1, FL, TP, B2)
 VALID_TECHS = ("A", "F1", "F2", "G1", "M1", "FL", "TP", "B2")
@@ -185,7 +199,7 @@ DEFAULT_DIMENSION_WEIGHTS = {
     "background_false_positive": 0.10,
     "subject_miss": 0.10,
     "edge_precision": 0.10,
-    "fur_detail": 0.10,
+    "fine_detail": 0.10,
     "temporal_consistency": 0.15,
     "popout_accuracy": 0.10,
     "spatial_occlusion": 0.05,
@@ -316,6 +330,14 @@ def verify_file_sha256(path, expected_sha256, chunk_size=1024 * 1024):
     return True, actual
 
 
+LEGACY_DIMENSION_KEYS = {"fur_detail": "fine_detail"}     # v4.14.0: subject-agnostic dimension names
+
+
+def _migrate_dimension_keys(weights):
+    """Accept profiles written before v4.14.0 (e.g. "fur_detail") by mapping them to the current names."""
+    return {LEGACY_DIMENSION_KEYS.get(k, k): v for k, v in dict(weights).items()}
+
+
 def load_profile(name="standard"):
     """Load standard.json or premium.json quality profile with safe defaults."""
     profile_name = str(name or "standard").strip().lower()
@@ -345,7 +367,7 @@ def load_profile(name="standard"):
         "target_frame_score": target_frm,
         "min_average_score": target_avg,
         "min_frame_score": target_frm,
-        "dimension_weights": dict(DEFAULT_DIMENSION_WEIGHTS, **(data.get("dimension_weights") or {})),
+        "dimension_weights": dict(DEFAULT_DIMENSION_WEIGHTS, **_migrate_dimension_keys(data.get("dimension_weights") or {})),
         "veto_thresholds": dict(DEFAULT_VETO_THRESHOLDS, **(data.get("veto_thresholds") or {})),
     }
     return out
