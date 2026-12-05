@@ -315,7 +315,7 @@ class TestPopSchedule(unittest.TestCase):
         overlap = np.r_[np.zeros(80), np.full(160, 5000)].astype(int)
         _, _, info = r.build_pop_schedule(z, 24.0, 0.55, 0.5, True, z_p90=z90, overlap_px=overlap, trigger="p90")
         c = info["candidates_start_sec"]
-        self.assertEqual(set(c), {"median", "p90", "border_touch"})
+        self.assertEqual(set(c), {"median", "p90", "border_touch", "approach"})
         self.assertLess(c["p90"], c["median"])
         self.assertEqual(info["pop_mode"], "p90")
         self.assertAlmostEqual(c["border_touch"], (80 - round(r.POP_RAMP_SEC * 24)) / 24.0, places=2)
@@ -414,7 +414,7 @@ class TestStage1Plan(unittest.TestCase):
         self.assertEqual(r.plan_stage1({**base, "width": 720, "height": 1280, "rotation": 90}), "resize")
         # Stage 1b: 1080x1920 base plate (Real-ESRGAN only below delivery size)
         self.assertEqual(r.plan_base_plate({**base, "width": 1080, "height": 1920}, 0.7), "reuse")
-        self.assertEqual(r.plan_base_plate({**base, "width": 720, "height": 1280}, 0.7), "realesrgan")
+        self.assertEqual(r.plan_base_plate({**base, "width": 720, "height": 1280}, 0.7, engine="realesrgan"), "realesrgan")
         self.assertEqual(r.plan_base_plate({**base, "width": 720, "height": 1280}, 0.0), "resize")
         self.assertEqual(r.plan_base_plate({**base, "width": 1440, "height": 2560}, 0.7), "resize")
         self.assertEqual(r.plan_base_plate({**base, "width": 1080, "height": 1920, "rotation": 90}, 0.7), "resize")
@@ -607,6 +607,14 @@ from test_outframe_v415 import (  # noqa: E402, F401
     TestV415SafeZone,
     TestV415SpecAndHelpers,
     TestV415Tone,
+)
+from test_outframe_v416 import (  # noqa: E402, F401
+    TestV416ApproachAndSpec,
+    TestV416Compositor,
+    TestV416Cues,
+    TestV416EdgeRefine,
+    TestV416EndToEnd,
+    TestV416SeedVR2,
 )
 
 if __name__ == "__main__":
