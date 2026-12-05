@@ -14,6 +14,16 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-12-05 22:05] v4.16.1 修复：新版 ffmpeg 下成片色彩标记丢失
+- **更新时间**：2026-12-05 22:05（UTC+8）
+- **更新人**：Claude（顾朋同意推送后，GitHub CI 首次运行发现）
+- **版本 / Commit**：`v4.16.1`（分支 `feat/v4.13.0-quality-stability`）
+- **更新内容**：`pipeline/delivery.py` 的成片编码参数在滤镜链加 `setparams`（BT.709 原色/传递/矩阵/有限范围），x264 参数加 `colorprim=bt709:transfer=bt709:colormatrix=bt709`。
+- **更新原因**：CI 运行环境升级到 Ubuntu 26.04 + ffmpeg 8.0.1，`test_bt709_matrix_and_tags_preserve_colour_on_709_players` 失败（`color_primaries` 为空）。ffmpeg 7/8 以画面帧的色彩属性为准，只设输出参数会丢标记；Colab / Kaggle / Modal 镜像一旦升级 ffmpeg，成片同样会缺标记，播放器可能按错误色域显示。
+- **变更文件**：`pipeline/delivery.py`、`pipeline/__init__.py`、`tests/test_outframe_v4*.py`（版本号）、`CHANGELOG.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：只影响成片色彩标记，像素数值不变；不影响任何缓存。回滚点：v4.16.0 提交。
+- **验收状态**：本地 ffmpeg 6.1 色彩测试通过；ffmpeg 8 由 GitHub CI 验证（本次推送触发）。
+
 ### [2026-12-05 19:40] v4.16.0 升级：SeedVR2 底片 + 1080p 边缘精修 + 出框立体感 + approach 出框时机
 - **更新时间**：2026-12-05 19:40（UTC+8）
 - **更新人**：Claude（按顾朋 2026-12-05 18:36 指令"先不考虑测试和片源，从理论上做到最好，选 SeedVR2，全部做，不加出框音效"实施）
