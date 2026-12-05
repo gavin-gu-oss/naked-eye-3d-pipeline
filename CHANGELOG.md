@@ -5,6 +5,20 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.16.3] - 2026-12-05
+
+### Changed — 渲染通道：Modal 优先、Colab 其次、Kaggle T4 须经同意
+- 调度器（`drivers/scheduler.py`）：Kaggle T4 不再因传了 `--kaggle-slots` 就派单，必须再加 `--approve-kaggle-t4`（用户同意后）；未同意时，本该落到 Kaggle 的集数列入计划的 `awaiting_approval`，并写明要换的模型。Kaggle 派单记录 `approved_by_owner`、`model_switch` 与运行参数 `--allow-t4`。
+- 管线：SeedVR2 的 T4 档（`3b_q8`）是另一种模型，只有在 T4 运行获准（`--allow-t4` / `OUTFRAME_ALLOW_T4=1`）时才会选用，否则报错停止，不会静默换模型。
+- `pipeline/config.py` 新增 `T4_MODEL_SWITCH`；Kaggle 通道标记 `requires_approval`。
+
+### Docs
+- 更正 v4.16.2 的错误说明：调度器代码自 v4.12.0 起就是 Modal → Colab → Kaggle 顺序，v4.16.2 README 误写为"仍按 Colab → Kaggle → Modal"（被调度器文件头的旧注释误导）；文件头注释一并更正。
+- README 快速上手按 Modal、Colab、Kaggle（须同意）重排；`docs/gpu-channels.md`、`docs/kaggle-temp-render-channel.md`、Colab 运行器说明同步。
+
+### Tests
+- 新增通道顺序与 Kaggle 同意门禁测试；SeedVR2 T4 档需获准的测试。
+
 ## [4.16.2] - 2026-12-05
 
 ### Docs — 资料全部更新到现行版本

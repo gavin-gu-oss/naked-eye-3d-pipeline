@@ -46,7 +46,11 @@ class TestV416SeedVR2(unittest.TestCase):
     def test_tier_choice(self):
         self.assertEqual(sv.pick_seedvr2_tier(80), "7b_fp16")
         self.assertEqual(sv.pick_seedvr2_tier(23.6), "3b_fp16")     # L4
-        self.assertEqual(sv.pick_seedvr2_tier(15.0), "3b_q8")        # T4
+        self.assertEqual(sv.pick_seedvr2_tier(15.0, low_vram_approved=True), "3b_q8")   # approved T4
+        with self.assertRaises(RuntimeError):
+            sv.pick_seedvr2_tier(15.0)                                   # T4 model needs approval
+        with self.assertRaises(RuntimeError):
+            sv.pick_seedvr2_tier(80, "3b_q8")
         self.assertEqual(sv.pick_seedvr2_tier(15.0, "7b_fp16"), "7b_fp16")
         with self.assertRaises(RuntimeError):
             sv.pick_seedvr2_tier(8.0)
@@ -311,6 +315,41 @@ class TestV416ApproachAndSpec(unittest.TestCase):
         self.assertEqual(r._validated_edge_refine(None, "ep"), "auto")
         with self.assertRaises(ValueError):
             r._validated_edge_refine("max", "ep")
+
+
+class TestV416ChannelPolicy(unittest.TestCase):
+    """v4.16.3: Modal first, Colab second, Kaggle T4 only after the owner's approval (T4 switches models)."""
+
+    def _plan(self, td, approved, colab=True, budget=0.40):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("sched416", os.path.join(_REPO_ROOT, "drivers", "scheduler.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        for name in ("3D-08-a", "3D-09-a", "3D-10-a"):
+            os.makedirs(os.path.join(td, name), exist_ok=True)
+        return mod.build_dispatch_plan(["3D-08", "3D-09", "3D-10"], base_dir=td, colab_available=colab,
+                                       colab_units_remaining=1.6, kaggle_slots_free=2,
+                                       kaggle_weekly_hours_remaining=10.0, kaggle_t4_approved=approved,
+                                       modal_available=True, modal_budget_usd=budget)
+
+    def test_order_modal_then_colab_then_kaggle(self):
+        with tempfile.TemporaryDirectory() as td:
+            plan = self._plan(td, approved=True)
+            got = {a["episode"]: a["channel"] for a in plan["assignments"]}
+            self.assertEqual(got, {"3D-08": "modal", "3D-09": "colab", "3D-10": "kaggle"})
+            k = [a for a in plan["assignments"] if a["channel"] == "kaggle"][0]
+            self.assertTrue(k["approved_by_owner"])
+            self.assertIn("3b_q8", k["model_switch"]["super_resolution"])
+            self.assertIn("--allow-t4", k["run_flags"])
+
+    def test_kaggle_t4_waits_for_approval(self):
+        with tempfile.TemporaryDirectory() as td:
+            plan = self._plan(td, approved=False, colab=False)
+            self.assertEqual([a["channel"] for a in plan["assignments"]], ["modal"])
+            waiting = {a["episode"] for a in plan["awaiting_approval"]}
+            self.assertEqual(waiting, {"3D-09", "3D-10"})
+            self.assertEqual(plan["awaiting_approval"][0]["reason"], "kaggle_t4_requires_owner_approval")
+            self.assertNotIn("3D-09", plan["bgm_pending_episodes"])
 
 
 class TestV416EndToEnd(unittest.TestCase):
