@@ -1,4 +1,4 @@
-# Modal Serverless 渲染通道部署与操作指南（OutFrame-GG v4.16.2）
+# Modal Serverless 渲染通道部署与操作指南（OutFrame-GG v4.17.0）
 
 本文档说明如何配置、部署和使用 Modal Serverless 渲染通道。原设计为第三通道（Colab L4 主力 -> Kaggle T4 溢出 -> Modal 补位）；按 2026-12-01 选卡决定，Modal 现为首选通道、第一选择 L40S（见 `docs/gpu-channels.md`）。
 
@@ -73,6 +73,12 @@ python3 drivers/modal-run-batch.py \
   - `3D-08-frame-qc-Modal-L4.json`
 - 若同集后续由 Colab 重出正式版（无后缀 `3D-08-最终剪辑版-B块.mp4`），以 Colab 版为基准，**严禁删除**既有 Modal / Kaggle 副本。
 - 已审核通过的保护集（`3D-01/02/03/04/05/06/07/13`）默认自动跳过，绝不覆盖。
+
+### 3.4 黄金样片回归（v4.17.0）
+- 黄金样片放在 `outframe-sources` 卷的 `/_golden/<样片文件夹>/`，不放在顶层，日常渲染的默认查找不会进入 `_golden`，两边互不干扰。
+- 上传：`python3 scripts/golden_bench.py stage --src <云盘下载目录> --out ./golden_stage` 会先校验 sha256，再打印每个文件夹的 `modal volume put` 命令。
+- 渲染：`python3 scripts/golden_bench.py plan --gpu L40S` 打印命令，形如 `modal run pipeline/modal_app.py --episode 3D-25 --gpu L40S --force --source-folder '_golden/3D-25-G01-短毛浅色-触框爪'`。`--source-folder` 指定后，缓存目录也按样片文件夹区分。
+- 产物写到 `outframe-outputs` 卷的 `/<样片文件夹>/`，下载后用 `golden_bench.py check` 对照验收规则与基线。说明见 `golden/README.md`。
 
 ---
 

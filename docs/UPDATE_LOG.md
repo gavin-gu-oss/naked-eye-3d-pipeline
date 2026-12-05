@@ -14,6 +14,27 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-12-06 00:50] v4.17.0 黄金样片回归基准
+- **更新时间**：2026-12-06 00:50（UTC+8）
+- **更新人**：Claude（按顾朋 2026-12-06 指令"黄金样片文件夹清单和脚本……觉得哪个比较合适就放进来"）
+- **版本 / Commit**：`v4.17.0`（分支 `v4.17.0-golden-samples`，合并进 `main`）
+- **更新内容**：
+  - 选定 3 条核心样片（3D-25、3D-16、3D-20）和 1 条压力样片（3D-10），复制到云盘新文件夹"黄金样片｜OutFrame-GG 回归基准 v1"；原文件未动。
+  - 新增 `golden/golden_samples.json`、`golden/README.md`、`scripts/golden_bench.py`。
+  - Modal 新增 `--source-folder`，以及按样片文件夹区分的缓存。
+- **更新原因**：把"效果是否变好"变成可重复比较的数字，防止修一处坏另一处（例如 v4.16 的 approach 触发引入了鬼爪）。
+- **变更文件**：
+  - 新增：`golden/golden_samples.json`、`golden/README.md`、`scripts/golden_bench.py`、`tests/test_outframe_v417.py`
+  - 修改：`pipeline/modal_app.py`、`pipeline/__init__.py`、`tests/test_outframe_v44.py`、`tests/test_outframe_v4*.py`（版本号）、`README.md`、`SKILL.md`、`docs/modal-setup.md`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：
+  - 渲染结果不变：不指定 `--source-folder` 时 Modal 行为与 v4.16.4 相同。
+  - 云盘只新增文件，没有移动或删除任何文件。
+  - 回滚点：v4.16.4（`d161058`）。
+- **验收状态**：
+  - CI 等价环境全部测试通过，含新增 16 项。
+  - 四条片源在本地核对过 sha256 与规格：672×1216、24fps、240 帧、10.0s、AAC。
+  - 黄金样片尚未在 Modal 上真跑，基线（`golden/baseline.json`）待首跑并人工看片后冻结。
+
 ### [2026-12-06 00:05] v4.16.4 修复：出框时半透明猫爪
 - **更新时间**：2026-12-06 00:05（UTC+8）
 - **更新人**：Claude（按顾朋 2026-12-05 23:42 反馈的 v4.12 成片截图）

@@ -1,0 +1,126 @@
+{
+  "schema": "outframe-golden/1",
+  "set_version": "v1",
+  "created": "2026-12-06",
+  "pipeline_version_at_creation": "4.17.0",
+  "purpose": "Fixed regression set. Every pipeline change that touches matting, pop timing, frames or delivery is re-rendered on these clips and compared against the frozen baseline before merge.",
+  "storage": {
+    "primary": "Google Drive: 小红书视频工作流/黄金样片｜OutFrame-GG 回归基准 v1",
+    "primary_folder_id": "1eEkSOi_XHzI9MxKl7meFUVoC7h1QpiVQ",
+    "render_copy": "Modal Volume outframe-sources, one folder per sample (folder name = drive_folder below)",
+    "repo": "only this manifest, the baseline JSON and scripts/golden_bench.py; no video in git"
+  },
+  "source_spec": {"width": 672, "height": 1216, "fps": 24, "frames": 240, "duration_sec": 10.0, "audio": "aac"},
+  "delivery_spec": {"width": 1080, "height": 1920, "fps": 24, "frames": 240, "color": "bt709/tv"},
+  "global_acceptance": {
+    "ghost_frames_after_max": 0,
+    "pop_transitions_max": 1,
+    "min_avg_score_12d": 8.5,
+    "min_active_pop_avg_score_12d": 8.5,
+    "remaining_suspect_frames_max": 12
+  },
+  "regression_tolerance": {
+    "avg_score_12d_drop_fail": 0.30,
+    "active_pop_avg_drop_fail": 0.30,
+    "dimension_drop_warn": 0.50,
+    "remaining_suspects_increase_fail": 3,
+    "pop_start_shift_warn_sec": 0.50,
+    "elapsed_increase_warn_ratio": 0.40
+  },
+  "samples": [
+    {
+      "id": "G01",
+      "episode": "3D-25",
+      "tier": "core",
+      "drive_folder": "3D-25-G01-短毛浅色-触框爪",
+      "drive_folder_id": "1LGGSUt9TNx_p3-L7S7qkzRex1y7Panya",
+      "subject": "英短金渐层，奶油浅金短毛",
+      "scene": "夜晚书桌，2700K 台灯暖光，白色画册",
+      "tests": [
+        "接触安全出框：右前爪 5.6–7.6s 落在画面下沿，正是 v4.12 半透明\"鬼爪\"的同类场景",
+        "浅色主体压浅色背景（奶油毛 vs 白画册）的抠图分离",
+        "暖光边缘与灯光溢色"
+      ],
+      "expected_pop_window_sec": [4.5, 8.5],
+      "files": {
+        "source": {"name": "3D-25-初版成片.mp4", "drive_id": "1UfiFeMXoNrymkFUau1I5x5glmtRctzlY", "bytes": 3194522,
+                   "sha256": "b56357a409b5e46606af62b7131744fc5e8b1355c25cfca130cf2764fcf4a32b"},
+        "first_frame": {"name": "3D-25-首帧.jpg", "drive_id": "11ZPKApbVLmP9Q3m8uuNNa6TTtqj3dNvD", "bytes": 665377,
+                        "sha256": "764ad5ef467b1454c610e864cb5bfff8890ffac717749aded27b9267802a0c2f"},
+        "legacy_render": {"name": "_参考-旧版成片-3D-25-最终剪辑版-B块-Modal-A100.mp4", "drive_id": "1nifMvT6YTYxKPOi1Ei3FxIM07jRFRAuB",
+                          "note": "rendered 2026-11-30, before v4.16.4; visual reference only, not a metric baseline"}
+      }
+    },
+    {
+      "id": "G02",
+      "episode": "3D-16",
+      "tier": "core",
+      "drive_folder": "3D-16-G02-长毛逆光",
+      "drive_folder_id": "1u2KFXQqJR6nBDmIMnK3646c4_jihmfqe",
+      "subject": "海豹双色布偶猫，蓬松长毛",
+      "scene": "秋日银杏长椅，强逆光，金色虚化背景",
+      "tests": [
+        "长毛 + 逆光轮廓光的半透明毛边（ViTMatte 边缘精修的主战场）",
+        "长白胡须细节",
+        "张嘴打哈欠（口腔内部不能被抠空）",
+        "落叶小物体不得被误抠成主体"
+      ],
+      "expected_pop_window_sec": [4.5, 8.5],
+      "files": {
+        "source": {"name": "3D-16-初版成片.mp4", "drive_id": "11ZVu2wAn7ZShGKZ9Ci6aObuUYVlNmJIE", "bytes": 4177231,
+                   "sha256": "8dfef4a7a83eddf3481fa15fdfca044b9b7868ac55cc1e4608b759d5759120d3"},
+        "first_frame": {"name": "3D-16-首帧.jpg", "drive_id": "10sDE8YvybhHXmcHing1dy0M4FUJABPWk", "bytes": 861104,
+                        "sha256": "f49d8cf2c74a4462f3b8879b89d3b33edbcea624c0f4d19976a73474265d4a80"},
+        "legacy_render": {"name": "_参考-旧版成片-3D-16-最终剪辑版-B块-Modal-A100.mp4", "drive_id": "1fb8Y7TRcbWIBHIegYxVxZ8vKNRJSY5_x",
+                          "note": "rendered 2026-11-30, before v4.16.4; visual reference only, not a metric baseline"}
+      }
+    },
+    {
+      "id": "G03",
+      "episode": "3D-20",
+      "tier": "core",
+      "drive_folder": "3D-20-G03-深色毛-细絮-甩头",
+      "drive_folder_id": "1_2KnfV0yqXG74FcsAtBVLlY71KQYy_I4",
+      "subject": "黑白奶牛猫，黑色短毛 + 白手套",
+      "scene": "日落芦苇栈道，金色逆光，深色木板",
+      "tests": [
+        "深色毛压深色背景（黑毛 vs 暗木板）",
+        "鼻尖芦苇絮等极小半透明粒子",
+        "7.8–8.6s 快速甩头的运动模糊与时序稳定",
+        "抬爪拨芦苇时的细长前景遮挡"
+      ],
+      "expected_pop_window_sec": [4.5, 8.5],
+      "files": {
+        "source": {"name": "3D-20-初版成片.mp4", "drive_id": "112cETUB3EqW0Jvwv2GKmDOcb3tjPx05Q", "bytes": 4420346,
+                   "sha256": "c9a909bbdd3531007b3323d717b9e0d26287e644edcdd0776f9bb6517b2eff24"},
+        "first_frame": {"name": "3D-20-首帧.jpg", "drive_id": "1vfTjQoqnnNNANKGuxdOquRSLbq-rr4mW", "bytes": 855792,
+                        "sha256": "f4eef2eef7671828e7b2b38ab8e629a59ee75bdd0101382008629f04800862f4"},
+        "legacy_render": {"name": "_参考-旧版成片-3D-20-最终剪辑版-B块-Modal-A100.mp4", "drive_id": "19JBKhYk_FOlZgwzr0Uwq8ACmdeTNl81v",
+                          "note": "rendered 2026-11-30, before v4.16.4; visual reference only, not a metric baseline"}
+      }
+    },
+    {
+      "id": "S01",
+      "episode": "3D-10",
+      "tier": "stress",
+      "drive_folder": "3D-10-S01-压力-前景遮挡",
+      "drive_folder_id": "1JxzdrTyeYrfICQJPthIaRnixUYNPjRFm",
+      "subject": "黑白奶牛猫",
+      "scene": "向日葵花田，大片虚化前景花叶贴镜头",
+      "tests": [
+        "大面积前景遮挡：主体要从虚化叶片后面穿出，叶片不能被当成主体抠出",
+        "高饱和黄色背景下的色溢"
+      ],
+      "expected_pop_window_sec": [4.0, 9.0],
+      "report_only": true,
+      "files": {
+        "source": {"name": "3D-10-初版成片.mp4", "drive_id": "1Frj0ucy4As7lhzuFMNebi0orrRrtZi2u", "bytes": 5257015,
+                   "sha256": "2142e9a081d6563c4205418ffb853488175df73b052cf3c931fcb281f8a7c7c1"},
+        "first_frame": {"name": "3D-10-首帧.jpg", "drive_id": "1KpbxPwMjIrDNy1ZZoqRBGzlaOQysj1mV", "bytes": 770292,
+                        "sha256": "dda65da47f0f647fd216010ce966c1de2af7af9cf9c8a43f8578487ed9350650"},
+        "legacy_render": {"name": "_参考-旧版成片-3D-10-最终剪辑版-B块-Modal-A100.mp4", "drive_id": "1vQ3JNc7S85Bn-8vI5tINy-pRfcu5kUnu",
+                          "note": "rendered 2026-11-30, before v4.16.4; visual reference only, not a metric baseline"}
+      }
+    }
+  ]
+}
