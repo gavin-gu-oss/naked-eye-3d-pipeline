@@ -101,7 +101,7 @@ class TestOverlaysAndShadowsV410(unittest.TestCase):
 
 class TestThreeChannelSchedulerV410(unittest.TestCase):
     def test_channel_specs_and_output_filenames(self):
-        self.assertEqual(p_cfg.PIPELINE_VERSION, "4.19.0")
+        self.assertEqual(p_cfg.PIPELINE_VERSION, "4.20.0")
         self.assertEqual(p_cfg.CHANNELS, ("modal", "colab", "kaggle"))
         self.assertEqual(p_cfg.MODAL_MONTHLY_BUDGET_USD, 30.0)
         self.assertEqual(p_cfg.channel_output_filename("3D-08", "colab"), "3D-08-最终剪辑版-B块.mp4")
@@ -127,7 +127,7 @@ class TestThreeChannelSchedulerV410(unittest.TestCase):
             self.assertFalse(ok_over)
 
             plan = modal_driver_mod.plan_modal_batch(
-                ["3D-01", "3D-08", "3D-09"], td, gpu="L40S", spend_log_path=spend_log, budget_usd=0.80
+                ["3D-01", "3D-08", "3D-09"], td, gpu="L40S", spend_log_path=spend_log, budget_usd=1.20  # v4.20: $0.40 spent + one $0.77 episode
             )
             self.assertEqual(plan["runnable"], ["3D-08"])
             self.assertEqual(plan["skipped"][0]["episode"], "3D-01")
@@ -142,7 +142,7 @@ class TestThreeChannelSchedulerV410(unittest.TestCase):
             lock_path = os.path.join(td, "_logs", "scheduler_locks.json")
             scheduler_mod.acquire_episode_lock(lock_path, "3D-11", "colab")
 
-            # Modal primary (1 ep fits $0.40 cap) -> Colab unavailable -> Kaggle on-demand T4 (2 slots) takes overflow
+            # Modal primary (1 ep fits $0.80 cap) -> Colab unavailable -> Kaggle on-demand T4 (2 slots) takes overflow
             plan = scheduler_mod.build_dispatch_plan(
                 ["3D-01", "3D-22", "3D-08", "3D-09", "3D-10", "3D-11"],
                 base_dir=td,
@@ -151,7 +151,7 @@ class TestThreeChannelSchedulerV410(unittest.TestCase):
                 kaggle_weekly_hours_remaining=10.0,
                 kaggle_t4_approved=True,
                 modal_available=True,
-                modal_budget_usd=0.40,
+                modal_budget_usd=0.80,  # v4.20: one $0.77 episode fits
                 lock_path=lock_path,
             )
             assigned = {a["episode"]: a["channel"] for a in plan["assignments"]}

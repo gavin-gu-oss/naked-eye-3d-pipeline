@@ -11,5 +11,6 @@ jobs:
         with:
           python-version: "3.11"
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - run: pip install "numpy>=1.24,<2.3" "opencv-python-headless>=4.8,<5" "Pillow>=10,<12"
-      - run: python -m unittest -v tests/test_outframe_v41.py tests/test_outframe_v44.py tests/test_outframe_v418.py tests/test_outframe_v419.py
+      - run: pip install "numpy>=1.24,<2.3" "opencv-python-headless>=4.8,<5" "Pillow>=10,<12" "pytest>=7"
+      - run: python -m unittest -v tests/test_outframe_v41.py tests/test_outframe_v44.py tests/test_outframe_v418.py tests/test_outframe_v419.py tests/test_outframe_v420.py
+      - run: python -m pytest -q tests/test_batch_rules.py tests/test_batch_state.py tests/test_batch_frame_check.py tests/test_batch_prompt_check.py tests/test_batch_clip_check.py tests/test_batch_cli.py tests/test_batch_render.py tests/test_batch_report.py

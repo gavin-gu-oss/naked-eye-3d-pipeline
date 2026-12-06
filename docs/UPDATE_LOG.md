@@ -14,6 +14,31 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-12-06 21:30] v4.20.0 裸眼 3D 批量生产：三道预检、批量渲染、批次报告、渲染稳定化
+- **更新时间**：2026-12-06 21:30（UTC+8）
+- **更新人**：Claude（按顾朋 2026-12-06 19:52 指令"可以，开始"；设计与计划见 `docs/superpowers/specs/2026-12-06-3d-batch-production-design.md`、`docs/superpowers/plans/2026-12-06-3d-batch-production.md`）
+- **版本 / Commit**：`v4.20.0`（基于 v4.19.0 `50c64e3`，推送 `main`）
+- **更新内容**：
+  - 新增批量工具 `scripts/batch.py` 及 `pipeline/batch_state.py`、`batch_render.py`、`batch_report.py`。
+  - 新增首帧预检 `pipeline/frame_check.py`、提示词检查 `pipeline/prompt_check.py`；原片预检补充规格、内嵌边框、首帧一致性检查。
+  - 规则集中到 `pipeline/rules_3d.py`。
+  - 可复现模式与阶段指纹（`pipeline/repro.py`），写入 render-manifest。
+  - 交付时清除框外孤立噪点，质量门新增一条。
+  - 黄金样片测试台灰区（`rerun`）。
+  - 每集费用估算改为实测；画幅容差 3%。
+  - SKILL.md 新增"Batch Production"一节。
+- **更新原因**：顾朋要求高质量、高效率批量生产，首帧、提示词、原片都要自动预检；v4.19 实跑中 G01 两次运行结果不同、交付成片有框外噪点。
+- **变更文件**：
+  - 新增：`scripts/batch.py`、`pipeline/{rules_3d,batch_state,batch_render,batch_report,frame_check,prompt_check,repro}.py`、`tests/test_batch_*.py`、`tests/test_outframe_v420.py`、`tests/fixtures/prompts/*`、`docs/superpowers/{specs,plans}/2026-12-06-*`
+  - 修改：`pipeline/{source_check,qc,overlays,config,__init__}.py`、`scripts/{source_preflight,outframe_render,golden_bench}.py`、`SKILL.md`、`README.md`、`CHANGELOG.md`、`.github/workflows/cpu-regression.yml`、版本号相关测试
+- **影响范围与回滚点**：
+  - 渲染结果：只有交付时清除框外噪点会改变成片像素；可复现模式可能让同一集与 v4.19 的输出略有不同。
+  - 已有成片、Notebook 参数不受影响。
+  - 回滚点：v4.19.0（`50c64e3`）。
+- **验收状态**：本地全量单测通过；CI 见推送后结果。出框收回限速未做，等用阶段指纹定位 G01 分歧后另行处理。
+
+---
+
 ### [2026-12-06 17:30] v4.19.0 修复闪烁、1080p 成片质检、原片预检、版本锁定
 - **更新时间**：2026-12-06 17:30（UTC+8）
 - **更新人**：Claude（按顾朋 2026-12-06 16:18 指令"开始改吧"）

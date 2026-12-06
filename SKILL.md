@@ -25,6 +25,18 @@ Keep responsibilities strictly separated to avoid duplicate GPU/credit spend:
 - **Credit Reporting Rule**: Only report Flow or Colab credit consumption and remaining balance on turns that actually generated video or consumed GPU compute units.
 - **GitHub Update Audit Rule**: Every push to `gavin-gu-oss/naked-eye-3d-pipeline` MUST bump semantic version and prepend an entry to `docs/UPDATE_LOG.md` (timestamp, author, version/commit, changes, reason, files, rollback point, verification status).
 
+## Batch Production (v4.20, 3D series)
+
+One batch is one series folder with one sub-folder per episode (`3D-XX-...`). Each episode folder holds `3D-XX-首帧.jpg` (newest `-vN` wins), **`3D-XX-视频提示词.md` saved as a plain-text file — never a Google Doc, which the tools cannot read** — and later `3D-XX-初版成片.mp4` (newest `-RN` wins). Run in this order; every command re-runs safely and resumes (`<batch>/_batch/status.json`):
+
+1. Gemini delivers first frames and prompts -> Muse runs `python3 scripts/batch.py check-frames <batch>` and `check-prompts <batch>`.
+2. 顾朋 looks at `_batch/首帧预检.jpg` and `_batch/提示词检查.md`; FAIL goes back to Gemini. He tells Muse which episodes to approve -> `batch.py approve <batch> 3D-26 3D-27 ...` (a FAIL can only be approved with `--override "<顾朋原话>"`).
+3. Muse generates the raw clips in Flow from the approved first frames and prompts -> `batch.py check-clips <batch>`; FAIL is regenerated (`-R2`), WARN is looked at in `_batch/原片预检.md`.
+4. `batch.py render <batch>`: Modal L40S, 4 at a time, monthly cap $30 unchanged (`--spent-usd` = this month's figure from the Modal dashboard when it is higher than the local log). Episodes the budget cannot cover are printed as one line for the Colab notebook's `EPISODES` (Colab L4 only, never T4).
+5. `batch.py status <batch>` any time; `batch.py collect <batch>` when renders finish; `batch.py report <batch>` -> `_batch/批次报告.md` (upload it to Drive with the outputs). 顾朋 only reviews the episodes listed under 需要人看.
+
+All thresholds live in `pipeline/rules_3d.py`. The timecode standard is the one in Step 2 (v4.19); the 总规范 V2.0 text `2.8–5.6 / 5.6–7.6` is outdated and must not be used.
+
 ## Step 1: Naming, Subject Lock, and Borderless 9:16 First Frame
 
 Enforce these visual and naming rules on every episode, whatever the subject is:
@@ -49,7 +61,7 @@ Write Block A in English as a single unbroken live-action continuous shot with e
 - **Motion Blur**: Ask for natural motion blur on movement ("natural 180-degree shutter motion blur"); the v4.16 matte is matched to it over the frame. Keep it light after the break-out by keeping that action slow (see below).
 - `6.5–7.6s`: Arrival in a crisp foreground close-up. **Closest distance cap (v4.19)**: stop about one body length from the lens, in sharp focus ("focus stays on the face, the whole subject in focus"); the head is at most about one third of the frame width. **The frame must stay visible around the subject**: at least half of the frame outline, its top edge included, is never covered (G01: the cat walked into the lens, filled the screen out of focus and hid the frame; G02 is large at its closest too, but the frame stays visible above it, and it reads well).
 - `7.6–10.0s`: A slow, small self-initiated ending action near the lens (no retreat): a blink, a slow head tilt, a sniff, a yawn (G02's yawn is the reference). **No head shakes, whips, pounces or fast paw swipes after the break-out** (G03: a fast head shake smeared a ghost over the frame). Avoid human hands entering the shot.
-- **Preflight (v4.19)**: Run `python3 scripts/source_preflight.py <clip> --tech <scheme>` on every generated clip before handing it to rendering. FAIL means regenerate; WARN means look at the clip first. Its checks mirror the rules above.
+- **Preflight (v4.20)**: The prompt is checked by `batch.py check-prompts` against these exact timecodes and rules; the raw clip by `batch.py check-clips` (Batch Production above). FAIL means regenerate; WARN means look first.
 - **Audio Lock**: Authentic quiet real-world ambient sound and the subject's own natural sounds only. Strictly prohibit background music and vocals in Block A.
 
 ## Step 3: Block B OutFrame-GG v4.16.0 Three-Platform GPU Post-Production (Zero-Downgrade)
