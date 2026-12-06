@@ -16,17 +16,44 @@ _SIDES = ("top", "bottom", "left", "right")
 
 
 def detect_baked_border(gray):
-    """Sides with a flat, near-black or near-white strip: bars, bezels or a frame baked into the image."""
-    h, w = gray.shape[:2]
-    sh, sw = max(2, int(round(R.BAKED_BORDER_FRAC * h))), max(2, int(round(R.BAKED_BORDER_FRAC * w)))
-    strips = {"top": gray[:sh], "bottom": gray[h - sh:], "left": gray[:, :sw], "right": gray[:, w - sw:]}
+    """
+    Sides with a bar baked into the image: a flat near-black / near-white run of lines from the edge, at least
+    BAKED_BORDER_FRAC thick, ending in a hard step (> BAKED_BORDER_EDGE) to the picture. Blown-out sky or a black
+    night also starts flat at the edge but runs on into the picture without a step (G03 source), so it is not a bar.
+    """
+    g = gray.astype(np.float32)
+    h, w = g.shape[:2]
+    views = {"top": g, "bottom": g[::-1], "left": g.T, "right": g.T[::-1]}
     out = []
     for side in _SIDES:
-        s = strips[side].astype(np.float32)
-        m = float(s.mean())
-        if float(s.std()) < R.BAKED_BORDER_STD and (m < 20.0 or m > 235.0):
+        v = views[side]
+        n = v.shape[0]
+        need = max(2, int(round(R.BAKED_BORDER_FRAC * n)))
+        m0 = float(v[0].mean())
+        if not (m0 < 20.0 or m0 > 235.0):
+            continue
+        run = 0
+        while run < n // 4 and float(v[run].std()) < R.BAKED_BORDER_STD and abs(float(v[run].mean()) - m0) < 3.0:
+            run += 1
+        if run < need:
+            continue
+        after = float(v[run:run + need].mean())
+        if abs(after - m0) > R.BAKED_BORDER_EDGE:
             out.append(side)
     return out
+
+
+def main_subject(mask):
+    """The largest part of the mask plus parts within SUBJECT_LINK of it; a cup or a bowl apart from it is dropped."""
+    m8 = mask.astype(np.uint8)
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(m8, connectivity=8)
+    if n <= 2:
+        return mask.astype(bool)
+    big = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    r = max(1, int(R.SUBJECT_LINK * mask.shape[1]))
+    near = cv2.dilate((lab == big).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1,) * 2))
+    keep = np.unique(lab[(near > 0) & (lab > 0)])
+    return np.isin(lab, keep)
 
 
 def finish_report(checks, extra=None):
@@ -63,6 +90,7 @@ def evaluate_first_frame(bgr, mask, depth):
     if not mask.any():
         add("subject", "fail", "no subject found")
         return finish_report(checks, {"subject_luma": None, "bbox": None})
+    mask = main_subject(mask)
 
     ys, xs = np.nonzero(mask)
     y0, y1, x0, x1 = int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
@@ -90,15 +118,21 @@ def evaluate_first_frame(bgr, mask, depth):
         add("occlusion", lvl, f"{occ:.0%} of the subject hidden by something nearer the lens", round(occ, 3))
 
         span = float(np.percentile(d, 98) - np.percentile(d, 2)) or 1.0
-        near_thr = float(np.percentile(d[mask], 90)) + R.NEARER_MARGIN * span
         wy = int(R.WINDOW_BOTTOM_Y * h)
-        pad = int(0.10 * w)
         region = np.zeros_like(mask)
         if wy > y1:
-            region[y1:wy, max(0, x0 - pad):min(w, x1 + pad)] = True
+            region[y1:wy, x0:x1] = True
         region &= ~mask
-        blocked = float((region & (d > near_thr)).sum()) / float(region.sum()) if region.any() else 0.0
-        add("path_clear", "fail" if blocked > R.PATH_NEAR_FRAC else "pass",
+        # the ground in front of the subject is nearer than the subject by nature; an obstacle is nearer than the
+        # rest of its own row (row median outside the subject), like a leaf or a pot standing on that ground
+        dm = np.where(mask, np.nan, d)
+        row_med = np.nanmedian(dm, axis=1)
+        row_med = np.where(np.isnan(row_med), np.nanmedian(dm), row_med)[:, None]
+        blocked_px = region & (d > row_med + R.NEARER_MARGIN * span)
+        blocked = float(blocked_px.sum()) / float(region.sum()) if region.any() else 0.0
+        # v4.20 calibration (3D-13..23): raised curbs and wall faces beside a far background read as "nearer than
+        # the row" too, so this is reported for a person to look at, not judged
+        add("path_clear", "info" if blocked > R.PATH_NEAR_FRAC else "pass",
             f"{blocked:.0%} of the forward path covered by something nearer than the subject", round(blocked, 3))
 
         bg = d[~mask]
@@ -130,6 +164,14 @@ def evaluate_first_frame(bgr, mask, depth):
     return finish_report(checks, {"subject_luma": round(subj, 1), "bbox": [x0, y0, x1, y1]})
 
 
+def sheet_label(ep, rep):
+    """`<ep> <verdict> <first failing check, else first warning>` for the contact sheet header."""
+    checks = rep.get("checks", [])
+    first = next((c["check"] for c in checks if c["level"] == "fail"), None) or \
+        next((c["check"] for c in checks if c["level"] == "warn"), "")
+    return f"{ep} {rep.get('verdict', '?')} {first}".rstrip()
+
+
 _COLORS = {"PASS": (90, 170, 60), "WARN": (30, 160, 230), "FAIL": (50, 50, 220)}
 
 
@@ -151,8 +193,7 @@ def render_frame_sheet(items, out_path, cols=5, tile_w=240):
         y, x = r * (tile_h + head), c * tile_w
         verdict = rep.get("verdict", "?")
         cv2.rectangle(sheet, (x, y), (x + tile_w - 1, y + head - 1), _COLORS.get(verdict, (90, 90, 90)), -1)
-        first = next((ck["check"] for ck in rep.get("checks", []) if ck["level"] in ("fail", "warn")), "")
-        cv2.putText(sheet, f"{ep} {verdict} {first}"[:30], (x + 4, y + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+        cv2.putText(sheet, sheet_label(ep, rep)[:30], (x + 4, y + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
                     (255, 255, 255), 1, cv2.LINE_AA)
         sheet[y + head:y + head + tile_h, x:x + tile_w] = t
     if not cv2.imwrite(out_path, sheet, [cv2.IMWRITE_JPEG_QUALITY, 88]):
