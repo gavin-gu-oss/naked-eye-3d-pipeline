@@ -35,6 +35,7 @@ from pipeline.prompt_check import check_prompt  # noqa: E402
 from pipeline.rules_3d import BREAK_WINDOW_SEC  # noqa: E402
 
 MODEL_FACTORY = None          # tests install a fake; None = the real pinned models
+RUNNER_FACTORY = None         # tests install a fake Modal runner
 _PRE_CLIP = ("new", "frame_checked", "prompt_checked")
 
 
@@ -242,6 +243,61 @@ def cmd_check_clips(args):
     return 0
 
 
+def _runner(args):
+    if RUNNER_FACTORY is not None:
+        return RUNNER_FACTORY(args)
+    from pipeline.batch_render import SubprocessRunner
+    return SubprocessRunner(getattr(args, "modal_bin", "modal"))
+
+
+def cmd_render(args):
+    from pipeline.batch_render import render_batch
+
+    st = BatchState.load(args.batch_dir)
+    res = render_batch(st, gpu=args.gpu, max_parallel=args.max_parallel, runner=_runner(args),
+                       spent_usd=args.spent_usd)
+    print(f"Modal: this month ${res['spent_usd']:.2f} spent, about ${res['per_ep_usd']:.2f} per episode, "
+          f"cap $30 — {len(res['modal'])} new to Modal, {len(res['colab'])} new to Colab")
+    for ep in res["submitted"]:
+        print(f"  submitted {ep}: {st.get(ep)['render']['app_id']}")
+    for ep, err in res["errors"].items():
+        print(f"  FAILED to submit {ep}: {err}")
+    if res["warn_80"]:
+        print("  WARNING: this month's Modal spend reaches 80% of the $30 cap")
+    if res["colab_episodes_line"]:
+        print("Colab L4 queue (paste into the notebook's EPISODES, BASE_DIR = this batch folder):")
+        print(f"  {res['colab_episodes_line']}")
+    return 1 if res["errors"] else 0
+
+
+def cmd_status(args):
+    from pipeline.batch_render import poll
+
+    st = BatchState.load(args.batch_dir)
+    try:
+        live = poll(st, _runner(args))
+    except Exception as exc:  # Modal unreachable: still show the stored state
+        print(f"(Modal status unavailable: {exc})")
+        live = {}
+    for ep in st.episodes():
+        e = st.get(ep)
+        rd = e.get("render") or {}
+        extra = f" {rd.get('channel', '')} {rd.get('app_id') or ''} {live.get(ep, '')}".rstrip()
+        print(f"{ep:8s} {e['stage']:15s}{extra}")
+    return 0
+
+
+def cmd_collect(args):
+    from pipeline.batch_render import collect
+
+    st = BatchState.load(args.batch_dir)
+    res = collect(st, _runner(args))
+    for ep, stage in res.items():
+        err = (st.get(ep).get("render") or {}).get("error")
+        print(f"{ep}: {stage}" + (f" — {err}" if err else ""))
+    return 0
+
+
 def build_parser():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -264,6 +320,18 @@ def build_parser():
     common(p, models=True)
     p.add_argument("--tech", default="F1")
     p.add_argument("--fps-sample", type=float, default=4.0)
+    p = sub.add_parser("render", help="submit clip-checked episodes: Modal up to the $30 cap, overflow to Colab")
+    p.add_argument("batch_dir")
+    p.add_argument("--gpu", default="L40S")
+    p.add_argument("--max-parallel", type=int, default=4)
+    p.add_argument("--spent-usd", type=float, default=None,
+                   help="this month's Modal spend from the Modal dashboard, if higher than the local spend log")
+    p.add_argument("--modal-bin", default="modal")
+    for name, h in (("status", "show each episode's stage and live Modal state"),
+                    ("collect", "download finished renders and pick up Colab outputs")):
+        p = sub.add_parser(name, help=h)
+        p.add_argument("batch_dir")
+        p.add_argument("--modal-bin", default="modal")
     return ap
 
 
@@ -272,6 +340,9 @@ COMMANDS = {
     "check-prompts": cmd_check_prompts,
     "approve": cmd_approve,
     "check-clips": cmd_check_clips,
+    "render": cmd_render,
+    "status": cmd_status,
+    "collect": cmd_collect,
 }
 
 
