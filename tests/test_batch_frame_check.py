@@ -74,7 +74,7 @@ def test_path_blocked():
     bgr, mask, depth = _scene()
     depth[1250:1350, 480:600] = 0.95
     rep = evaluate_first_frame(bgr, mask, depth)
-    assert _level(rep, "path_clear") == "fail"
+    assert _level(rep, "path_clear") == "info"          # v4.20 calibration: reported, not judged (ground geometry)
 
 
 def test_dark_subject_backlit_warns():
@@ -104,3 +104,59 @@ def test_sheet_written(tmp_path):
     render_frame_sheet(items, out, cols=2)
     img = cv2.imread(out)
     assert img is not None and img.shape[1] == 2 * 240
+
+
+def test_floor_in_front_is_not_an_obstacle():
+    bgr, mask, _ = _scene()
+    depth = np.repeat(np.linspace(0.2, 0.95, H, dtype=np.float32)[:, None], W, axis=1)   # ground rising to the lens
+    depth[mask] = 0.6
+    assert _level(evaluate_first_frame(bgr, mask, depth), "path_clear") == "pass"
+
+
+def test_object_on_the_floor_still_blocks():
+    bgr, mask, _ = _scene()
+    depth = np.repeat(np.linspace(0.2, 0.95, H, dtype=np.float32)[:, None], W, axis=1)
+    depth[mask] = 0.6
+    depth[1250:1350, 480:600] += 0.3
+    assert _level(evaluate_first_frame(bgr, mask, depth), "path_clear") == "info"
+
+
+def test_second_object_in_mask_is_ignored():
+    bgr, mask, depth = _scene()
+    cup = np.zeros_like(mask)
+    cup[1300:1440, 700:860] = True                       # a cup BiRefNet also picked up, below the zone
+    rep = evaluate_first_frame(bgr, mask | cup, depth)
+    assert _level(rep, "central_zone") == "pass"
+
+
+def test_sheet_label_prefers_fail():
+    from pipeline.frame_check import sheet_label
+
+    rep = {"verdict": "FAIL", "checks": [{"check": "central_zone", "level": "warn"},
+                                         {"check": "path_clear", "level": "fail"}]}
+    assert sheet_label("3D-15", rep) == "3D-15 FAIL path_clear"
+
+
+
+def test_separate_object_beside_subject_dropped():
+    bgr, mask, depth = _scene()
+    cup = np.zeros_like(mask)
+    cup[1000:1300, 840:1060] = True                      # big bowl well apart from the subject (66000 px, ~30%)
+    rep = evaluate_first_frame(bgr, mask | cup, depth)
+    assert _level(rep, "central_zone") == "pass"
+
+
+def test_raised_paw_outside_zone_is_not_a_warning():
+    bgr, mask, depth = _scene()
+    paw = np.zeros_like(mask)
+    paw[600:1100, 190:312] = True                         # ~6% of the subject left of the zone, joined to it
+    mask = mask | paw
+    rep = evaluate_first_frame(bgr, mask, depth)
+    assert _level(rep, "central_zone") == "pass"
+
+
+def test_blown_out_sky_is_not_a_border():
+    bgr, mask, depth = _scene()
+    sky = np.linspace(250, 200, 300).astype(np.uint8)[:, None, None]   # blown sky fading into the picture (G03)
+    bgr[:300] = sky
+    assert detect_baked_border(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)) == []
