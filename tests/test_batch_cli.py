@@ -107,9 +107,15 @@ def test_gdoc_prompt_reported(tmp_path):
     assert rep["verdict"] == "FAIL" and "Google Doc" in rep["checks"][0]["detail"]
 
 
-def test_check_clips_only_approved(tmp_path):
+def _install_modal(monkeypatch, b, models):
+    from tests.fake_modal import LocalPreflightRunner
+    monkeypatch.setattr(batch, "RUNNER_FACTORY", lambda args: LocalPreflightRunner(b, models))
+
+
+def test_check_clips_only_approved(tmp_path, monkeypatch):
     b = _batch(tmp_path)
     _install(FakeModels())
+    _install_modal(monkeypatch, b, FakeModels())
     clip = os.path.join(b, "3D-29-布偶", "3D-29-初版成片.mp4")
     vw = cv2.VideoWriter(clip, cv2.VideoWriter_fourcc(*"mp4v"), 24, (720, 1280))
     fr = cv2.resize(_frame(), (720, 1280))
@@ -133,6 +139,7 @@ def test_check_clips_uses_episode_tech(tmp_path, monkeypatch):
     import json as _json
     b = _batch(tmp_path)
     _install(FakeModels())
+    _install_modal(monkeypatch, b, FakeModels())
     folder = os.path.join(b, "3D-29-布偶")
     clip = os.path.join(folder, "3D-29-初版成片.mp4")
     vw = cv2.VideoWriter(clip, cv2.VideoWriter_fourcc(*"mp4v"), 24, (720, 1280))
