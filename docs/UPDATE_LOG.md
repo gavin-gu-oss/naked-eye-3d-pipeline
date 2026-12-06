@@ -14,6 +14,23 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-12-06 22:40] v4.20.1 文档整理
+- **更新时间**：2026-12-06 22:40（UTC+8）
+- **更新人**：Claude（按顾朋 2026-12-06 22:16 指令"把所有的文档都改清楚，出框收回限速放到后面"）
+- **版本 / Commit**：`v4.20.1`（基于 v4.20.0 `58865dd`，推送 `main`）
+- **更新内容**：
+  - 重写 SKILL.md；更新 README、golden/README.md、docs/gpu-channels.md、CHANGELOG。
+  - 新增 docs/批量生产操作手册.md。
+  - 出框收回限速记为暂缓。
+- **更新原因**：SKILL.md 仍写着 v4.16 的分工和渠道顺序（Colab 为主、Gemini 管代码）、7b 档 45 GB 等过时内容，和 v4.20 的批量流程对不上；操作人员需要一份中文手册。
+- **变更文件**：`SKILL.md`、`README.md`、`CHANGELOG.md`、`golden/README.md`、`docs/gpu-channels.md`、`docs/批量生产操作手册.md`（新增）、`docs/UPDATE_LOG.md`、`pipeline/__init__.py`、版本号相关测试
+- **影响范围与回滚点**：
+  - 不影响渲染结果。
+  - 回滚点：v4.20.0（`58865dd`）。
+- **验收状态**：版本号测试和批量工具测试通过；CI 见推送后结果。
+
+---
+
 ### [2026-12-06 21:30] v4.20.0 裸眼 3D 批量生产：三道预检、批量渲染、批次报告、渲染稳定化
 - **更新时间**：2026-12-06 21:30（UTC+8）
 - **更新人**：Claude（按顾朋 2026-12-06 19:52 指令"可以，开始"；设计与计划见 `docs/superpowers/specs/2026-12-06-3d-batch-production-design.md`、`docs/superpowers/plans/2026-12-06-3d-batch-production.md`）

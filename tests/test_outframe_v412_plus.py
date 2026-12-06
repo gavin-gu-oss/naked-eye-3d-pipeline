@@ -53,7 +53,7 @@ if HAS_NUMPY:
 
 class TestV412GpuChannelPolicy(unittest.TestCase):
     def test_gpu_selection_and_approval_backup_policy(self):
-        self.assertEqual(PIPELINE_VERSION, "4.20.0")
+        self.assertEqual(PIPELINE_VERSION, "4.20.1")
         self.assertEqual(MODAL_AUTO_GPUS, ("L40S", "L4"))
         self.assertEqual(MODAL_APPROVAL_GPUS, ("A100", "A10", "H100"))
         self.assertIn("L40S", MODAL_SUPPORTED_GPUS)

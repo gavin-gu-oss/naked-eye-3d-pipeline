@@ -1,136 +1,145 @@
 ---
 name: outframe-gg
-description: End-to-end production pipeline for naked-eye 3D "out-of-frame" short videos of any subject — animals, people-free scenes or objects (OutFrame-GG v4.16.0: 720p analysis + SeedVR2 base plate + 1080p edge refinement + depth cues + platform safe-zone frames). Use when planning or revising Naked-Eye 3D episodes, generating borderless 9:16 first-frame images, writing 10-second or 20-second clean Block A video prompts, running three-platform batch rendering (Colab L4 primary -> Kaggle T4 overflow -> Modal L4 3rd channel with $30/mo hard cap via drivers/scheduler.py & pipeline/modal_app.py; parametric frame engine with 8 presets A/M1/G1/TP core, F1/FL/F2 optional, B2 special + Xiaohongshu safe zone + adaptive frame tone + dual-layer physical shadow; direct formal finished-video output with on-demand full-frame review sheets via --export-review-sheets; MatAnyone 2 + BiRefNet + RAFT FP32 + 12D scorecard + --auto-repair + -16 LUFS loudnorm), running on-demand 11-item visual QC, or designing high-CTR 3:4 covers.
+description: End-to-end production of naked-eye 3D "out-of-frame" short videos of any subject (animals, objects) with OutFrame-GG v4.20 — locked borderless 9:16 first frames and Block A prompts, three automatic preflight gates (first frame, prompt, raw clip), one-command batch rendering on Modal L40S ($30/month cap, overflow to Colab L4), 720p analysis + SeedVR2 base plate + layered 1080p delivery, 12D QC with auto-repair, batch report, golden-sample regression bench. Use when planning, generating, checking, rendering, repairing or reviewing naked-eye 3D episodes, or designing their 3:4 covers.
 ---
 # OutFrame-GG (naked-eye-3d-pipeline)
 
-Formal production standard for naked-eye 3D "out-of-frame" short videos using the **OutFrame-GG v4.16.0** architecture. The pipeline is subject-agnostic: anything that can be matted (an animal, a toy, a product, a vehicle) can break out of the frame. Clean borderless AI video generation (Block A) is paired with three-platform GPU post-production (**Colab L4 primary -> Kaggle T4 overflow -> Modal L4 fill-in**), 8 consolidated overlay schemes with dual-layer physical shadows, direct finished-video delivery (`--no-export-review-sheets` by default), and exception-triggered full-frame review (`--export-review-sheets` only when a finished video fails inspection).
+Production standard for naked-eye 3D "out-of-frame" short videos, **OutFrame-GG v4.20**. The pipeline is subject-agnostic: anything that can be matted (an animal, a toy, a product, a vehicle) can break out of the frame. A clean borderless AI video (Block A) is turned into a three-layer composite — base plate, virtual frame, matted subject — on a GPU (Block B), checked frame by frame and delivered at 1080x1920.
+
+Scope: the **3D series (`3D-XX`)** only. The comedy (`GX-XX`) and drama (`JQ-XX`) series follow their own rules in the Drive master spec and are not checked by these tools.
 
 ## When to Use
 
-Trigger this skill whenever the user asks to:
+- Plan or batch-produce 3D episodes: first frames, Block A prompts, post copy, covers.
+- Run the batch tools (`scripts/batch.py`), the renderer (`scripts/outframe_render.py`, `pipeline/modal_app.py`, the Colab notebook) or the golden bench (`scripts/golden_bench.py`).
+- Repair a finished episode (`--export-review-sheets`, `frame_fixes.json`, `--patch-frames`).
 
-- Plan, rewrite, or batch-produce naked-eye 3D episodes for any subject (first-frame images, prompts, and post copy).
-- Run, schedule, repair, or extend the OutFrame-GG v4.16.0 GPU/CPU post-production pipeline (`notebooks/OutFrame_GG_Colab_Runner.ipynb`, `scripts/outframe_render.py`, `pipeline/*.py`, `drivers/scheduler.py`, `drivers/modal-run-batch.py`, `profiles/*.json`, `models/model_lock.json`).
-- Perform on-demand full-frame visual QC (`{ep}-全帧复核/`) and 11-item visual review when a finished video fails inspection.
-- Author `frame_fixes.json` targeted patches or run `--auto-repair` / `--patch-frames`.
-- Design high-CTR 3:4 finished covers with a strong visual hook and unmistakable 3D pop-out depth.
+## Roles
 
-## Division of Labor
+| Who | Does | Never |
+|---|---|---|
+| **Gemini** | Episode planning; locked borderless 9:16 first frames (`3D-XX-首帧.jpg`); Block A prompts as **plain-text** `3D-XX-视频提示词.md`; post copy (`3D-XX-小红书发布文案.md`); 3:4 covers. Fixes whatever the preflight sends back. | Save prompts as Google Docs; mix prompt and copy in one file. |
+| **顾朋** | Looks at `_batch/首帧预检.jpg` and `_batch/提示词检查.md`, tells Muse which episodes to approve; reviews only the episodes under 需要人看 in the batch report. | — |
+| **Muse** | Runs every `batch.py` command; generates raw clips in Flow (`3D-XX-初版成片.mp4`, native 24 fps, no borders, no BGM) strictly from the approved first frame and the verbatim prompt; runs the Colab notebook for the Colab queue; uploads results and the report to Drive. | Render an episode that is not approved; use Kaggle T4 without 顾朋's approval; downgrade on failure. |
+| **Claude** | Code, tests, docs and `docs/UPDATE_LOG.md`; diagnosis of failed or suspicious renders. | Push without a version bump and an UPDATE_LOG entry. |
 
-Keep responsibilities strictly separated to avoid duplicate GPU/credit spend:
+- **Credit reporting**: report Flow / Colab / Modal spend only on turns that actually generated video or used a GPU.
+- **GitHub update rule**: every push to `gavin-gu-oss/naked-eye-3d-pipeline` bumps the semantic version and prepends an entry to `docs/UPDATE_LOG.md` (time, author, version/commit, changes, reason, files, rollback point, verification). "Push to GitHub" means updating `main`.
 
-- **Planner & Creative Lead (Gemini)**: Own episode planning, locked borderless 9:16 first frames, verbatim Block A English prompts, OutFrame-GG rendering code & `docs/UPDATE_LOG.md` audit trail, 11-item visual QC, and high-CTR 3:4 finished covers.
-- **Generator & Batch Runner (Muse)**: Generate clean raw clips (`*-初版成片.mp4` or revisioned `*-初版成片-R*.mp4`, native 24fps, zero borders, zero BGM) strictly using the locked first frame and verbatim Block A prompt. On user command, execute on-demand batch rendering via official Google Colab Web Notebook (`notebooks/OutFrame_GG_Colab_Runner.ipynb`), upload finished clips back to Drive, release the GPU runtime immediately, and report `ffprobe` proof, `render-manifest.json` & `quality-summary.json` summary, `resource_monitor.txt` peaks, and actual credit consumption.
-- **Credit Reporting Rule**: Only report Flow or Colab credit consumption and remaining balance on turns that actually generated video or consumed GPU compute units.
-- **GitHub Update Audit Rule**: Every push to `gavin-gu-oss/naked-eye-3d-pipeline` MUST bump semantic version and prepend an entry to `docs/UPDATE_LOG.md` (timestamp, author, version/commit, changes, reason, files, rollback point, verification status).
+## Batch Production (v4.20)
 
-## Batch Production (v4.20, 3D series)
+One batch is one series folder (e.g. `小红书视频工作流/裸眼3D大系列-第二批/`) with one sub-folder per episode (`3D-XX-...`). Each episode folder holds:
 
-One batch is one series folder with one sub-folder per episode (`3D-XX-...`). Each episode folder holds `3D-XX-首帧.jpg` (newest `-vN` wins), **`3D-XX-视频提示词.md` saved as a plain-text file — never a Google Doc, which the tools cannot read** — and later `3D-XX-初版成片.mp4` (newest `-RN` wins). Run in this order; every command re-runs safely and resumes (`<batch>/_batch/status.json`):
+| File | From | Notes |
+|---|---|---|
+| `3D-XX-首帧.jpg` / `.png` | Gemini | A newer version is saved as `-v2`, `-v3`; the highest one is used. |
+| `3D-XX-视频提示词.md` | Gemini | **Plain-text file.** A Google Doc is only a shortcut in the synced folder and cannot be read. |
+| `3D-XX-小红书发布文案.md` | Gemini | Not checked by the tools. |
+| `3D-XX-初版成片.mp4` | Muse | A regenerated clip is saved as `-R2`, `-R3`; the highest one is used. |
 
-1. Gemini delivers first frames and prompts -> Muse runs `python3 scripts/batch.py check-frames <batch>` and `check-prompts <batch>`.
-2. 顾朋 looks at `_batch/首帧预检.jpg` and `_batch/提示词检查.md`; FAIL goes back to Gemini. He tells Muse which episodes to approve -> `batch.py approve <batch> 3D-26 3D-27 ...` (a FAIL can only be approved with `--override "<顾朋原话>"`).
-3. Muse generates the raw clips in Flow from the approved first frames and prompts -> `batch.py check-clips <batch>`; FAIL is regenerated (`-R2`), WARN is looked at in `_batch/原片预检.md`.
-4. `batch.py render <batch>`: Modal L40S, 4 at a time, monthly cap $30 unchanged (`--spent-usd` = this month's figure from the Modal dashboard when it is higher than the local log). Episodes the budget cannot cover are printed as one line for the Colab notebook's `EPISODES` (Colab L4 only, never T4).
-5. `batch.py status <batch>` any time; `batch.py collect <batch>` when renders finish; `batch.py report <batch>` -> `_batch/批次报告.md` (upload it to Drive with the outputs). 顾朋 only reviews the episodes listed under 需要人看.
+Run the commands in this order. Each one reads and updates `<batch>/_batch/status.json`, skips work already done, and can be run again after an interruption.
 
-All thresholds live in `pipeline/rules_3d.py`. The timecode standard is the one in Step 2 (v4.19); the 总规范 V2.0 text `2.8–5.6 / 5.6–7.6` is outdated and must not be used.
+```bash
+B="/path/to/小红书视频工作流/裸眼3D大系列-第二批"
+python3 scripts/batch.py check-frames  "$B"          # -> _batch/首帧预检.jpg (one tile per episode, verdict on top)
+python3 scripts/batch.py check-prompts "$B"          # -> _batch/提示词检查.md
+#   顾朋 looks at both and names the episodes to approve; FAIL goes back to Gemini first
+python3 scripts/batch.py approve       "$B" 3D-26 3D-27      # a FAIL needs --override "<顾朋原话>"
+#   Muse generates the raw clips in Flow from the approved first frames and prompts
+python3 scripts/batch.py check-clips   "$B"          # -> _batch/原片预检.md; FAIL -> regenerate as -R2
+python3 scripts/batch.py render        "$B"          # Modal L40S, 4 at a time; overflow printed for the Colab notebook
+python3 scripts/batch.py status        "$B"          # any time
+python3 scripts/batch.py collect       "$B"          # when renders have finished
+python3 scripts/batch.py report        "$B"          # -> _batch/批次报告.md (upload with the outputs)
+```
 
-## Step 1: Naming, Subject Lock, and Borderless 9:16 First Frame
+Rules the tools enforce:
 
-Enforce these visual and naming rules on every episode, whatever the subject is:
+- **Approval**: only episodes whose first frame and prompt were both checked can be approved. A FAIL, or an episode rejected at the clip check, can only be approved with `--override` carrying 顾朋's own words, which is stored. If the first frame or prompt changes after approval, the episode goes back to waiting for approval.
+- **Budget**: Modal's monthly cap stays **$30**. `render` reads the month's spend from the renderer's own log on the Modal volume (all batches and all runs), the local log and `--spent-usd` (the Modal dashboard figure), and uses the highest. Episodes that do not fit are written to `_batch/colab_queue.txt` and printed as one line for the notebook's `EPISODES` (Colab **L4** only, never T4). It warns at 80% of the cap.
+- **No double renders**: the state is saved before and after every submit. An interrupted `render` never starts an episode twice; a submit whose app id did not appear in time is picked up from its log (`_batch/logs/<ep>.log`) on the next run instead of being resubmitted.
+- **No downgrade**: a failed render is reported as failed — no GPU swap, no lower resolution, no skipped QC.
+- **Protected episodes** (`3D-01`–`3D-07`, `3D-13`) are never submitted.
 
-- **Public Naming**: Keep internal codenames out of titles, copy, filenames, and Drive folder names; use the public-facing name of the subject (a species or breed for animals, a product or object name otherwise).
-- **Subject Lock**: Keep the subject's identity consistent across episodes (same proportions, colours, markings or materials) and keep the frame free of text, watermarks, and props that would be cut by the matte.
-- **Strictly Borderless 9:16 Full-Bleed Frame**: Never bake black bars, phone bezels, or viewfinder brackets into the first frame. All 3D framing is composited losslessly in Block B.
-- **Composition Runway**: Place the subject in the mid-ground (25%–35% frame height) with generous headroom above its top (nothing cropped) and a clear forward path toward the camera.
-- **Whole Subject Inside the Window (v4.19)**: In the first frame and for the first 4 s, the whole subject — tail, ears, whiskers and any held object included — stays inside the central zone (x 20%–80%, y 30%–65% of the frame). Prefer a frontal or three-quarter pose; avoid a side-on pose with a long tail stretched sideways (G01: the tail was over the frame at 0.0 s, so there was no break-out moment).
-- **Nothing Between Subject and Lens (v4.19)**: No leaves, grass, flowers, bars, glass or other objects between the subject and the camera, at any time. Foreground elements may sit behind or beside the subject, never across its path (S01: sunflower leaves in front left a floating leg over the frame).
-- **Light (v4.19)**: Soft frontal or side light on the subject. For dark-coated or dark subjects, avoid strong backlight and sunset rim light: the coloured rim reads as an outline against the light canvas around the frame.
-- **Break-Out Edge (v4.15+ safe zone)**: With the default Xiaohongshu frame the open window runs from about y=22% to y=73% of the frame height. Plan the approach so the subject's leading part (head, paws, front of the object) crosses the lower window edge (or the upper one for a jump) inside the middle 80% of the width, never in the top 13% or bottom 17% where the app UI sits.
-- **Depth-Friendly Background**: Prefer a background with visible depth (a floor or path receding, objects at several distances) and no large flat wall right behind the subject: v4.16 parallax and focus pull read best when the background has distance in it.
-- **Inline Visual Review**: Always inspect every generated first frame and display all locked images inline for user review before handing off to video generation.
+What each gate checks (all thresholds in `pipeline/rules_3d.py`; calibration notes in `docs/calibration/2026-12-v420-preflight.md`):
 
-## Step 2: Block A Clean Video Prompt (10s Standard / 20s Extend)
+| Gate | FAIL | WARN | Reported only |
+|---|---|---|---|
+| First frame | not 9:16 (±3%), short side < 720; a bar or bezel baked in; subject cut by the image edge; > 15% of the subject outside the central zone; subject taller than 50% of the frame; ≥ 15% of the subject hidden by something nearer the lens | 10–15% outside the zone; height outside 22–40%; 7–15% hidden; dark subject against strong backlight or rim light; flat background; subject in the app UI bands | objects on the forward path |
+| Prompt | v4.19 timecodes missing; no 4.5–6.5 s head/front-led break-out; no reference to this episode's `3D-XX-首帧`; black bars, bezels, text, logos or watermarks, zoom, cuts or hands asked for (a "NO …" in the same clause cancels it); no "NO background music" | no closest-distance limit, or "macro" / "fills the frame"; shake, pounce, swipe, jump after 7.6 s; backlight / rim light for a dark subject; shot through leaves or flowers | — |
+| Raw clip | not 10 ± 0.2 s, 24 fps, 9:16; a bar baked in; subject over the frame before 1.5 s; ≥ 15% foreground occlusion; frame outline hidden at the closest point | opening touch before 4 s; break-out outside 4.5–6.5 s; fast motion after the break-out; frame 0 does not match the locked first frame | — |
 
-Write Block A in English as a single unbroken live-action continuous shot with explicit timecodes:
+## Step 1: First Frame (borderless 9:16)
 
-- `0.0–2.8s`: Grounded opening action in the mid-ground (a small interaction with the scene, or crossing a threshold).
-- `2.8–6.5s`: Continuous movement straight toward the static low-angle camera with natural weight and zero cuts or zooms, accelerating into the last steps. **The break-out happens at 4.5–6.5 s and is led by the head or front paws** (the front of an object); the tail and fur tips must not reach the frame edge earlier (v4.19; the golden bench window uses the same numbers).
-- **Motion Blur**: Ask for natural motion blur on movement ("natural 180-degree shutter motion blur"); the v4.16 matte is matched to it over the frame. Keep it light after the break-out by keeping that action slow (see below).
-- `6.5–7.6s`: Arrival in a crisp foreground close-up. **Closest distance cap (v4.19)**: stop about one body length from the lens, in sharp focus ("focus stays on the face, the whole subject in focus"); the head is at most about one third of the frame width. **The frame must stay visible around the subject**: at least half of the frame outline, its top edge included, is never covered (G01: the cat walked into the lens, filled the screen out of focus and hid the frame; G02 is large at its closest too, but the frame stays visible above it, and it reads well).
-- `7.6–10.0s`: A slow, small self-initiated ending action near the lens (no retreat): a blink, a slow head tilt, a sniff, a yawn (G02's yawn is the reference). **No head shakes, whips, pounces or fast paw swipes after the break-out** (G03: a fast head shake smeared a ghost over the frame). Avoid human hands entering the shot.
-- **Preflight (v4.20)**: The prompt is checked by `batch.py check-prompts` against these exact timecodes and rules; the raw clip by `batch.py check-clips` (Batch Production above). FAIL means regenerate; WARN means look first.
-- **Audio Lock**: Authentic quiet real-world ambient sound and the subject's own natural sounds only. Strictly prohibit background music and vocals in Block A.
+- **Public naming**: titles, copy, file and folder names use the breed or object name, never internal names.
+- **Subject lock**: keep each subject's proportions, colours and markings consistent across episodes; no text, watermarks or props that the matte would cut.
+- **Strictly borderless full-bleed 9:16**: never bake black bars, phone bezels or viewfinder brackets into the image; all framing is added in Block B.
+- **Size and place**: the subject is 25–35% of the frame height, in the mid-ground, with headroom above it and a clear path toward the camera.
+- **Whole subject inside the window**: in the first frame and for the first 4 s the whole subject — tail, ears, whiskers, anything it holds — stays inside the central zone (x 20–80%, y 30–65%). Prefer a frontal or three-quarter pose; avoid a side-on pose with the tail stretched sideways (G01: the tail was over the frame at 0.0 s, so there was no break-out moment).
+- **Nothing between subject and lens**: no leaves, grass, flowers, bars or glass in front of the subject at any time; such elements may sit behind or beside it (S01: sunflower leaves in front left a floating leg over the frame).
+- **Light**: soft frontal or side light. For dark subjects avoid strong backlight and sunset rim light — the bright rim reads as an outline against the light canvas around the frame.
+- **Break-out edge**: with the default Xiaohongshu frame the window runs from about y = 22% to 73% of the height. The leading part (head, paws, the front of an object) crosses the lower edge (the upper one for a jump) inside the middle 80% of the width, never in the top 13% or bottom 17% where the app UI sits.
+- **Depth-friendly background**: a floor or path receding, objects at several distances; no flat wall right behind the subject.
+- **Show every first frame to 顾朋** before any video is generated.
 
-## Step 3: Block B OutFrame-GG v4.16.0 Three-Platform GPU Post-Production (Zero-Downgrade)
+## Step 2: Block A Prompt (10 s; 20 s = 10 s + Extend)
 
-Route batches across **Colab L4 (Primary)** -> **Kaggle T4 (Overflow, BGM pending)** -> **Modal Serverless L4 (3rd Channel, `$30/mo` hard cap)** via `drivers/scheduler.py` (`_logs/scheduler_locks.json` dedup, Drive pre-check, protected episodes `01/02/03/04/05/06/07/13` untouched, multi-channel coexistence with Colab canonical). Never silently downgrade to CPU, lower resolution, Lanczos upscaling, `u2net`, `mp4v`, or 30fps frame duplication.
+English, one unbroken live-action shot, explicit timecodes — this is the only valid standard (the Drive master spec V2.0 text `2.8–5.6 / 5.6–7.6` is outdated):
 
-- **Three-Platform GPU & Cost Policy**:
-  - **Colab (Primary)**: **L4 24GB** minimum (**Colab T4 banned**; A100 only after verifying L4 is unavailable twice). Outputs have no suffix (`3D-XX-最终剪辑版-B块.mp4`).
-  - **Kaggle (Overflow)**: Tesla T4 15GB, max 2 concurrent GPU jobs, 30h/wk shared pool, outputs tagged `-Kaggle-T4` (BGM pending).
-  - **Modal (3rd Channel)**: Serverless L4 24GB (`$0.80/hr`, `pipeline/modal_app.py` + `drivers/modal-run-batch.py`), `$30/month` hard spend cap tracked in `_logs/modal_spend.json`, outputs tagged `-Modal-L4` (includes BGM).
-  - Pure CPU `--patch-frames` (`cpu_patch` mode) requires 0 GPU and strictly blocks GPU model invocation unless `--gpu-patch` or a GPU action is requested.
-- **Unified Model Lock (`models/model_lock.json`) & Dual Quality Profiles (`profiles/*.json`)**:
-  - `models/model_lock.json` centralizes pinned commits/revisions for MatAnyone2 (`0079197`), MatAnyone1 (`e5ddc53`), BiRefNet, SAM2.1, Video-Depth-Anything (`v1.3.1`), RAFT Small (`Raft_Small_Weights.DEFAULT`), Real-ESRGAN (with optional SHA256 check), the SeedVR2 CLI (`f736211`, upstream `e4de8c2`) and ViTMatte (`bf486d0`).
-  - `profiles/standard.json` (10s batch, max 3 repair rounds) and `profiles/premium.json` (20s premium, max 5 rounds, lazy SAM2). Both set `visual_score_blocks_delivery: false`.
-- **Stage-Isolated Subprocesses + O(1)-RAM Disk Cache + On-Demand Depth**:
-  - Stages 1, 1b, 2, 3, 3.5, 4, and 5 each run in an isolated child subprocess (`--run-stage`), reclaiming 100% RAM/VRAM between stages.
-  - **v4.14.0 resolution model**: every analysis stage (matting, verification, depth, compositing, 12D QC, auto-repair) runs on a **720x1280** canvas; only the deliverable is **1080x1920**. Geometry and QC thresholds are authored in 1080 reference units and scaled automatically.
-  - Stage 1: 720x1280 working video (720p sources reused as-is, larger sources area-downscaled; never super-resolved).
-  - Stage 1b: 1080x1920 base plate for delivery — native 1080p sources reused, smaller sources restored by SeedVR2 (default, low-frequency anchored to the source) or `RealESRGAN_x2plus` (fast engine), both with temporal detail stabilization. Changing `sr_engine` / `sr_strength` re-runs Stage 1b only, never the matting.
-  - Stage 2: `BiRefNet` `1024x1024` FP16 first-frame anchor.
-  - Stage 3 (Production): `MatAnyone2` streaming alpha-only lossless PNGs to `pha/00000.png..` (`DiskMatteSource`, O(1) RAM).
-  - Stage 3.5 (Independent Verification): `BiRefNet` FP16 batched full-frame cross-check (`--birefnet-verify`) catching persistently missing thin parts and background false positives.
-  - Stage 4 (On-Demand Depth): `Video-Depth-Anything-Small` (`max_res=960`) automatically skipped when `pop_t`, `pop_frame_start`, or `pop_trigger="border_touch"` is configured.
-- **Stage 5: 720p Audit + Layered 1080p Delivery**: the 720p composite is scored and repaired; the deliverable is then rebuilt once at 1080x1920 from three separately upscaled layers — the Stage 1b base plate, the final matte guided-upsampled against that base plate (`pipeline/upscale.py`), and the overlay drawn natively at 1080 — and encoded once. When auto-repair accepts no change, the audited layers are used directly (no second analysis pass).
-- **Stage 5 details: 8-Scheme Overlays, Dual-Layer Physical Shadow, Native FP32 RAFT Flow, 12D Scorecard**:
-  - **Parametric Frame Engine (v4.15.0, 8 presets)**: tiers core `A` `M1` `G1` `TP`, optional `F1` `FL` `F2`, special `B2`; Xiaohongshu safe zone and adaptive tone by default (see v4.15.0 Frame Defaults). Native looks: `A` (configurable `bar_ratio`, default `0.218`), `F1` (centered inset rounded phone bezel), `F2` (tightened 50%-dimmed/blurred 9px viewfinder), `G1` (adaptive frosted glass), `M1` (museum warm oat-gray matte `#EAE6DF`), `FL` (full-wrap text-free 35mm filmstrip), `TP` (6° tilted floating photo card), and `B2` (26px dual white vertical bars, auto-default `pop_trigger="border_touch"`). 25-episode `KNOWN_PRESETS` preserved unchanged. Supports `pop_region` (`all` | `top_only` | `bottom_only`) and `shadow_dir` (`bottom_right` | `bottom_left` | `bottom`).
-  - **Dual-Layer Physical Shadow**: All non-`A` schemes cast contact shadow + depth-scaled drop shadow strictly onto the overlay layer `O` (open window `Fa == 0` stays bit-identical).
-  - **Optical-Flow Temporal Audit**: `torchvision.models.optical_flow.raft_small` in **native FP32** (`torchvision_raft_small_fp32`, CPU fallback OpenCV `DISOpticalFlow`) with on-demand forward-backward occlusion & scene-cut check.
-  - **12D Scorecard, Auto-Repair & Atomic Delivery**: Scores 100% of frames, `-16 LUFS` loudnorm + `-3 dB` hard limiter (`True Peak <= -1.0 dBTP` after AAC), 3:4 cover scoring, hard machine QC, and atomic promotion.
+- Start with `Start directly from the locked first frame 3D-XX-首帧.jpg.`
+- `0.0–2.8s`: a grounded opening action in the mid-ground (a small interaction with the scene, or crossing a threshold).
+- `2.8–6.5s`: continuous movement straight toward the static low camera, natural weight, no cuts or zooms, accelerating into the last steps. **The head or front paws (the front of an object) break out at 4.5–6.5 s**; tail and fur tips must not reach the frame edge earlier.
+- `6.5–7.6s`: arrival in a crisp foreground close-up, **about one body length from the lens, in sharp focus** ("focus stays on the face, the whole subject in focus"); the head at most about a third of the frame width. At least half of the frame outline, its top edge included, stays visible (G01: the cat walked into the lens and hid the frame; G02 is large too but the frame stays visible above it).
+- `7.6–10.0s`: a slow, small ending action near the lens, no retreat — a blink, a slow head tilt, a sniff, a yawn (G02's yawn is the reference). **No head shakes, whips, pounces or fast paw swipes** (G03: a fast shake smeared a ghost over the frame). No human hands.
+- Motion blur: ask for "natural 180-degree shutter motion blur"; keep the action after the break-out slow.
+- Audio: quiet real ambient sound and the subject's own sounds; end with `STRICTLY NO background music, NO vocals.`
+- Write negatives as "NO …" phrases (`STRICTLY NO borders, NO black bars, NO cuts, NO camera zoom, NO human hands, NO text, NO watermarks`).
 
-## Step 4: Formal Direct-Delivery & On-Demand Full-Frame Visual QC (2026-11-30 Policy)
+## Step 3: Block B Rendering
 
-OutFrame-GG v4.16.0 continues the formal direct-delivery policy established in v4.9.0:
+**Channels** (owner decision; deployers may change them): **Modal first** (L40S → L4, $30/month hard cap), **Colab second** (L4 → A100 after L4 is unavailable twice; T4 banned), **Kaggle T4 only after 顾朋's approval** (it switches SeedVR2 to `3b_q8`; `--allow-t4`). Batches go through `scripts/batch.py render`; single episodes through `modal run --detach pipeline/modal_app.py --episode 3D-XX --gpu L40S --force --source-folder <folder>`. Outputs are tagged by channel: `3D-XX-最终剪辑版-B块.mp4` (Colab), `-Modal-L40S`, `-Kaggle-T4`.
 
-- **Direct Finished-Video Delivery (Default)**: Routine batches run with `--no-export-review-sheets` (`EXPORT_REVIEW_SHEETS = False`) to directly output finished MP4 deliverables with BGM, covers, and machine QC (`{ep}-quality-summary.json`, `{ep}-frame-qc.json`), without running mandatory full-frame sheet inspection.
-- **Exception-Triggered Full-Frame QC**: Only when a finished video fails visual review or exhibits obvious defects, re-run with `--export-review-sheets` to generate the 6 numbered full-frame review sheets (`{ep}-全帧复核/sheet_01–06.jpg`, `f000`–`f239`) and suspect triptychs for diagnosis and `--patch-frames` repair.
-- **11-Item Visual QC Criteria (2026-11-30 Revision)**:
-  - Inherent **source-video defects** are listed separately and do not serve as sole veto items.
-  - **Item 10** (close-up face width `>=40%` and dual top/bottom pop-out) is downgraded to a **reference metric** (record actual face width + pop-out status: dual / single / none); final PASS/FAIL is governed by the remaining 10 items.
-- **High-CTR 3:4 Cover (`1080x1440`)**: Cut from the 1080p deliverable at the best peak pop-out candidate, with an unmistakable 3D overhang shadow and 4–8 character hook text that never covers the subject's key features.
+**Stages** (each in its own subprocess, cached by input fingerprint):
 
-## v4.16.0 Effect Defaults (no sound effects at the break-out, by decision)
+1. Stage 1 — 720x1280 working video (never super-resolved).
+2. Stage 1b — 1080x1920 base plate: SeedVR2 (pinned CLI, low-frequency anchored to the source; tier by GPU memory: `3b_fp16` on L40S/L4/A10/A100-40GB, `7b_fp16` only at ≥ 60 GB, `3b_q8` on T4). A cached plate is reused only when it was made with the tier this GPU would pick.
+3. Stage 2 — BiRefNet first-frame anchor. Stage 3 — MatAnyone2 streaming matte (lossless PNGs). Stage 3.5 — BiRefNet full-frame cross-check. Stage 4 — Video-Depth-Anything (skipped when the pop is timed manually).
+4. Stage 5 — 720p composite, 12D scorecard on every frame, auto-repair, then one 1080p delivery from three layers (base plate, guided-upsampled matte refined by ViTMatte, natively drawn frame), BT.709, -16 LUFS.
 
-- **Base plate**: `sr_engine` `seedvr2` (default) restores sub-1080p sources with SeedVR2 (Apache-2.0) through the pinned CLI in `models/model_lock.json`; the tier follows GPU memory (`3b_fp16` on L4, `3b_q8` on T4, `7b_fp16` on 45 GB+; `sr_model` overrides). The plate is low-frequency anchored to the source, so structure, exposure and hue never drift; `stage1b` logs a fidelity PSNR. `"sr_engine": "realesrgan"` is the fast engine.
-- **Edge refinement**: `edge_refine` `auto` re-estimates the matte edge band at 1080p with ViTMatte on GPU runs (recorded as skipped on CPU runs); `on` requires a GPU, `off` disables.
-- **Depth cues** (`parallax` 0.5, `light_wrap` 0.3, `motion_matte` true with `shutter` 0.5, `frame_recoil` 0.5): background recedes during the pop (depth-weighted when Stage 4 ran), frame light wraps the subject edge, the matte over the frame follows the subject's motion blur, and the frame recoils about 1% at the break-out.
-- **Pop timing**: `pop_trigger` defaults to `approach`; it falls back to `median` when the subject never touches the frame. Since v4.16.4 every trigger is contact-safe: the subject is already in front of the frame when it first touches it, and never fades in half-transparent over the frame.
+**What keeps the break-out clean**:
 
-## v4.15.0 Frame Defaults
+- Pop timing: `approach` trigger with a contact guard — the subject is already in front of the frame when it first touches it.
+- Over the frame, only pieces joined to the subject inside the window are drawn (anchored gate); far half-transparent haze fades out; a 3-frame temporal median on the frame band — applied again after auto-repair — removes one-frame blinks.
+- Auto-repair rolls back any repair that would make the part over the frame blink.
+- At delivery, floating specks over the frame are removed; the delivered 1080p matte is audited (flicker, specks, drift from the 720p audit).
+- Determinism: seeded RNGs, no cuDNN autotuning, deterministic kernels where available; `render-manifest.json` records fingerprints of the base plate, matte, depth curves and final video, so two runs can be compared stage by stage.
 
-- Prefer the core frames `A`, `M1`, `G1`, `TP`; use `F1`, `FL`, `F2` only when an episode needs that look, and `B2` only for subjects crossing from the side.
-- `safe_zone` defaults to `xiaohongshu` (UI bands top 250 / bottom 330 / sides 60 REF px; `pop_band_px` 180 of frame kept visible). For other platforms pass a `{"top", "bottom", "side"}` dict, or `"none"` for the native v4.14 geometry.
-- With the safe zone the window starts at y≈430 and ends at y≈1410 (REF px): compose first frames so the break-out happens through those edges, not through the top 250 / bottom 330 px.
-- `frame_tone` `auto` picks light bars for dark subjects and a dark matte for bright subjects; check `[PROOF][FRAME]` in the log or the `frame` block of the manifest.
+**Quality gate** (`{ep}-quality-summary.json`, non-blocking: the video is delivered, the report flags it): residual D frames ≤ 2, active-pop average ≥ 8.5, bad run ≤ 4 frames, worst 1 s window ≥ 8.0, pop flicker ≤ 2 frames (preview and delivery), no floating specks left in the delivery.
 
-## v4.13.0 Quality & Stability Defaults
+**Frames**: one parametric engine — core `A` `M1` `G1` `TP`, optional `F1` `FL` `F2`, special `B2` (side crossings, `border_touch` trigger). Xiaohongshu safe zone and adaptive tone by default (window y ≈ 430–1410 REF px).
 
-- Final MP4 uses the BT.709 matrix with explicit colour tags (fixes phone colour shift of v4.12 and earlier).
-- `temporal_alpha_flow` (default on, weight `0.5`) smooths the soft edge band (hair, fur, feathers, fabric) with object-motion flow; `sr_temporal` (default on) stabilizes Real-ESRGAN detail of the Stage 1b base plate.
-- `focus_pull` (default `0.6`) softly defocuses and dims the in-window background during pop-out; set `0` per episode in `outframe_config.json` to disable.
+**Effect defaults**: parallax 0.5, light wrap 0.3, motion-matched matte (shutter 0.5), frame recoil 0.5, focus pull 0.6; no sound effect at the break-out (by decision). Any of them can be set per episode in `outframe_config.json`.
 
-## v4.17.0 Golden Samples (regression gate)
+## Step 4: Delivery, Review and Repair
 
-- Before merging anything that touches matting, pop timing, frames or delivery, re-render the core golden set (G01 3D-25, G02 3D-16, G03 3D-20) on Modal and run `python3 scripts/golden_bench.py check --outputs <dir> --gpu L40S`. Exit code 1 means a core sample failed or regressed against `golden/baseline.json`; S01 (3D-10, foreground occlusion) is report-only.
-- Golden source clips live on Drive (`小红书视频工作流/黄金样片｜OutFrame-GG 回归基准 v1`) and in the Modal volume under `/_golden/`; render with `--source-folder '_golden/<folder>'`. Never overwrite a file of an existing set — a new or replaced clip means a new `set_version` and a new baseline.
-- Freeze a baseline only after a passing run has also been looked at by a person; pop windows and score floors are first estimates until then.
+- Routine batches deliver finished MP4s, covers and machine QC directly. Full-frame review sheets (`{ep}-全帧复核/`) are exported only when a finished video fails review (`--export-review-sheets`), then repaired with `frame_fixes.json` + `--patch-frames` (CPU, no Stage 1–4 rerun).
+- 11-item visual QC on demand; source-clip defects are listed separately; item 10 (close-up face width ≥ 40%, dual pop-out) is a reference metric only.
+- 3:4 cover (1080x1440) from the best pop-out moment, with a visible 3D overhang and 4–8 characters of hook text that never covers the subject's face.
+
+## Golden Samples (regression gate)
+
+- Before merging anything that touches matting, pop timing, frames or delivery: render the golden set on Modal L40S in parallel (`--detach`) and run `python3 scripts/golden_bench.py check --outputs <dir> --gpu L40S`. Core: G01 (3D-25), G02 (3D-16, pop window 2.5–6.5 s), G03 (3D-20); S01 (3D-10, foreground occlusion) is report-only.
+- A sample that misses a threshold only by run-to-run noise (visible suspects ≤ 3 over the cap, worst 1 s window ≤ 0.3 under) is `rerun`: the bench prints the command; render it once more and check again.
+- Do not freeze a baseline until two runs of the same version agree (v4.19: G01 gave 13 vs 3 visible suspects).
+- Golden clips live on Drive (`黄金样片｜OutFrame-GG 回归基准 v1`) and on the Modal volume under `/_golden/`; never overwrite a clip of an existing set.
+
+## Deferred (planned, not built)
+
+- **Out-of-frame retraction limit**: in the v4.19 noise test, one G01 run pulled the body back inside the frame in 0.25 s instead of about 0.75 s. Before building a limiter, render G01 twice with v4.20 and compare the stage fingerprints to find where the runs diverge (about $1.6 on Modal).
+- Automatic re-render of grey-zone golden samples (today the command is printed).
 
 ## Gotchas
 
-- **Avoid Third-Party CLI WebSockets**: Never rely on `google-colab-cli exec` for long GPU runs. Use the official Google Colab Web Notebook.
-- **Release Runtime Immediately**: Always disconnect and delete the Colab runtime as soon as the batch finishes uploading to Drive.
-- **Never `.half()` on torchvision RAFT**: `raft_small` builds FP32 coordinate grids internally; always keep it in native FP32 (`torchvision_raft_small_fp32`).
+- Use the official Colab web notebook for long GPU runs, never a CLI websocket; release the runtime as soon as the upload finishes.
+- `modal run --detach` returns only when the remote render ends; `batch.py render` starts it in the background and reads the app id from the log — do not wait on it by hand.
+- Never `.half()` torchvision RAFT; it stays in native FP32.

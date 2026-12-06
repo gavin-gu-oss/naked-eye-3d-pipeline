@@ -5,7 +5,7 @@
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/gavin-gu-oss/naked-eye-3d-pipeline/blob/main/notebooks/OutFrame_GG_Colab_Runner.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU post-production pipeline (**OutFrame-GG v4.19.0 — repair without flicker, 1080p delivery QC, source preflight; v4.18 out-of-frame anchor gate and viewer-visible QC, golden-sample regression bench, 720p analysis, SeedVR2 base plate, 1080p edge refinement, break-out depth cues, parametric frame engine with platform safe zones, three-platform render channels**). It is subject-agnostic: any animal or object that can be matted can break out of the frame. See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU post-production pipeline (**OutFrame-GG v4.20 — batch production with first-frame, prompt and raw-clip preflight, one-command Modal/Colab batch rendering and a batch report; v4.19 repair without flicker and 1080p delivery QC; v4.18 out-of-frame anchor gate and viewer-visible QC, golden-sample regression bench, 720p analysis, SeedVR2 base plate, 1080p edge refinement, break-out depth cues, parametric frame engine with platform safe zones, three-platform render channels**). It is subject-agnostic: any animal or object that can be matted can break out of the frame. See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
 
 ## What's New in OutFrame-GG v4.20.0 (2026-12-06)
 
@@ -196,6 +196,14 @@ naked-eye-3d-pipeline/
 │   ├── edge_refine.py                        # v4.16 1080p ViTMatte edge-band refinement with temporal stabilization
 │   ├── cues.py                               # v4.16 parallax, light wrap, motion-matched matte & frame recoil
 │   ├── delivery.py                           # -16 LUFS audio graph, BT.709 final encode, 3:4 cover & atomic promotion
+│   ├── rules_3d.py                           # v4.20 every 3D rule value (timecodes, zones, thresholds, prompt terms)
+│   ├── frame_check.py                        # v4.20 first-frame preflight + contact sheet
+│   ├── prompt_check.py                       # v4.20 Block A prompt checks
+│   ├── source_check.py                       # v4.19 raw-clip preflight (+ v4.20 spec and first-frame match)
+│   ├── batch_state.py                        # v4.20 episode discovery, approval rules, _batch/status.json
+│   ├── batch_render.py                       # v4.20 Modal submit (detached, no double submits), budget, Colab queue, collect
+│   ├── batch_report.py                       # v4.20 batch report
+│   ├── repro.py                              # v4.20 deterministic mode and stage fingerprints
 │   └── modal_app.py                          # Modal Serverless 3rd render channel (L40S first, 3 Volumes, $30/mo cap)
 ├── drivers/
 │   ├── migrate_legacy_names.py               # One-off Plan B -> OutFrame-GG name migration (dry-run by default)
@@ -203,6 +211,9 @@ naked-eye-3d-pipeline/
 │   └── scheduler.py                          # Unified scheduler (Modal -> Colab -> Kaggle T4 on approval) & lockfile dedup
 ├── docs/
 │   ├── UPDATE_LOG.md                         # Per-push GitHub update audit trail
+│   ├── 批量生产操作手册.md                    # v4.20 operator handbook (Chinese): who does what, messages to Gemini / Muse
+│   ├── calibration/2026-12-v420-preflight.md # How the preflight thresholds were calibrated on real frames and clips
+│   ├── superpowers/specs/, superpowers/plans/ # Design and implementation plan of v4.20 batch production
 │   ├── gpu-channels.md                       # GPU choice per channel, SeedVR2 tier per GPU, costs
 │   ├── frame-qc-before-encode.md             # Frame QC before the final encode
 │   ├── modal-setup.md                        # Modal Serverless setup, Volume init & batch run guide
@@ -217,6 +228,8 @@ naked-eye-3d-pipeline/
 │   ├── golden_samples.json                   # v4.17 golden set: files, sha256, what each clip tests, acceptance rules
 │   └── README.md                             # How to verify, render, check and freeze the golden baseline
 ├── scripts/
+│   ├── batch.py                              # v4.20 batch CLI (check-frames ... report)
+│   ├── source_preflight.py                   # v4.19 raw-clip preflight CLI (single clips)
 │   ├── outframe_render.py                    # OutFrame-GG unified CLI (stages 1-5, scheduler hooks, QC & repair)
 │   └── golden_bench.py                       # v4.17 golden regression bench (verify / stage / plan / check / freeze)
 └── tests/
@@ -234,8 +247,28 @@ naked-eye-3d-pipeline/
     ├── test_outframe_v416.py                   # v4.16 SeedVR2, edge refinement, depth cues & approach trigger
     ├── test_outframe_v4164.py                  # v4.16.4 contact-safe pop (no half-transparent "ghost paw")
     ├── test_outframe_v417.py                   # v4.17 golden manifest, file checks, plan policy, acceptance & baseline
+    ├── test_outframe_v418.py / v419.py / v420.py # anchor gate & visible QC / flicker guard & delivery QC / determinism, specks, grey zone
+    ├── test_batch_*.py                         # v4.20 batch tools (rules, state, gates, CLI, render dispatch, report, review fixes)
+    ├── fixtures/prompts/                       # prompt-check fixtures
     └── data/overlay_golden_v414_720.npz        # Golden frames for the v4.15 identity test
 ```
+
+## Quick Start: Batch Production (recommended, v4.20)
+
+The 3D series is produced batch by batch with `scripts/batch.py`; the full procedure, roles and rules are in [SKILL.md → Batch Production](SKILL.md#batch-production-v420) and, in Chinese for the operators, in [docs/批量生产操作手册.md](docs/批量生产操作手册.md).
+
+```bash
+B="/path/to/裸眼3D大系列-第二批"           # one sub-folder per episode: 3D-XX-首帧.jpg, 3D-XX-视频提示词.md (plain text)
+python3 scripts/batch.py check-frames  "$B"   # first-frame preflight  -> _batch/首帧预检.jpg
+python3 scripts/batch.py check-prompts "$B"   # Block A prompt checks  -> _batch/提示词检查.md
+python3 scripts/batch.py approve       "$B" 3D-26 3D-27
+python3 scripts/batch.py check-clips   "$B"   # raw-clip preflight     -> _batch/原片预检.md
+python3 scripts/batch.py render        "$B"   # Modal L40S x4, $30/month cap, overflow queued for Colab L4
+python3 scripts/batch.py collect       "$B"
+python3 scripts/batch.py report        "$B"   # -> _batch/批次报告.md
+```
+
+Preflight runs on CPU (pinned BiRefNet and Depth Anything V2 Small). Every command re-runs safely and resumes from `_batch/status.json`.
 
 ## Quick Start (Three-Platform Routing)
 
@@ -245,6 +278,11 @@ naked-eye-3d-pipeline/
 2. **Colab (Secondary, L4 → A100)**: Open `notebooks/OutFrame_GG_Colab_Runner.ipynb`, select **L4 GPU** (A100 only after L4 is unavailable twice; T4 is not used here), keep `EXPORT_REVIEW_SHEETS = False`, run, and disconnect immediately when done.
 3. **Kaggle T4 (only after the owner's approval)**: `python3 drivers/scheduler.py ... --kaggle-slots 2 --approve-kaggle-t4`, then follow `docs/kaggle-temp-render-channel.md` and run the pipeline with `--allow-t4` (max 2 concurrent GPU jobs, 30h/wk shared pool, outputs tagged `-Kaggle-T4`, BGM pending).
 4. **Unified Planning**: Run `python3 drivers/scheduler.py --episodes ... --base-dir ... --plan-only` to generate a deduplicated, budget-gated dispatch plan.
+
+## Roadmap
+
+- **Out-of-frame retraction limit** (deferred): one v4.19 G01 run pulled the body back inside the frame in 0.25 s instead of ~0.75 s. Next step: render G01 twice with v4.20 and compare the stage fingerprints in `render-manifest.json` to find where the runs diverge, then limit the retraction at that stage.
+- Automatic re-render of golden samples that land in the noise margin.
 
 ## Supported 3D Framing Techniques (v4.15.0 — one engine, 8 presets)
 

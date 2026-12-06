@@ -79,7 +79,7 @@ v4.16.0 起，源片低于 1080p 时 Stage 1b 默认用 SeedVR2 生成 1080×192
 
 | 显存 | 档位 | 模型 | 对应的卡 |
 | --- | --- | --- | --- |
-| ≥ 45 GB | `7b_fp16` | `seedvr2_ema_7b_fp16` | A100 80GB、H100 80GB、G4（96GB） |
+| ≥ 60 GB（v4.19 起；L40S 报告 44.4–47.4 GB，不再在两档之间摇摆） | `7b_fp16` | `seedvr2_ema_7b_fp16` | A100 80GB、H100 80GB、G4（96GB） |
 | ≥ 22 GB | `3b_fp16` | `seedvr2_ema_3b_fp16` | **L40S（Modal 第一选择）**、L4、A10、A100 40GB |
 | ≥ 14 GB | `3b_q8` | `seedvr2_ema_3b-Q8_0.gguf` | T4（Kaggle；须用户同意 + `--allow-t4`，否则管线报错停止） |
 
