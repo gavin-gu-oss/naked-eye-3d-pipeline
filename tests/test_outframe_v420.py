@@ -158,3 +158,10 @@ def test_overall_rerun(tmp_path, monkeypatch):
     assert res["overall"] == "rerun"
     assert res["rerun_commands"] and core[0]["episode"] in res["rerun_commands"][0]
     assert "--detach" in res["rerun_commands"][0]
+
+
+def test_enable_determinism_with_stub_torch(monkeypatch):
+    import types
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=types.SimpleNamespace()))
+    info = repro.enable_determinism()                    # CPU CI stubs torch; must not raise
+    assert info["seed"] == repro.REPRO_SEED
