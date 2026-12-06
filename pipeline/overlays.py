@@ -740,7 +740,7 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
                        decontam_min_alpha=0.25, focus_pull=0.0, focus_weight=None,
                        return_background=False, parallax=0.0, parallax_weight=None, depth_map=None,
                        light_wrap_strength=0.0, motion_px=None, shutter=None, recoil=0.0, info=None,
-                       outframe_anchor=False, outframe_haze=False):
+                       outframe_anchor=False, outframe_haze=False, clean_floating=False):
     """
     3-layer RGBA compositing with v4.10.0 8-scheme overlays, dual-layer physical shadow,
     border alpha clean gate (prevents hazy leaks in black bars), and optional localized pop_region_mask.
@@ -802,6 +802,12 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
         before = eff_a
         eff_a = (eff_a * np.where(region, gate, 1.0)).astype(np.float32)
         gate_info = {"removed_px": int(round(float(np.sum((before > 0.5) & (eff_a <= 0.5) & region)) / (k * k)))}
+    if clean_floating:
+        # v4.20.0: drop floating specks over the frame (delivery pass), same rule the delivery QC measures
+        from .qc import remove_floating_outframe_blobs
+        eff_a, removed = remove_floating_outframe_blobs(eff_a, region, k)
+        if info is not None:
+            info["floating_removed_px"] = removed
     if border_alpha_gate:
         eff_a = clean_border_alpha(eff_a, region, low=border_alpha_low, high=border_alpha_high)
 

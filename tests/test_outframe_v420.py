@@ -60,3 +60,59 @@ def test_stage_fingerprints_tolerates_missing_parts(tmp_path):
                               final_mp4=None)
     assert fp["stage1b_base"] is None and fp["final_video"] is None
     assert fp["matte_pha"]["files"] == 1 and len(fp["depth_curves"]["sha"]) == 64
+
+
+def _blob_scene():
+    h, w = 1920, 1080
+    region = np.zeros((h, w), bool)
+    region[:400] = True                                   # frame band above the window
+    alpha = np.zeros((h, w), np.float32)
+    alpha[300:800, 400:700] = 1.0                         # subject crossing the frame edge, joined to the window
+    return alpha, region
+
+
+def test_blob_removed():
+    from pipeline.qc import remove_floating_outframe_blobs
+
+    alpha, region = _blob_scene()
+    cv2.circle(alpha, (100, 100), 4, 1.0, -1)             # ~50 px speck far from the subject
+    out, removed = remove_floating_outframe_blobs(alpha, region, 1.0)
+    assert out[100, 100] == 0.0 and removed > 0
+    assert out[350, 550] == 1.0 and out[600, 550] == 1.0
+
+
+def test_large_detached_piece_kept():
+    from pipeline.qc import remove_floating_outframe_blobs
+
+    alpha, region = _blob_scene()
+    alpha[100:146, 100:146] = 1.0                         # 2116 px detached piece: not a speck
+    out, removed = remove_floating_outframe_blobs(alpha, region, 1.0)
+    assert out[120, 120] == 1.0 and removed == 0
+
+
+def test_gate_flags_remaining_blobs():
+    from pipeline import qc
+
+    fq = {"frames": [], "grade_counts": {"D": 0}, "active_pop_avg_score_12d": 9.6, "max_contiguous_bad_run": 0,
+          "worst_window": {"avg": 9.6}, "delivery_qc": {"pop_flicker_frames": [], "floating_blob_frames": [7]}}
+    g = qc.evaluate_episode_quality_gate(fq)
+    assert not g["passed"]
+    assert "delivery_floating_blob_frames:1>0" in g["reasons"]
+    fq["delivery_qc"]["floating_blob_frames"] = []
+    assert qc.evaluate_episode_quality_gate(fq)["passed"]
+
+
+def test_composite_clean_floating_flag():
+    from pipeline.overlays import composite_depth_3d, get_frame_border_mask
+
+    h, w = 1280, 720
+    frame = np.full((h, w, 3), 120, np.uint8)
+    border = get_frame_border_mask("F1", size=(w, h))
+    alpha = np.zeros((h, w), np.float32)
+    ys, xs = np.nonzero(border)
+    y0, x0 = int(ys[len(ys) // 2]), int(xs[len(xs) // 2])
+    cv2.circle(alpha, (x0, y0), 3, 1.0, -1)
+    info = {}
+    composite_depth_3d(frame, alpha, None, "F1", 0.5, border_mask=border, obj_pop_weight=1.0, info=info,
+                       outframe_anchor=False, clean_floating=True)
+    assert info.get("floating_removed_px", 0) > 0

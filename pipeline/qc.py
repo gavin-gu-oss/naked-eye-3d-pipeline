@@ -295,6 +295,41 @@ def measure_floating_blobs(border_fg, eff_a, alpha_f32, border_mask, k):
     return int(round(floating / a2)), legacy
 
 
+def remove_floating_outframe_blobs(alpha_hi, region_hi, k, thr=0.30):
+    """
+    v4.20.0 (pure). Zero the floating specks over the frame in the delivered matte: components over the frame
+    (alpha > thr) smaller than 400 REF px, not within BLOB_LINK_PX of the subject and thicker than a strand — the same
+    rule `measure_floating_blobs` counts, so a cleaned frame measures 0. Returns (alpha, removed REF px).
+    """
+    a = alpha_hi.astype(np.float32, copy=True)
+    fg = (region_hi & (a > thr)).astype(np.uint8)
+    if not fg.any():
+        return a, 0
+    a2 = k * k
+    n_cc, labels, stats, _ = cv2.connectedComponentsWithStats(fg, connectivity=8)
+    areas = stats[1:, cv2.CC_STAT_AREA]
+    small = np.nonzero(areas < 400 * a2)[0] + 1
+    if small.size == 0:
+        return a, 0
+    big_ids = np.nonzero(areas >= 400 * a2)[0] + 1
+    body = (np.isin(labels, big_ids) if big_ids.size else np.zeros(fg.shape, bool)) | ((~region_hi) & (a > 0.5))
+    near = cv2.dilate(body.astype(np.uint8), cv2.getStructuringElement(
+        cv2.MORPH_ELLIPSE, (2 * max(1, int(round(BLOB_LINK_PX * k))) + 1,) * 2)) > 0
+    thick = cv2.distanceTransform(fg, cv2.DIST_L2, 3)
+    kill = np.zeros(fg.shape, bool)
+    removed = 0
+    for cid in small:
+        comp = labels == cid
+        if (comp & near).any() or float(thick[comp].max()) <= BLOB_THIN_RADIUS_PX * k:
+            continue
+        kill |= comp
+        removed += int(stats[cid, cv2.CC_STAT_AREA])
+    if removed:
+        kill = (cv2.dilate(kill.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0) & region_hi
+        a[kill] = 0.0
+    return a, int(round(removed / a2))
+
+
 def analyze_frame_qc(idx, fps, alpha_f32, prev_alpha_f32, eff_a, border_mask, ov_px, prev_ov_px, obj_pop_w,
                      raw_bgr=None, comp_bgr=None, flow_warp_mae=None, birefnet_metrics=None,
                      open_window_mask=None, flow_reliable=True, scene_cut=False, focus_ref_bgr=None):
@@ -888,6 +923,10 @@ def evaluate_episode_quality_gate(frame_qc, thresholds=None):
         reasons.append(f"pop_flicker_frames:{flicker_n}>{int(th['max_pop_flicker_frames'])}")
     if dq and "max_pop_flicker_frames" in th and d_flicker_n > int(th["max_pop_flicker_frames"]):
         reasons.append(f"delivery_pop_flicker_frames:{d_flicker_n}>{int(th['max_pop_flicker_frames'])}")
+    d_blob_n = len(dq.get("floating_blob_frames") or [])
+    if dq and d_blob_n > 0:
+        # v4.20.0: specks are removed at delivery; any still measured afterwards need a look
+        reasons.append(f"delivery_floating_blob_frames:{d_blob_n}>0")
     if residual_d > int(th["max_residual_d_frames"]):
         reasons.append(f"residual_d_frames:{residual_d}>{int(th['max_residual_d_frames'])}")
     if active_pop_avg < float(th["min_active_pop_avg"]):

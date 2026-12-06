@@ -3467,7 +3467,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                     res_hi = composite_depth_3d(
                         base, a_hi, None, tech, z_thresh, border_mask=bm_hi, obj_pop_weight=prm["pop_w"],
                         overlay=ov_hi, linear=spec["composite_linear"], pop_region_mask=prm_hi,
-                        shadow_dir=shadow_dir, bar_ratio=bar_ratio,
+                        shadow_dir=shadow_dir, bar_ratio=bar_ratio, clean_floating=True,
                         focus_pull=focus_strength, focus_weight=float(focus_sched[i]), **_cue_kwargs(i))
                     comp_hi = res_hi[0]
                     # v4.19.0: audit the matte that is actually delivered (1080p, after upsampling and ViTMatte)
