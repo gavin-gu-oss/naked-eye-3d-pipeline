@@ -298,6 +298,23 @@ def cmd_collect(args):
     return 0
 
 
+def cmd_report(args):
+    import json
+
+    from pipeline.batch_report import build_report, render_report_md
+
+    st = BatchState.load(args.batch_dir)
+    rep = build_report(st)
+    d = _outdir(args.batch_dir)
+    with open(os.path.join(d, "批次报告.json"), "w", encoding="utf-8") as fh:
+        json.dump(rep, fh, ensure_ascii=False, indent=1)
+    md = render_report_md(rep)
+    with open(os.path.join(d, "批次报告.md"), "w", encoding="utf-8") as fh:
+        fh.write(md)
+    print(md)
+    return 0
+
+
 def build_parser():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -332,6 +349,8 @@ def build_parser():
         p = sub.add_parser(name, help=h)
         p.add_argument("batch_dir")
         p.add_argument("--modal-bin", default="modal")
+    p = sub.add_parser("report", help="write _batch/批次报告.md and .json")
+    p.add_argument("batch_dir")
     return ap
 
 
@@ -343,6 +362,7 @@ COMMANDS = {
     "render": cmd_render,
     "status": cmd_status,
     "collect": cmd_collect,
+    "report": cmd_report,
 }
 
 
