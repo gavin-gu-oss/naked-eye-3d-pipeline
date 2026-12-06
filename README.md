@@ -7,6 +7,12 @@
 
 End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU post-production pipeline (**OutFrame-GG v4.19.0 — repair without flicker, 1080p delivery QC, source preflight; v4.18 out-of-frame anchor gate and viewer-visible QC, golden-sample regression bench, 720p analysis, SeedVR2 base plate, 1080p edge refinement, break-out depth cues, parametric frame engine with platform safe zones, three-platform render channels**). It is subject-agnostic: any animal or object that can be matted can break out of the frame. See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
 
+## What's New in OutFrame-GG v4.20.0 (2026-12-06)
+
+- **Batch production for the 3D series** (`scripts/batch.py`): three automatic gates before any GPU time is spent — the first frame (framing, cropping, occlusion, light), the Block A prompt (timecodes, break-out timing, banned words) and the raw clip — then one command renders a batch on Modal (4 in parallel, $30 monthly cap kept, overflow queued for Colab), collects the outputs and writes a batch report that lists only the episodes a person needs to look at.
+- **Reproducible renders**: seeded, deterministic mode and per-stage fingerprints in the render manifest, so two runs of the same episode can be compared stage by stage.
+- **Floating specks over the frame are removed at delivery**, and the golden bench re-renders a sample that misses a threshold only by run-to-run noise instead of failing it.
+
 ## What's New in OutFrame-GG v4.19.0 (2026-12-06)
 
 - **Auto-repair no longer makes the frame blink**. Repaired frames now get the same border temporal median as the rest. A repair that would make the part over the frame dip or spike against its neighbours is rolled back. This fixes the G02 tail blinking at frames 54, 55 and 59.

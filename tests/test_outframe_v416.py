@@ -395,7 +395,7 @@ class TestV416ApproachAndSpec(unittest.TestCase):
 class TestV416ChannelPolicy(unittest.TestCase):
     """v4.16.3: Modal first, Colab second, Kaggle T4 only after the owner's approval (T4 switches models)."""
 
-    def _plan(self, td, approved, colab=True, budget=0.40):
+    def _plan(self, td, approved, colab=True, budget=0.80):  # v4.20: one episode ≈ $0.77
         import importlib.util
         spec = importlib.util.spec_from_file_location("sched416", os.path.join(_REPO_ROOT, "drivers", "scheduler.py"))
         mod = importlib.util.module_from_spec(spec)
