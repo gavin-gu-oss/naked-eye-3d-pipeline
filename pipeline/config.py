@@ -291,6 +291,7 @@ def load_model_lock(path=None):
             "source_ref": os.environ.get("OUTFRAME_VDA_REF", vda.get("source_ref", "v1.3.1")),
             "hf_repository": vda.get("hf_repository", "depth-anything/Video-Depth-Anything-Small"),
             "weights_revision": os.environ.get("OUTFRAME_VDA_HF_REV", vda.get("weights_revision", "main")),
+            "weights_sha256": os.environ.get("OUTFRAME_VDA_SHA256") or vda.get("weights_sha256"),
         },
         "raft_small": {
             "weights_enum": raft.get("weights_enum", "Raft_Small_Weights.DEFAULT"),
@@ -325,6 +326,7 @@ def resolve_pinned_deps(model_lock=None):
         "vda_ref": lk["video_depth_anything"]["source_ref"],
         "vda_hf": lk["video_depth_anything"]["hf_repository"],
         "vda_hf_rev": lk["video_depth_anything"]["weights_revision"],
+        "vda_sha256": lk["video_depth_anything"].get("weights_sha256"),
         "esrgan_url": lk["realesrgan"]["url"],
         "esrgan_sha256": lk["realesrgan"]["sha256"],
         "birefnet_repo": lk["birefnet"]["repository"],

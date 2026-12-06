@@ -35,6 +35,11 @@ python3 scripts/golden_bench.py stage --src ~/Downloads/黄金样片 --out ./gol
 python3 scripts/golden_bench.py plan --gpu L40S
 #   modal run pipeline/modal_app.py --episode 3D-25 --gpu L40S --force --source-folder '_golden/3D-25-G01-短毛浅色-触框爪'
 #   ...
+#   v4.19.0: start the four with `modal run --detach ...` at the same time; each runs on its own GPU, so the wall
+#   time drops from about 93 min to about 25 min and the cost is the same. --detach also survives a restart of the
+#   machine that launched it (the v4.17.1 and v4.18.0 runs each lost one attempt to that).
+#   Noise check (once per pipeline version that changes rendering): after the four finish, copy G01's output aside
+#   and render G01 a second time; the per-metric differences between the two G01 runs are the bench's noise floor.
 
 # 4. fetch the outputs and check them
 modal volume get outframe-outputs /3D-25-G01-短毛浅色-触框爪 ./golden_out/   # once per sample

@@ -1,40 +1,49 @@
 {
-  "schema_version": "1.0",
-  "description": "Unified model version lock for OutFrame-GG v4.7.5+. Verified Hugging Face commit SHAs and Real-ESRGAN SHA256 can be populated automatically on first Colab L4 run (never fabricate SHAs offline).",
+  "schema_version": "1.1",
+  "description": "Unified model version lock for OutFrame-GG. Since v4.19.0 every Hugging Face weight is pinned to a commit SHA (read from the Hugging Face API; MatAnyone2's matches the SHA resolved in the v4.17.1 golden run) so the golden baseline stays comparable when an upstream 'main' moves. 'license' fields are informational: the project is open source and non-commercial, and several models below are non-commercial only.",
   "matanyone2": {
     "repository": "https://github.com/pq-yang/MatAnyone2.git",
     "source_commit": "0079197",
     "hf_repository": "PeiqingYang/MatAnyone2",
-    "weights_revision": "main"
+    "weights_revision": "40c894a6f68d1f55c86ab0de838d89dc61587930",
+    "license": "NTU S-Lab License 1.0 (non-commercial)"
   },
   "matanyone1": {
     "repository": "https://github.com/pq-yang/MatAnyone.git",
     "source_commit": "e5ddc53",
     "hf_repository": "PeiqingYang/MatAnyone",
-    "weights_revision": "main"
+    "weights_revision": "d3395d72e3baa4508521ab8a6ae9a7d41f873dc4",
+    "license": "NTU S-Lab License 1.0 (non-commercial)"
   },
   "birefnet": {
     "repository": "ZhengPeng7/BiRefNet",
-    "revision": "main",
-    "precision": "fp16"
+    "revision": "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4",
+    "precision": "fp16",
+    "license": "MIT"
   },
   "sam2": {
     "repository": "facebook/sam2.1-hiera-small",
-    "revision": "main"
+    "revision": "ee5bba1d82bb8749febdf90f45e84b687142ba03",
+    "license": "Apache-2.0"
   },
   "video_depth_anything": {
     "repository": "https://github.com/DepthAnything/Video-Depth-Anything.git",
     "source_ref": "v1.3.1",
     "hf_repository": "depth-anything/Video-Depth-Anything-Small",
-    "weights_revision": "main"
+    "weights_revision": "256875362cff76724b920335dfb4b29dd611f66e",
+    "weights_sha256": "13379300b739e659f076a59d52e9801bd8d38c541a7e71f73bbca4dcfb013609",
+    "license": "Apache-2.0 (Small only; Base/Large are CC-BY-NC-4.0)"
   },
   "raft_small": {
     "weights_enum": "Raft_Small_Weights.DEFAULT",
-    "torchvision_min_version": "0.15.0"
+    "torchvision_min_version": "0.15.0",
+    "license": "BSD-3-Clause (torchvision)"
   },
   "realesrgan": {
     "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth",
-    "sha256": null
+    "sha256": null,
+    "license": "BSD-3-Clause",
+    "note": "legacy fallback SR engine (default is SeedVR2); sha256 is recorded on first download until filled in"
   },
   "seedvr2": {
     "repository": "https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler.git",

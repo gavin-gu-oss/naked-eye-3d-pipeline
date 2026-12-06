@@ -70,7 +70,8 @@
         "张嘴打哈欠（口腔内部不能被抠空）",
         "落叶小物体不得被误抠成主体"
       ],
-      "expected_pop_window_sec": [4.5, 8.5],
+      "expected_pop_window_sec": [2.5, 6.5],
+      "window_note": "v4.19.0: both real runs (v4.17.1, v4.18.0) trigger at 3.04 s; the tail is over the frame from about 2.5 s and the paws break out around 4 s. The v4.17.0 window [4.5, 8.5] was an estimate made before any run.",
       "files": {
         "source": {"name": "3D-16-初版成片.mp4", "drive_id": "11ZVu2wAn7ZShGKZ9Ci6aObuUYVlNmJIE", "bytes": 4177231,
                    "sha256": "8dfef4a7a83eddf3481fa15fdfca044b9b7868ac55cc1e4608b759d5759120d3"},
