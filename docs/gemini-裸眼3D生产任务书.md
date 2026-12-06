@@ -1,4 +1,4 @@
-# 裸眼 3D 首帧与提示词生产任务书（OutFrame-GG v4.24.1 · 猫咪出圈系列）
+# 裸眼 3D 首帧与提示词生产任务书（OutFrame-GG v4.25 · 猫咪出圈系列）
 
 > 这份文件是发给 Gemini 的。Muse 在 Gemini 网页版（任务模式，模型 Gemini 4 Neon，思考等级 High）里上传本文件，再附一句"本次：3D-04 到 3D-05，出场猫依次为：……"。角色卡你直接在已连接的云盘里看（位置见第一节）。
 > 本任务书和《小红书运营总规范》V5.1 第四节一致；两者冲突时以本任务书为准（它比 V5.1 新，且由程序自动检查）。
@@ -96,7 +96,7 @@ Muse 用首帧 + 提示词生成 10 秒原片（一镜到底；20 秒精品版�
    - `[2.8–6.5s]` 径直走向镜头，步子自然、有重量感，最后几步加快；**4.5–6.5 秒之间由头或前爪先越过画面下方的窗口边线**，尾巴和毛尖不能更早碰到边缘。
    - `[6.5–7.6s]` 停在离镜头约一个身长的位置，写上 `about one body length from the lens, in sharp focus, the whole kitten in focus; focus stays on the kitten`。头不超过画面宽度的三分之一。不要写 `macro`、`fills the frame`、`extreme close-up`。
    - `[7.6–10.0s]` **吸猫收尾**：慢慢凑近镜头嗅一嗅，写成 `The kitten slowly leans in toward the lens and sniffs the air in front of it; its face grows to about half the image width, nose closest to the lens, eyes in sharp focus; the space above its ears stays clear.` 脸最大到画面宽度的一半，耳朵上方要留空（画框上沿要露着）。可以配一个慢眨眼或轻歪头。不能舔镜头、碰镜头，不能甩头、扑、跳、后退、快速挥爪；静止不超过 1.5 秒。最后写 `natural 180-degree shutter motion blur.`
-6. **声音**：`Audio: <环境声>; from 6.5s close, soft kitten breathing; from 7.6s gentle, steady purring close to the mic, no background music, no vocals.` 呼吸声和呼噜声是这个系列的收尾标配，必须写；环境声放轻（例如 `quiet paw steps and faint wind`）。
+6. **声音**：`Audio: <环境声>; from 6.5s close, soft kitten breathing; from 7.6s gentle, steady purring close to the mic, no background music, no vocals.` 呼吸声和呼噜声是这个系列的收尾标配，**必须写，漏写会被判不合格退回**；环境声放轻（例如 `quiet paw steps and faint wind`）。
 7. **Avoid 行**（照抄，放最后一行）：`Avoid: text, watermark, human hands, collar, clothes, extra limbs`
 
 不要写逆光、夕阳轮廓光（`backlit`、`rim light`、`golden hour silhouette`），不要写主体前面有前景物（`foreground leaves`、`through the grass` 之类）。

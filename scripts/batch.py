@@ -20,6 +20,7 @@ Preflight runs on CPU (BiRefNet + Depth Anything V2 Small, the pinned models of 
 """
 import argparse
 import os
+import subprocess
 import sys
 
 import cv2
@@ -168,6 +169,37 @@ def cmd_check_prompts(args):
         fh.write("\n".join(lines) + "\n")
     print(f"-> {out}")
     return 0
+
+
+def cmd_hook(args):
+    """v4.25: release cut per rendered episode — a 2 s hook from the break-out into the lean-in, then the film."""
+    from pipeline.hook import make_release
+    st = BatchState.load(args.batch_dir)
+    rc = 0
+    for ep in st.episodes():
+        e = st.get(ep)
+        if e["stage"] != "rendered":
+            continue
+        folder = _folder_for(args.batch_dir, ep)
+        try:
+            info = make_release(folder, ep)
+        except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+            print(f"{ep}: no release cut — {exc}")
+            rc = 1
+            continue
+        e["results"]["release"] = {"path": os.path.basename(info["path"]), "window": info["window"],
+                                   "pop_start_sec": info["pop_start_sec"]}
+        print(f"{ep}: 发布版 {os.path.basename(info['path'])} (hook {info['window'][0]}–{info['window'][1]} s)")
+    st.save()
+    return rc
+
+
+def _folder_for(batch_dir, ep):
+    for d in sorted(os.listdir(batch_dir)):
+        p = os.path.join(batch_dir, d)
+        if os.path.isdir(p) and (d == ep or d.startswith(ep + "-")):
+            return p
+    raise FileNotFoundError(f"{ep}: no episode folder in {batch_dir}")
 
 
 def cmd_plan(args):
@@ -393,6 +425,8 @@ def build_parser():
 
     common(sub.add_parser("check-frames", help="first-frame preflight"), models=True)
     common(sub.add_parser("check-prompts", help="Block A prompt checks"))
+    p = sub.add_parser("hook", help="release cut (2 s hook + film) for every rendered episode -> <ep>-发布版.mp4")
+    p.add_argument("batch_dir")
     p = sub.add_parser("plan", help="series cast and frame for a range of episodes, plus the sentence for Gemini")
     p.add_argument("first")
     p.add_argument("last")
@@ -432,6 +466,7 @@ COMMANDS = {
     "check-frames": cmd_check_frames,
     "check-prompts": cmd_check_prompts,
     "plan": cmd_plan,
+    "hook": cmd_hook,
     "import-gemini": cmd_import_gemini,
     "approve": cmd_approve,
     "check-clips": cmd_check_clips,
