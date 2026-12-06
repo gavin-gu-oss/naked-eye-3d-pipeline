@@ -30,7 +30,14 @@ if _REPO not in sys.path:
 
 from pipeline.config import load_model_lock  # noqa: E402
 from pipeline.overlays import get_frame_border_mask, resolve_frame_layout  # noqa: E402
-from pipeline.source_check import BREAK_WINDOW_SEC, evaluate_source  # noqa: E402
+from pipeline.frame_check import detect_baked_border, finish_report  # noqa: E402
+from pipeline.rules_3d import FIRST_FRAME_SSIM_WARN  # noqa: E402
+from pipeline.source_check import (  # noqa: E402
+    BREAK_WINDOW_SEC,
+    clip_spec_checks,
+    evaluate_source,
+    first_frame_match,
+)
 
 CANVAS_W, CANVAS_H = 720, 1280
 DEPTH_REPO = "depth-anything/Depth-Anything-V2-Small-hf"
@@ -108,8 +115,11 @@ class Models:
         return cv2.resize(d, (bgr.shape[1], bgr.shape[0]), interpolation=cv2.INTER_LINEAR)
 
 
-def check_clip(path, models, tech, fps_sample, break_window, dump=None):
+def check_clip(path, models, tech, fps_sample, break_window, dump=None, first_frame=None):
     frames, fps, n, eff = sample_frames(path, fps_sample)
+    cap = cv2.VideoCapture(path)
+    vw, vh = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    cap.release()
     layout = resolve_frame_layout(tech)
     border = get_frame_border_mask(tech, size=(CANVAS_W, CANVAS_H), layout=layout)
     samples = []
@@ -122,8 +132,28 @@ def check_clip(path, models, tech, fps_sample, break_window, dump=None):
                             depth=np.stack([s["depth"] for s in samples]) if samples[0]["depth"] is not None else 0,
                             border=border)
     rep = evaluate_source(samples, border, eff, break_window=break_window)
-    rep.update({"clip": os.path.basename(path), "fps": round(fps, 3), "frames": n, "samples": len(samples),
-                "tech": tech, "device": models.device})
+    # v4.20: container spec, baked-in borders and "does the clip start from the locked first frame"
+    extra = clip_spec_checks(n / fps if fps else 0.0, fps, vw, vh)
+    sides = sorted(set(detect_baked_border(cv2.cvtColor(frames[0][1], cv2.COLOR_BGR2GRAY)))
+                   | set(detect_baked_border(cv2.cvtColor(frames[len(frames) // 2][1], cv2.COLOR_BGR2GRAY))))
+    extra.append({"check": "baked_border", "level": "fail" if sides else "ok",
+                  "detail": f"flat strip on {', '.join(sides)}" if sides else "none", "value": sides})
+    if first_frame:
+        still = cv2.imread(first_frame)
+        if still is None:
+            extra.append({"check": "first_frame_match", "level": "warn", "detail": f"cannot read {first_frame}",
+                          "value": None})
+        else:
+            sim = first_frame_match(frames[0][1], cover_crop(still))
+            ok = sim >= FIRST_FRAME_SSIM_WARN
+            extra.append({"check": "first_frame_match", "level": "ok" if ok else "warn",
+                          "detail": f"frame 0 vs locked first frame SSIM {sim:.2f}"
+                          + ("" if ok else " (the clip may not start from the locked first frame)"),
+                          "value": round(sim, 3)})
+    merged = finish_report(rep["checks"] + extra)
+    rep.update({"verdict": merged["verdict"], "score": merged["score"], "checks": merged["checks"],
+                "clip": os.path.basename(path), "fps": round(fps, 3), "frames": n, "samples": len(samples),
+                "size": [vw, vh], "tech": tech, "device": models.device})
     return rep
 
 
