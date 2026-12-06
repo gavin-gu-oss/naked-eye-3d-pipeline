@@ -29,7 +29,7 @@ def detect_baked_border(gray):
     return out
 
 
-def _finish(checks, extra=None):
+def finish_report(checks, extra=None):
     pen = sum(R.PENALTY.get(c["level"], 0.0) for c in checks)
     levels = {c["level"] for c in checks}
     verdict = "FAIL" if "fail" in levels else ("WARN" if "warn" in levels else "PASS")
@@ -62,7 +62,7 @@ def evaluate_first_frame(bgr, mask, depth):
 
     if not mask.any():
         add("subject", "fail", "no subject found")
-        return _finish(checks, {"subject_luma": None, "bbox": None})
+        return finish_report(checks, {"subject_luma": None, "bbox": None})
 
     ys, xs = np.nonzero(mask)
     y0, y1, x0, x1 = int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
@@ -127,7 +127,7 @@ def evaluate_first_frame(bgr, mask, depth):
     add("ui_zone", "warn" if in_ui else "pass",
         "part of the subject sits in the app UI bands (top 13% / bottom 17%)" if in_ui else "clear", in_ui)
 
-    return _finish(checks, {"subject_luma": round(subj, 1), "bbox": [x0, y0, x1, y1]})
+    return finish_report(checks, {"subject_luma": round(subj, 1), "bbox": [x0, y0, x1, y1]})
 
 
 _COLORS = {"PASS": (90, 170, 60), "WARN": (30, 160, 230), "FAIL": (50, 50, 220)}
