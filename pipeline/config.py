@@ -237,6 +237,8 @@ DEFAULT_QUALITY_GATE_THRESHOLDS = {
     "min_active_pop_avg": 8.5,
     "max_contiguous_bad_run": 4,
     "max_tail_recall_drift": 0.12,
+    "min_worst_window_avg": 8.0,      # v4.18.0: lowest mean over any 1 s of popped frames
+    "max_pop_flicker_frames": 2,      # v4.18.0: frames where the part over the frame blinks off / on
 }
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-OutFrame-GG golden-sample regression bench (v4.17.0).
+OutFrame-GG golden-sample regression bench (v4.17.0, rules revised in v4.18.0).
 
 The golden set is a fixed list of real source clips (golden/golden_samples.json). Videos live on Google Drive and in the
 Modal volume, never in git. This script does four things and never spends GPU money on its own:
@@ -228,8 +228,14 @@ def collect_sample(sample, outputs_dir, channel="modal", gpu="L40S"):
         "dimension_averages": qs.get("dimension_averages") or {},
         "initial_suspect_frames": qs.get("initial_suspect_frames"),
         "remaining_suspect_frames": qs.get("remaining_suspect_frames"),
+        "visible_suspect_frames": qs.get("visible_suspect_frames"),
+        "pop_flicker_frames": len(qs.get("pop_flicker_frames") or []) if qs.get("pop_flicker_frames") is not None else None,
+        "worst_window_avg": (qs.get("worst_window") or {}).get("avg"),
+        "worst_window": qs.get("worst_window"),
         "pop_mode": pop.get("pop_mode"),
         "pop_start_sec": pop.get("pop_start_sec"),
+        "pop_trigger_sec": (pop.get("candidates_start_sec") or {}).get(pop.get("pop_mode")),
+        "pop_guard_moved": bool(guard.get("moved_on")),
         "pop_transitions": pop.get("pop_transitions"),
         "ghost_frames_before": guard.get("ghost_frames_before"),
         "ghost_frames_after": guard.get("ghost_frames_after"),
@@ -261,17 +267,36 @@ def evaluate_sample(res, sample, manifest, baseline=None):
             fails.append(f"pop_transitions:{t}")
         ps = res.get("pop_start_sec")
         lo, hi = sample["expected_pop_window_sec"]
-        if ps is None or not (lo <= ps <= hi):
-            fails.append(f"pop_start_sec:{ps} not in [{lo},{hi}]")
+        # v4.18.0: the window is about the chosen break-out moment. When the contact guard moved the start earlier
+        # (the subject already touched the frame), judge the trigger time and report the move as a warning.
+        judged = res.get("pop_trigger_sec") if res.get("pop_guard_moved") and res.get("pop_trigger_sec") is not None else ps
+        if judged is None or not (lo <= judged <= hi):
+            fails.append(f"pop_start_sec:{judged} not in [{lo},{hi}]")
+        elif judged != ps:
+            warns.append(f"pop_moved_by_contact_guard:{res.get('pop_trigger_sec')}s->{ps}s")
+        lead = acc.get("min_pop_lead_sec")
+        if ps is not None and lead is not None and ps < lead:
+            warns.append(f"no_build_up:pop starts at {ps}s (<{lead}s), subject already over the frame")
         avg = res.get("avg_score_12d")
         if avg is None or avg < acc["min_avg_score_12d"]:
             fails.append(f"avg_score_12d:{avg}<{acc['min_avg_score_12d']}")
         ap = res.get("active_pop_avg_score_12d")
         if ap is not None and ap < acc["min_active_pop_avg_score_12d"]:
             fails.append(f"active_pop_avg:{ap}<{acc['min_active_pop_avg_score_12d']}")
-        rs = res.get("remaining_suspect_frames")
-        if rs is not None and rs > acc["remaining_suspect_frames_max"]:
-            fails.append(f"remaining_suspects:{rs}>{acc['remaining_suspect_frames_max']}")
+        # v4.18.0: only suspects in frames where the matte is drawn over the frame can be seen; v4.17 counted
+        # pre-pop frames (G03: 15 of 21) and whiskers cut off by the threshold (G01 / G02: 12-13 each).
+        vs = res.get("visible_suspect_frames")
+        rs = vs if vs is not None else res.get("remaining_suspect_frames")
+        cap = acc.get("visible_suspect_frames_max", acc.get("remaining_suspect_frames_max"))
+        if rs is not None and cap is not None and rs > cap:
+            fails.append(f"visible_suspects:{rs}>{cap}" if vs is not None else f"remaining_suspects:{rs}>{cap}")
+        ww = res.get("worst_window_avg")
+        if ww is not None and acc.get("min_worst_1s_avg") is not None and ww < acc["min_worst_1s_avg"]:
+            w = res.get("worst_window") or {}
+            fails.append(f"worst_1s_window:{ww}<{acc['min_worst_1s_avg']}@{w.get('start_frame')}-{w.get('end_frame')}")
+        pf = res.get("pop_flicker_frames")
+        if pf is not None and acc.get("pop_flicker_frames_max") is not None and pf > acc["pop_flicker_frames_max"]:
+            fails.append(f"pop_flicker_frames:{pf}>{acc['pop_flicker_frames_max']}")
 
         base = (baseline or {}).get("samples", {}).get(res["id"]) if baseline else None
         if base and base.get("status") == "rendered":
@@ -288,9 +313,12 @@ def evaluate_sample(res, sample, manifest, baseline=None):
                 a, b = (res.get("dimension_averages") or {}).get(k), (base.get("dimension_averages") or {}).get(k)
                 if a is not None and b is not None and b - a > tol["dimension_drop_warn"]:
                     warns.append(f"regress:{k} -{b - a:.2f}")
-            a, b = res.get("remaining_suspect_frames"), base.get("remaining_suspect_frames")
+            key = "visible_suspect_frames" if (res.get("visible_suspect_frames") is not None and
+                                               base.get("visible_suspect_frames") is not None) else "remaining_suspect_frames"
+            a, b = res.get(key), base.get(key)
             if a is not None and b is not None and a - b > tol["remaining_suspects_increase_fail"]:
-                fails.append(f"regress:remaining_suspects +{a - b}")
+                label = "visible_suspects" if key == "visible_suspect_frames" else "remaining_suspects"
+                fails.append(f"regress:{label} +{a - b}")
             a, b = res.get("pop_start_sec"), base.get("pop_start_sec")
             if a is not None and b is not None and abs(a - b) > tol["pop_start_shift_warn_sec"]:
                 warns.append(f"pop_start_shift:{a - b:+.2f}s")
@@ -329,12 +357,15 @@ def run_check(manifest, outputs_dir, channel="modal", gpu="L40S", baseline=None,
 def render_markdown(results):
     lines = [f"# Golden bench · set {results['set_version']} · {results['channel']}/{results['gpu']} · "
              f"**{results['overall'].upper()}**", "",
-             "| id | ep | tier | verdict | 12D avg | pop avg | suspects | pop start | ghost before→after | notes |",
-             "|---|---|---|---|---|---|---|---|---|---|"]
+             "| id | ep | tier | verdict | 12D avg | pop avg | worst 1s | visible suspects (all) | pop flicker | pop start | "
+             "ghost before→after | notes |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in results["samples"].values():
         notes = "; ".join(r.get("failures", []) + [f"(w) {w}" for w in r.get("warnings", [])]) or "—"
         lines.append(f"| {r['id']} | {r['episode']} | {r['tier']} | {r['verdict']} | {r.get('avg_score_12d', '—')} | "
-                     f"{r.get('active_pop_avg_score_12d', '—')} | {r.get('remaining_suspect_frames', '—')} | "
+                     f"{r.get('active_pop_avg_score_12d', '—')} | {r.get('worst_window_avg', '—')} | "
+                     f"{r.get('visible_suspect_frames', '—')} ({r.get('remaining_suspect_frames', '—')}) | "
+                     f"{r.get('pop_flicker_frames', '—')} | "
                      f"{r.get('pop_start_sec', '—')} | {r.get('ghost_frames_before', '—')}→{r.get('ghost_frames_after', '—')} | "
                      f"{notes} |")
     return "\n".join(lines) + "\n"
@@ -344,7 +375,8 @@ def freeze_baseline(results, channel_gpu_note=None):
     if results.get("overall") != "pass":
         raise ValueError("only a passing run can become the baseline")
     keep = ("status", "pipeline_version", "pipeline_git_sha", "output_sha256", "avg_score_12d", "min_score_12d",
-            "active_pop_avg_score_12d", "dimension_averages", "remaining_suspect_frames", "pop_start_sec",
+            "active_pop_avg_score_12d", "dimension_averages", "remaining_suspect_frames", "visible_suspect_frames",
+            "worst_window_avg", "pop_flicker_frames", "pop_start_sec",
             "pop_transitions", "ghost_frames_after", "elapsed_sec")
     return {
         "schema": "outframe-golden-baseline/1",
