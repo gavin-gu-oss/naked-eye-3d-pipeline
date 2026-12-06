@@ -1,6 +1,6 @@
-# 裸眼 3D 首帧与提示词生产任务书（OutFrame-GG v4.24 · 猫咪出圈系列）
+# 裸眼 3D 首帧与提示词生产任务书（OutFrame-GG v4.24.1 · 猫咪出圈系列）
 
-> 这份文件是发给 Gemini 的。Muse 在 Gemini 网页版（任务模式，模型 Gemini 4 Neon，思考等级 High）里上传本文件和本批出场猫的角色卡，再附一句"本次：3D-04 到 3D-10，出场猫：……"。
+> 这份文件是发给 Gemini 的。Muse 在 Gemini 网页版（任务模式，模型 Gemini 4 Neon，思考等级 High）里上传本文件，再附一句"本次：3D-04 到 3D-05，出场猫依次为：……"。角色卡你直接在已连接的云盘里看（位置见第一节）。
 > 本任务书和《小红书运营总规范》V5.1 第四节一致；两者冲突时以本任务书为准（它比 V5.1 新，且由程序自动检查）。
 > 顾朋不再看首帧，所以下面每条要求都会被程序自动检查；不合格的集会被退回重做。
 
@@ -13,7 +13,7 @@
 ```
 你（Gemini）出：首帧图 + 英文视频提示词 + 文案
         ↓
-Google Flow 用首帧 + 提示词生成 10 秒原片（一镜到底）
+Muse 用首帧 + 提示词生成 10 秒原片（一镜到底；20 秒精品版另走 Google Flow）
         ↓
 我们的程序：把猫从画面里抠出来 → 加画框 → 在出框时刻把动物叠到画框上面 → 质量检查
         ↓
@@ -41,7 +41,7 @@ Google Flow 用首帧 + 提示词生成 10 秒原片（一镜到底）
 为指定集号的每一集裸眼 3D 短视频出三样东西：
 
 1. 一张首帧图（9:16 竖版写实照片）；
-2. 一段英文视频提示词（给 Google Flow 生成 10 秒原片用）；
+2. 一段英文视频提示词（给 Muse 生成 10 秒原片用）；
 3. 一份中文小红书发布文案。
 
 **每集用哪只猫由系列排班决定，Muse 的消息里按集号逐集写明，严格照做，不要换猫、不要调换顺序**（程序导入时会核对，猫不对的集会被退回）。系列阵容：主角三花猫、黑白奶牛猫，客串橘白虎斑猫（主客串）、海豹双色布偶猫、英短金渐层。对外（标题、正文、标签、文件夹名）只写品种名，不写猫名。场景每集都换，用真实的中国城市或居家实景：街巷、公园、木栈道、阳台、书桌、窗台、雪地等轮换。
@@ -55,11 +55,22 @@ Google Flow 用首帧 + 提示词生成 10 秒原片（一镜到底）
 | 橘白虎斑猫 | `a 5-month-old orange-and-white tabby kitten with soft warm apricot-orange (not neon) head, ears, back and ringed tail, a clear "M" mark on the forehead, horizontal tabby stripes on the back, large white areas on the muzzle, a thin white line up the nose bridge, white chin, chest, belly and four white paws, pink nose, warm copper eye rims, no black fur anywhere, the roundest and chubbiest kitten` |
 | 银虎斑加白缅因猫 | `a 5-month-old silver classic tabby-and-white Maine Coon kitten with a silver-grey classic tabby coat, a big fluffy pure-white ruff, white paws, lynx tufts on the ear tips, a big fluffy tail, warm light green-amber eye rims, the largest kitten with a gentle look` |
 
+**角色卡在云盘里，你自己打开看**，每只猫一张角色卡、一张写实参考图：
+
+| 品种名 | 角色卡（云盘 `小喵创作社-角色/角色卡-V4.2/`） | 写实参考图（云盘 `小喵创作社-角色/单角色参考图/`） |
+|---|---|---|
+| 三花猫 | `01-tangdou-角色卡.jpg` | `tangdou/写实.png` |
+| 黑白奶牛猫 | `02-modian-角色卡.jpg` | `modian/写实.png` |
+| 海豹双色布偶猫 | `03-naifu-角色卡.jpg` | `naifu/写实.png` |
+| 英短金渐层 | `04-jinbao-角色卡.jpg` | `jinbao/写实.png` |
+| 橘白虎斑猫 | `05-juzi-角色卡.jpg` | `juzi/写实.png` |
+| 银虎斑加白缅因猫 | `06-songbing-角色卡.jpg` | `songbing/写实.png` |
+
 锁定短语后面紧跟这句共用尾句（也逐字照抄）：`4-to-6-month-old kitten proportions, large glossy dark pupils filling most of the eye with clear white catchlights, a gentle 5-degree head tilt, soft upturned mouth corners, no collar, no clothes, no accessories.`
 
 ## 二、首帧标准
 
-- **对照 Muse 上传的角色卡出图**，花色、斑纹、眼色逐项对上；不凭文字臆造，不把带排版文字的角色卡当首帧。
+- **出图前先打开本集猫的角色卡和写实参考图**（位置见第一节），对照着出图，花色、斑纹、眼色逐项对上；不凭文字臆造，不把带排版文字的角色卡当首帧。
 - 9:16 全屏写实摄影，像手机或相机实拍：真实毛发细绒、自然光、不过饱和、不像棚拍。任何边框、黑条、白边、手机框、圆角、文字、水印都不能画进去。
 - 4–6 个月奶猫的圆润比例，水润的大黑瞳配清晰眼神光，温柔微歪头。不要呆滞、凶相、龇牙、攻击姿态。零项圈、零衣物、零配饰。
 - 只有一只猫，完整入画（尾巴、耳朵、胡须都算），站或坐在中景。

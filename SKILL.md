@@ -20,7 +20,7 @@ Scope: the **3D series (`3D-XX`)** only. The comedy (`GX-XX`) and drama (`JQ-XX`
 |---|---|---|
 | **Gemini** | Episode planning; locked borderless 9:16 first frames (`3D-XX-首帧.jpg`); Block A prompts as **plain-text** `3D-XX-视频提示词.md`; post copy (`3D-XX-小红书发布文案.md`); 3:4 covers. Fixes whatever the preflight sends back. | Save prompts as Google Docs; mix prompt and copy in one file. |
 | **顾朋** | Looks at `_batch/首帧预检.jpg` and `_batch/提示词检查.md`, tells Muse which episodes to approve; reviews only the episodes under 需要人看 in the batch report. | — |
-| **Muse** | Runs every `batch.py` command; generates raw clips in Flow (`3D-XX-初版成片.mp4`, native 24 fps, no borders, no BGM) strictly from the approved first frame and the verbatim prompt; runs the Colab notebook for the Colab queue; uploads results and the report to Drive. | Render an episode that is not approved; use Kaggle T4 without 顾朋's approval; downgrade on failure. |
+| **Muse** | Runs every `batch.py` command; generates the 10 s raw clips itself, and only the 20 s premium cut (10 s + Extend) in Google Flow (`3D-XX-初版成片.mp4`, native 24 fps, no borders, no BGM) strictly from the approved first frame and the verbatim prompt; runs the Colab notebook for the Colab queue; uploads results and the report to Drive. | Render an episode that is not approved; use Kaggle T4 without 顾朋's approval; downgrade on failure. |
 | **Claude** | Code, tests, docs and `docs/UPDATE_LOG.md`; diagnosis of failed or suspicious renders. | Push without a version bump and an UPDATE_LOG entry. |
 
 - **Credit reporting**: report Flow / Colab / Modal spend only on turns that actually generated video or used a GPU.
@@ -49,7 +49,7 @@ python3 scripts/batch.py import-gemini "$B" "$B/_batch/gemini-回复-<date>.md" 
 python3 scripts/batch.py check-frames  "$B"          # -> _batch/首帧预检.jpg (one tile per episode, verdict on top)
 python3 scripts/batch.py check-prompts "$B"          # -> _batch/提示词检查.md
 python3 scripts/batch.py approve       "$B" --auto   # PASS/WARN approved; FAIL listed as REGENERATE -> back to Gemini (2 rounds max)
-#   Muse generates the raw clips in Flow from the approved first frames and prompts
+#   Muse generates the 10 s raw clips itself (20 s premium cut: Google Flow) from the approved first frames and prompts
 python3 scripts/batch.py check-clips   "$B"          # -> _batch/原片预检.md; FAIL -> regenerate as -R2
 python3 scripts/batch.py render        "$B"          # Modal L40S, 4 at a time; overflow printed for the Colab notebook
 python3 scripts/batch.py status        "$B"          # any time
@@ -65,7 +65,7 @@ Rules the tools enforce:
 - **No downgrade**: a failed render is reported as failed — no GPU swap, no lower resolution, no skipped QC.
 - **Protected episodes** (`3D-01`, `3D-02`, `3D-03` — the three kept finished episodes) are never submitted, and `import-gemini` refuses to write them.
 - **Frame template (猫咪出圈 series, v4.22)**: F1 50% / A 30% / TP 20%, fixed by the episode number's last digit (`pipeline.config.SERIES_TECH_PATTERN`: 0 F1, 1 A, 2 F1, 3 TP, 4 F1, 5 A, 6 F1, 7 TP, 8 F1, 9 A), so every ten episodes hit the mix exactly and neighbours never share a frame. An episode's own `outframe_config.json` `tech` wins. The first-batch per-episode presets (`KNOWN_PRESETS`) apply only to the golden-sample folders. `check-clips` uses each episode's frame unless `--tech` is given.
-- **Cast (猫咪出圈, v4.23)**: leads 三花猫 and 黑白奶牛猫 (4 + 4 of every ten), guests 2 of ten — 橘白虎斑猫 the main guest (every other guest slot), 海豹双色布偶猫 and 英短金渐层 sharing the rest — fixed by the episode number (`series_cast`, `SERIES_CAST_PATTERN`, `SERIES_GUEST_CYCLE`). `batch.py plan 3D-04 3D-10` prints cat and frame per episode plus the sentence for Gemini; `import-gemini` refuses a block whose breed differs (`--any-cast` when 顾朋 changed it). Muse uploads the character cards to Gemini, and the brief carries each breed's verbatim lock phrase. Prompts follow the V5.1 skeleton (positive description, no frame names, a final `Avoid:` line, which the prompt gate reads as a negation).
+- **Cast (猫咪出圈, v4.23)**: leads 三花猫 and 黑白奶牛猫 (4 + 4 of every ten), guests 2 of ten — 橘白虎斑猫 the main guest (every other guest slot), 海豹双色布偶猫 and 英短金渐层 sharing the rest — fixed by the episode number (`series_cast`, `SERIES_CAST_PATTERN`, `SERIES_GUEST_CYCLE`). `batch.py plan 3D-04 3D-10` prints cat and frame per episode plus the sentence for Gemini; `import-gemini` refuses a block whose breed differs (`--any-cast` when 顾朋 changed it). Gemini reads the character cards from the shared Drive (paths in the brief), and the brief carries each breed's verbatim lock phrase. Prompts follow the V5.1 skeleton (positive description, no frame names, a final `Avoid:` line, which the prompt gate reads as a negation).
 
 What each gate checks (all thresholds in `pipeline/rules_3d.py`; calibration notes in `docs/calibration/2026-12-v420-preflight.md`):
 

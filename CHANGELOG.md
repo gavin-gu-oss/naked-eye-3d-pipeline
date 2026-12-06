@@ -5,6 +5,14 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.24.1] - 2026-12-07
+
+文档更正，代码不变。
+
+### Changed
+- **原片生成**：10 秒标准版由 Muse 直接生成，只有 20 秒精品版走 Google Flow。手册写明生成设置：9:16、10 秒、24 fps、≥720p、以首帧为第一帧、带声音。
+- **角色卡**：Gemini 已连接云盘，任务书新增六只猫的角色卡和写实参考图位置表，Muse 不再上传。
+
 ## [4.24.0] - 2026-12-07
 
 吸猫收尾（顾朋选方案①）。
