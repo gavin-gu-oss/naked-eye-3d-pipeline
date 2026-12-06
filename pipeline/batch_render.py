@@ -21,6 +21,7 @@ from pipeline.config import (
 from pipeline.modal_app import VOL_OUTPUTS_NAME, VOL_SOURCES_NAME, estimate_modal_cost_usd, record_modal_spend
 
 BACKOFF_SEC = (120, 240, 480, 960)
+PENDING_GIVEUP_SEC = 900          # a pending submit with no id and no new log output after this may be resubmitted
 WARN_FRACTION = 0.80
 _APP = re.compile(r"\bap-[A-Za-z0-9]+")
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -28,6 +29,10 @@ _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 class SubmitError(RuntimeError):
     pass
+
+
+class SubmitPending(RuntimeError):
+    """The app id did not appear in time; the submit may still be starting (look in the log before resubmitting)."""
 
 
 class SubprocessRunner:
@@ -41,26 +46,37 @@ class SubprocessRunner:
 
     def run_detached(self, argv, log_path, wait_for, timeout=180):
         """
-        Start `modal run --detach` in its own session with output to `log_path` and return as soon as `wait_for`
-        appears (rc 0, the process keeps running; the detached app survives it) or the process exits (its rc).
-        `modal run --detach` itself only returns when the remote render ends, so it must not be waited on.
+        Start `modal run --detach` in its own session with output appended to `log_path` and return as soon as
+        `wait_for` appears in the new output (rc 0, the process keeps running; the detached app survives it) or the
+        process exits (its rc); (None, text) on timeout. Only output written after this call is searched, so an id
+        from an earlier run in the same log is never picked up. `modal run --detach` itself only returns when the
+        remote render ends, so it must not be waited on.
         """
         argv = [self.modal_bin] + list(argv[1:]) if argv and argv[0] == "modal" else list(argv)
         os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
-        log = open(log_path, "ab")
-        proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        offset = os.path.getsize(log_path) if os.path.isfile(log_path) else 0
+        with open(log_path, "ab") as log:
+            proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         pat = re.compile(wait_for)
         t0 = time.time()
         text = ""
         while time.time() - t0 < timeout:
-            with open(log_path, "r", encoding="utf-8", errors="replace") as f:
-                text = f.read()
+            text = read_log_since(log_path, offset)
             if pat.search(text):
                 return 0, text
             if proc.poll() is not None:
-                return proc.returncode, text
+                return proc.returncode, read_log_since(log_path, offset)
             time.sleep(2)
         return None, text
+
+
+def read_log_since(log_path, offset):
+    try:
+        with open(log_path, "rb") as f:
+            f.seek(int(offset))
+            return f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
 
 
 def month_spent(spend_log_path):
@@ -87,8 +103,12 @@ def _norm(d):
     return {re.sub(r"[\s_]", "", str(k)).lower(): v for k, v in d.items()}
 
 
-def submit_modal(ep, folder, gpu, runner, sleep=time.sleep, log_dir=None):
-    """Upload the episode folder and start a detached render (log in `_batch/logs/<ep>.log`); returns the app id."""
+def submit_modal(ep, folder, gpu, runner, sleep=time.sleep, log_dir=None, on_start=None):
+    """
+    Upload the episode folder and start a detached render (log in `_batch/logs/<ep>.log`); returns the app id.
+    `on_start(log_path, offset)` runs right before each start, so the caller can save that a submit is in flight.
+    Raises SubmitPending when no id appeared in time (the render may still start), SubmitError when it failed.
+    """
     name = os.path.basename(os.path.normpath(folder))
     log_path = os.path.join(log_dir or os.path.join(os.path.dirname(os.path.normpath(folder)), "_batch", "logs"),
                             f"{ep}.log")
@@ -98,10 +118,15 @@ def submit_modal(ep, folder, gpu, runner, sleep=time.sleep, log_dir=None):
     argv = ["modal", "run", "--detach", os.path.join(_REPO, "pipeline", "modal_app.py"), "--episode", ep,
             "--gpu", gpu, "--force", "--source-folder", name]
     for attempt in range(len(BACKOFF_SEC) + 1):
+        offset = os.path.getsize(log_path) if os.path.isfile(log_path) else 0
+        if on_start:
+            on_start(log_path, offset)
         rc, out = runner.run_detached(argv, log_path, _APP.pattern)
         m = _APP.search(out or "")
         if rc == 0 and m:
             return m.group(0)
+        if rc is None:
+            raise SubmitPending(f"{ep}: no app id after the wait; see {log_path}")
         if "RESOURCE_EXHAUSTED" in (out or "") and attempt < len(BACKOFF_SEC):
             sleep(BACKOFF_SEC[attempt])
             continue
@@ -109,60 +134,105 @@ def submit_modal(ep, folder, gpu, runner, sleep=time.sleep, log_dir=None):
     raise SubmitError(f"{ep}: modal run failed (rc={rc}): {(out or '')[-300:]}")
 
 
+def volume_month_spent(runner, scratch_dir):
+    """This month's spend from the renderer's own log on the outputs volume (all batches, all callers)."""
+    os.makedirs(scratch_dir, exist_ok=True)
+    tmp = os.path.join(scratch_dir, "modal_spend.volume.json")
+    try:
+        rc, _ = runner.run(["modal", "volume", "get", "--force", VOL_OUTPUTS_NAME, "/_logs/modal_spend.json", tmp])
+    except Exception:
+        return 0.0
+    return month_spent(tmp) if rc == 0 and os.path.isfile(tmp) else 0.0
+
+
+def _recover_pending(state, ep):
+    """A submit that timed out: take its app id from the new log output, keep waiting, or allow a resubmit."""
+    rd = state.get(ep).get("render") or {}
+    pend = rd.get("pending")
+    if not pend:
+        return
+    text = read_log_since(pend["log"], pend.get("offset", 0))
+    m = _APP.search(text)
+    if m:
+        rd.update({"app_id": m.group(0), "pending": None})
+        state.advance(ep, "rendering", m.group(0) + " (recovered from log)")
+    elif not text.strip() or time.time() - float(pend.get("since", 0)) > PENDING_GIVEUP_SEC:
+        rd["pending"] = None                         # nothing started (or gave up): may be submitted again
+
+
 def render_batch(state, gpu="L40S", max_parallel=4, runner=None, spend_log=None, spent_usd=None, per_ep=None,
                  cap=MODAL_MONTHLY_BUDGET_USD, sleep=time.sleep):
     """
-    Plan and submit: `clip_checked` episodes (not protected) not yet assigned are split between Modal and Colab by
-    budget; Modal ones are submitted while fewer than `max_parallel` are rendering. Safe to call again.
+    Plan and submit `clip_checked` episodes (not protected). Every run re-splits the episodes not yet started
+    between Modal and Colab against the current budget (Colab-queued ones stay on Colab: Muse may be running them),
+    then submits Modal ones while fewer than `max_parallel` are rendering. State is saved before and after every
+    submit, so an interrupted run never loses an app id and never starts an episode twice.
     """
     runner = runner or SubprocessRunner()
     spend_log = spend_log or os.path.join(state.batch_dir, "_logs", "modal_spend.json")
-    spent = max(month_spent(spend_log), float(spent_usd or 0.0))
+    scratch = os.path.join(state.batch_dir, "_batch")
+    spent = max(month_spent(spend_log), volume_month_spent(runner, scratch), float(spent_usd or 0.0))
     per_ep = float(per_ep) if per_ep else measured_cost_per_ep(spend_log)
 
+    for ep in state.episodes():
+        _recover_pending(state, ep)
+    state.save()
+
+    def rd(ep):
+        return state.get(ep).get("render") or {}
+
+    in_flight = [ep for ep in state.episodes() if rd(ep).get("channel") == "modal" and (
+        (state.get(ep)["stage"] == "rendering") or rd(ep).get("pending"))]
     fresh = [ep for ep in state.episodes()
              if state.get(ep)["stage"] == "clip_checked" and ep not in PROTECTED_EPISODES
-             and not state.get(ep).get("render")]
-    queued_modal = [ep for ep in state.episodes() if (state.get(ep).get("render") or {}).get("channel") == "modal"
-                    and state.get(ep)["stage"] == "clip_checked"]
-    committed = spent + per_ep * (len(queued_modal) + sum(
-        1 for ep in state.episodes() if state.get(ep)["stage"] == "rendering"
-        and (state.get(ep).get("render") or {}).get("channel") == "modal"))
+             and rd(ep).get("channel") != "colab" and not rd(ep).get("pending")]
+    committed = spent + per_ep * len(in_flight)
     to_modal, to_colab = split_budget(fresh, committed, cap, per_ep)
     for ep in to_modal:
         state.get(ep)["render"] = {"channel": "modal", "gpu": gpu, "app_id": None}
     for ep in to_colab:
         state.get(ep)["render"] = {"channel": "colab", "gpu": "L4"}
 
-    colab_all = [ep for ep in state.episodes() if (state.get(ep).get("render") or {}).get("channel") == "colab"
+    colab_all = [ep for ep in state.episodes() if rd(ep).get("channel") == "colab"
                  and state.get(ep)["stage"] == "clip_checked"]
-    qdir = os.path.join(state.batch_dir, "_batch")
-    os.makedirs(qdir, exist_ok=True)
-    with open(os.path.join(qdir, "colab_queue.txt"), "w", encoding="utf-8") as f:
+    os.makedirs(scratch, exist_ok=True)
+    with open(os.path.join(scratch, "colab_queue.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(colab_all) + ("\n" if colab_all else ""))
+    state.save()
 
-    running = sum(1 for ep in state.episodes() if state.get(ep)["stage"] == "rendering"
-                  and (state.get(ep).get("render") or {}).get("result") not in ("done", "failed"))
-    submitted, errors = [], {}
-    for ep in [e for e in state.episodes() if (state.get(e).get("render") or {}).get("channel") == "modal"
-               and state.get(e)["stage"] == "clip_checked"]:
+    running = sum(1 for ep in in_flight if rd(ep).get("result") not in ("done", "failed"))
+    submitted, errors, pending = [], {}, []
+    for ep in to_modal:
         if running >= max_parallel:
             break
-        folder = os.path.dirname(state.get(ep).get("clip_path") or "") or _folder_of(state, ep)
+        folder = _folder_of(state, ep)
+
+        def on_start(log_path, offset, ep=ep):
+            rd(ep)["pending"] = {"log": log_path, "offset": int(offset), "since": time.time()}
+            state.save()
+
         try:
-            app = submit_modal(ep, folder, gpu, runner, sleep=sleep)
+            app = submit_modal(ep, folder, gpu, runner, sleep=sleep, on_start=on_start)
+        except SubmitPending as exc:
+            pending.append(ep)
+            errors[ep] = str(exc)
+            running += 1
+            state.save()
+            continue
         except SubmitError as exc:
             errors[ep] = str(exc)
-            state.get(ep)["render"]["error"] = str(exc)
+            rd(ep).update({"error": str(exc), "pending": None})
+            state.save()
             continue
-        state.get(ep)["render"].update({"app_id": app, "submitted_at": int(time.time()),
-                                        "folder": os.path.basename(folder)})
+        rd(ep).update({"app_id": app, "pending": None, "error": None, "submitted_at": int(time.time()),
+                       "folder": os.path.basename(folder)})
         state.advance(ep, "rendering", app)
+        state.save()
         submitted.append(ep)
         running += 1
     state.save()
-    projected = spent + per_ep * len(to_modal)
-    return {"modal": to_modal, "colab": to_colab, "submitted": submitted, "errors": errors,
+    projected = committed + per_ep * len(submitted)
+    return {"modal": to_modal, "colab": to_colab, "submitted": submitted, "pending": pending, "errors": errors,
             "colab_episodes_line": " ".join(colab_all), "spent_usd": round(spent, 4), "per_ep_usd": per_ep,
             "warn_80": projected >= WARN_FRACTION * cap}
 
@@ -209,12 +279,14 @@ def poll(state, runner):
         rd = e.get("render") or {}
         if e["stage"] != "rendering" or rd.get("channel") != "modal":
             continue
-        s = states.get(rd.get("app_id"), "")
-        if s.startswith("stop"):
+        s = states.get(rd.get("app_id"))
+        if s is None or s.startswith("stop"):
+            # stopped, or aged out of `modal app list` (it only lists recent apps): the volume decides
             ok = _volume_has(runner, rd.get("folder") or os.path.basename(_folder_of(state, ep)),
                              channel_output_filename(ep, "modal", rd.get("gpu", "L40S")))
-            res[ep] = "done" if ok else "failed"
-            rd["result"] = res[ep]
+            res[ep] = "done" if ok else ("failed" if s is not None else "running")
+            if res[ep] != "running":
+                rd["result"] = res[ep]
         else:
             res[ep] = "running"
     state.save()
