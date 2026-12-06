@@ -17,7 +17,12 @@
     "pop_transitions_max": 1,
     "min_avg_score_12d": 8.5,
     "min_active_pop_avg_score_12d": 8.5,
-    "remaining_suspect_frames_max": 12
+    "remaining_suspect_frames_max": 12,
+    "visible_suspect_frames_max": 12,
+    "min_worst_1s_avg": 8.0,
+    "pop_flicker_frames_max": 2,
+    "min_pop_lead_sec": 1.0,
+    "rules_revised": "v4.18.0: suspects counted only where the matte is drawn over the frame; worst 1 s window and pop flicker added; pop window judged on the trigger when the contact guard moved the start"
   },
   "regression_tolerance": {
     "avg_score_12d_drop_fail": 0.30,

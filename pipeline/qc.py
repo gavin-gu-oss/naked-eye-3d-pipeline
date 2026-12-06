@@ -52,6 +52,8 @@ FRAME_QC_THRESHOLDS = {
     "min_birefnet_recall": 0.80,
     "max_birefnet_fp_ratio": 0.22,
     "max_border_hard_cut_px": 45,
+    "max_pop_flicker_ratio": 0.6,
+    "min_pop_flicker_px": 300,
 }
 
 REVIEW_SHEET_COLS = 8
@@ -253,6 +255,46 @@ def detect_border_hard_cut_run(alpha_f32, border_mask, inner_thresh=0.65, outer_
     return int(max_run)
 
 
+VISIBLE_POP_WEIGHT = 0.02       # v4.18.0: below this the matte is not drawn over the frame, so its errors cannot be seen
+BLOB_LINK_PX = 12               # REF px: a piece this close to the subject counts as attached, not floating
+BLOB_THIN_RADIUS_PX = 2.0       # REF px: pieces no thicker than this are strands (whiskers, hairs), not blobs
+
+
+def measure_floating_blobs(border_fg, eff_a, alpha_f32, border_mask, k):
+    """
+    v4.18.0 (pure). Returns (floating_blob_px, legacy_v417_px) in REF px.
+    v4.17 counted every small component over the frame, so whiskers and toe pads, which a 0.3 threshold cuts off
+    from the face or the paw, were reported as "floating blobs" (G01 frames 198 / 226, G02 frame 206). Now a small
+    component counts only when it is (a) not within BLOB_LINK_PX of the subject and (b) thicker than a strand.
+    """
+    a2 = k * k
+    n_cc, labels, stats, _ = cv2.connectedComponentsWithStats(border_fg, connectivity=8)
+    if n_cc <= 1:
+        return 0, 0
+    cc_areas = stats[1:, cv2.CC_STAT_AREA]
+    small = np.nonzero(cc_areas < 400 * a2)[0] + 1
+    legacy = int(round(cc_areas[cc_areas < 400 * a2].sum() / a2))
+    if small.size == 0:
+        return 0, legacy
+    big = np.zeros(border_fg.shape, dtype=bool)
+    big_ids = np.nonzero(cc_areas >= 400 * a2)[0] + 1
+    if big_ids.size:
+        big = np.isin(labels, big_ids)
+    body = big | ((~border_mask) & (alpha_f32 > 0.5))
+    near = cv2.dilate(body.astype(np.uint8), cv2.getStructuringElement(
+        cv2.MORPH_ELLIPSE, (2 * max(1, int(round(BLOB_LINK_PX * k))) + 1,) * 2)) > 0
+    thick = cv2.distanceTransform(border_fg, cv2.DIST_L2, 3)
+    floating = 0
+    for cid in small:
+        comp = labels == cid
+        if (comp & near).any():
+            continue
+        if float(thick[comp].max()) <= BLOB_THIN_RADIUS_PX * k:
+            continue
+        floating += int(stats[cid, cv2.CC_STAT_AREA])
+    return int(round(floating / a2)), legacy
+
+
 def analyze_frame_qc(idx, fps, alpha_f32, prev_alpha_f32, eff_a, border_mask, ov_px, prev_ov_px, obj_pop_w,
                      raw_bgr=None, comp_bgr=None, flow_warp_mae=None, birefnet_metrics=None,
                      open_window_mask=None, flow_reliable=True, scene_cut=False, focus_ref_bgr=None):
@@ -286,13 +328,10 @@ def analyze_frame_qc(idx, fps, alpha_f32, prev_alpha_f32, eff_a, border_mask, ov
     else:
         border_semi_ratio = 0.0
 
-    floating_blob_px = 0
+    floating_blob_px = floating_blob_px_v417 = 0
     border_fg = (border_mask & (eff_a > 0.30)).astype(np.uint8)
     if border_fg.any():
-        n_cc, _, stats, _ = cv2.connectedComponentsWithStats(border_fg, connectivity=8)
-        if n_cc > 1:
-            cc_areas = stats[1:, cv2.CC_STAT_AREA]
-            floating_blob_px = int(round(cc_areas[cc_areas < 400 * a2].sum() / a2))
+        floating_blob_px, floating_blob_px_v417 = measure_floating_blobs(border_fg, eff_a, alpha_f32, border_mask, k)
 
     pop_drop = 0.0
     if obj_pop_w > 0.9 and prev_ov_px is not None and prev_ov_px >= FRAME_QC_THRESHOLDS["min_pop_prev_px"]:
@@ -339,6 +378,8 @@ def analyze_frame_qc(idx, fps, alpha_f32, prev_alpha_f32, eff_a, border_mask, ov
         "border_semi_alpha_ratio": round(float(border_semi_ratio), 4),
         "border_hard_cut_px": int(border_hard_cut_px),
         "floating_blob_px": floating_blob_px,
+        "floating_blob_px_v417": floating_blob_px_v417,
+        "visible": bool(obj_pop_w > VISIBLE_POP_WEIGHT),
         "pop_overlap_px": int(ov_px),
         "pop_drop_ratio": round(float(pop_drop), 4),
         "pop_weight": round(float(obj_pop_w), 4),
@@ -469,7 +510,7 @@ def score_frame_12d(rec, profile=None):
         smooth_motion = _flow_confirms_smooth_motion(rec, v_th["max_flow_warp_mae"])
         if flow_mae is not None and flow_rel:
             if flow_mae > v_th["max_flow_warp_mae"]:
-                vetoes.append(f"veto_flow_flicker:{flow_mae:.2f}>{v_th['max_flow_warp_mae']}")
+                vetoes.append(f"veto_flow_flicker:{flow_mae:.3f}>{v_th['max_flow_warp_mae']}")
         elif not smooth_motion and rec["alpha_iou_prev"] < v_th["min_alpha_iou"]:
             vetoes.append(f"veto_alpha_flicker:{rec['alpha_iou_prev']:.2f}<{v_th['min_alpha_iou']}")
     if rec["border_active_px"] >= FRAME_QC_THRESHOLDS["min_border_active_px"] and \
@@ -506,6 +547,50 @@ def score_frame_12d(rec, profile=None):
     }
 
 
+def detect_pop_flicker(frame_records, ratio=0.6, min_px=300):
+    """
+    v4.18.0 (pure). Frames where the part over the frame blinks: its area falls below `ratio` x both neighbours (a
+    dip, the G02 tail at frames 55 / 59) or rises above both by the same factor (a one-frame spike). Only popped
+    frames count. pop_drop (v4.12) saw dips only when the previous frame had >= 3000 px and missed one-frame spikes.
+    Returns {frame: {"kind": "dip"|"spike", "px": int, "neighbours": [a, b], "depth": 0..1}}.
+    """
+    out = {}
+    n = len(frame_records)
+    for j in range(1, n - 1):
+        r = frame_records[j]
+        if r.get("pop_weight", 0.0) <= 0.9 or r.get("scene_cut"):
+            continue
+        a = int(frame_records[j - 1].get("pop_overlap_px", 0) or 0)
+        b = int(frame_records[j + 1].get("pop_overlap_px", 0) or 0)
+        c = int(r.get("pop_overlap_px", 0) or 0)
+        lo, hi = min(a, b), max(a, b)
+        if lo >= min_px and c < ratio * lo:
+            out[int(r["frame"])] = {"kind": "dip", "px": c, "neighbours": [a, b], "depth": round(1.0 - c / float(lo), 3)}
+        elif c >= min_px and c * ratio > hi and c - hi >= min_px:
+            out[int(r["frame"])] = {"kind": "spike", "px": c, "neighbours": [a, b],
+                                    "depth": round(1.0 - hi / float(max(1, c)), 3)}
+    return out
+
+
+def worst_window_score(frame_records, window=24):
+    """
+    v4.18.0 (pure). Lowest mean 12D score over any `window` consecutive frames in which the subject is drawn over the
+    frame. A 240-frame mean hides a 1.5 s break-down (S01: mean 9.15, yet frames 94-129 are unwatchable); the worst
+    one-second window does not. Falls back to all frames when nothing is popped.
+    Returns {"avg": float, "start_frame": int, "end_frame": int, "window": int} or None.
+    """
+    vis = [r for r in frame_records if r.get("pop_weight", 0.0) > VISIBLE_POP_WEIGHT and r.get("score_12d") is not None]
+    pool = vis if vis else [r for r in frame_records if r.get("score_12d") is not None]
+    if not pool:
+        return None
+    scores = np.array([float(r["score_12d"]) for r in pool], dtype=np.float64)
+    frames = [int(r["frame"]) for r in pool]
+    w = int(max(1, min(window, len(scores))))
+    sums = np.convolve(scores, np.ones(w), mode="valid") / w
+    i = int(np.argmin(sums))
+    return {"avg": round(float(sums[i]), 2), "start_frame": frames[i], "end_frame": frames[i + w - 1], "window": w}
+
+
 def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None, expected_frames=None):
     """
     Flag all suspect frames across 0..N-1 AND attach full 12-dimension S/A/B/C/D scorecard summary
@@ -518,6 +603,8 @@ def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None, expecte
     grade_counts = {"S": 0, "A": 0, "B": 0, "C": 0, "D": 0}
     all_scores = []
     biref_verified_count = 0
+    flicker = detect_pop_flicker(frame_records, ratio=th.get("max_pop_flicker_ratio", 0.6),
+                                 min_px=th.get("min_pop_flicker_px", 300))
 
     for rec in frame_records:
         if rec.get("birefnet_recall") is not None:
@@ -570,6 +657,11 @@ def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None, expecte
         if not scene_cut and rec["pop_drop_ratio"] > th["max_pop_drop_ratio"]:
             reasons.append("pop_drop")
             sev += rec["pop_drop_ratio"] - th["max_pop_drop_ratio"]
+        fl = flicker.get(rec["frame"])
+        if fl and not scene_cut:
+            reasons.append("pop_flicker")
+            sev += 0.5 + fl["depth"]
+            rec["pop_flicker"] = fl
         if sc_card["vetoes"]:
             sev += 1.0 * len(sc_card["vetoes"])
 
@@ -577,6 +669,7 @@ def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None, expecte
             suspects.append({
                 "frame": rec["frame"],
                 "time_sec": rec["time_sec"],
+                "visible": bool(rec.get("visible", rec.get("pop_weight", 0.0) > VISIBLE_POP_WEIGHT)),
                 "grade": sc_card["grade"],
                 "score_12d": sc_card["score"],
                 "reasons": reasons or ["low_12d_score"],
@@ -618,6 +711,12 @@ def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None, expecte
         "human_or_vlm_review_coverage": 0.0,
     }
 
+    visible_suspects = sorted(s_["frame"] for s_ in suspects if s_["visible"])
+    fps_est = 24
+    if len(frame_records) > 1 and frame_records[1].get("time_sec"):
+        fps_est = max(1, int(round(frame_records[1]["frame"] / float(frame_records[1]["time_sec"]))))
+    worst_window = worst_window_score(frame_records, window=fps_est)
+
     dim_averages = {}
     for dim_key in DEFAULT_DIMENSION_WEIGHTS:
         vals = [float(r["dimensions"][dim_key]) for r in frame_records if r.get("dimensions") and dim_key in r["dimensions"]]
@@ -643,6 +742,10 @@ def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None, expecte
         "veto_frame_count": sum(1 for r in frame_records if r.get("vetoes")),
         "suspect_count": len(suspects),
         "suspect_frames": sorted(s["frame"] for s in suspects),
+        "visible_suspect_count": len(visible_suspects),
+        "visible_suspect_frames": visible_suspects,
+        "pop_flicker_frames": sorted(flicker),
+        "worst_window": worst_window,
         "suspect_details": suspects_sorted,
         "thresholds": th,
         "frames": frame_records,
@@ -663,12 +766,18 @@ def evaluate_episode_quality_gate(frame_qc, thresholds=None):
 
     records = frame_qc.get("frames") or []
     grade_counts = frame_qc.get("grade_counts") or {}
-    residual_d = int(grade_counts.get("D", 0))
+    residual_d_all = int(grade_counts.get("D", 0))
+    # v4.18.0: frames whose matte is not drawn over the frame cannot show a matting error, so D / bad runs count only
+    # frames marked visible (records written before v4.18 carry no flag and all count, as before).
+    if records:
+        residual_d = sum(1 for r in records if r.get("grade") == "D" and r.get("visible", True))
+    else:
+        residual_d = residual_d_all
     active_pop_avg = float(frame_qc.get("active_pop_avg_score_12d", frame_qc.get("avg_score_12d", 0.0)))
 
     max_bad_run = cur_run = 0
     for r in records:
-        if r.get("grade") in ("C", "D"):
+        if r.get("grade") in ("C", "D") and r.get("visible", True):
             cur_run += 1
             if cur_run > max_bad_run:
                 max_bad_run = cur_run
@@ -683,7 +792,16 @@ def evaluate_episode_quality_gate(frame_qc, thresholds=None):
         if front_rec and tail_rec:
             tail_drift = round(max(0.0, float(np.mean(front_rec)) - float(np.mean(tail_rec))), 4)
 
+    worst = frame_qc.get("worst_window") or {}
+    worst_avg = worst.get("avg")
+    flicker_n = len(frame_qc.get("pop_flicker_frames") or [])
+
     reasons = []
+    if worst_avg is not None and "min_worst_window_avg" in th and worst_avg < float(th["min_worst_window_avg"]):
+        reasons.append(f"worst_1s_window:{worst_avg:.2f}<{float(th['min_worst_window_avg']):.2f}"
+                       f"@{worst.get('start_frame')}-{worst.get('end_frame')}")
+    if "max_pop_flicker_frames" in th and flicker_n > int(th["max_pop_flicker_frames"]):
+        reasons.append(f"pop_flicker_frames:{flicker_n}>{int(th['max_pop_flicker_frames'])}")
     if residual_d > int(th["max_residual_d_frames"]):
         reasons.append(f"residual_d_frames:{residual_d}>{int(th['max_residual_d_frames'])}")
     if active_pop_avg < float(th["min_active_pop_avg"]):
@@ -703,6 +821,9 @@ def evaluate_episode_quality_gate(frame_qc, thresholds=None):
             "active_pop_avg_score_12d": round(active_pop_avg, 2),
             "max_contiguous_bad_run": int(max_bad_run),
             "tail_recall_drift": tail_drift,
+            "residual_d_frames_incl_invisible": residual_d_all,
+            "worst_1s_window": worst or None,
+            "pop_flicker_frames": flicker_n,
         },
         "thresholds": th,
     }

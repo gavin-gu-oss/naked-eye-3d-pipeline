@@ -58,7 +58,17 @@ Channel rules are the same as for production. Modal comes first and Colab second
 | Pop start | inside the sample's window (G01–G03: 4.5–8.5 s) |
 | 12D average | ≥ 8.5 |
 | 12D average while popped out | ≥ 8.5 |
-| Suspect frames left after auto-repair | ≤ 12 |
+| Visible suspect frames left after auto-repair (v4.18.0) | ≤ 12 |
+| Worst 1 s window of popped frames (v4.18.0) | ≥ 8.0 |
+| Pop flicker frames — the part over the frame blinks off or on for one frame (v4.18.0) | ≤ 2 |
+
+v4.18.0 rule changes, after the first real run (v4.17.1, 2026-12-06):
+
+- A suspect counts only when the matte is drawn over the frame in that frame (`visible`). Before the pop, matting errors cannot be seen. In that run, 15 of G03's 21 suspects were in frames like this.
+- Whiskers and toe pads that a 0.3 threshold separates from the face or paw are no longer floating blobs. In that run, G01 and G02 each had 12–13 suspects for this reason alone.
+- When the contact guard moves the pop start earlier, the window is checked against the trigger time. The move is reported as a warning (`pop_moved_by_contact_guard`).
+- A pop that starts before 1.0 s gets the warning `no_build_up`. G01 pops from frame 0, so there is no break-out moment.
+- Results written before v4.18 have no visible count, so `check` falls back to the old remaining-suspect count for them.
 
 Against the baseline (same channel and GPU class):
 

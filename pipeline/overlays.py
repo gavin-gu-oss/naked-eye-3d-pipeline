@@ -617,6 +617,66 @@ def clean_border_alpha(eff_a, region, low=0.12, high=0.28):
     return out.astype(np.float32)
 
 
+OUTFRAME_ANCHOR_PX = 1500         # REF px of opaque subject inside the window that anchors an out-of-frame piece
+OUTFRAME_LINK_PX = 24             # REF px gap still counted as "attached" (whiskers, fur strands, a toe pad)
+OUTFRAME_HAZE_MAX_ALPHA = 0.6     # alpha below this, far from the opaque core, is treated as haze
+OUTFRAME_HAZE_R0_PX = 36          # REF px from the core where haze starts to fade
+OUTFRAME_HAZE_R1_PX = 72          # REF px from the core where haze is gone
+OUTFRAME_HAZE_MIN_CORE_PX = 800   # skip the haze rule when the subject has (almost) no opaque core
+
+
+def _ellipse(r):
+    r = max(1, int(r))
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+
+
+def anchored_outframe_keep(alpha_f32, region, k, anchor_px=OUTFRAME_ANCHOR_PX, link_px=OUTFRAME_LINK_PX, thr=0.3):
+    """
+    v4.18.0 (pure): bool map of subject pieces that may be drawn over the frame.
+    A piece is kept only when it is joined (allowing a `link_px` gap) to at least `anchor_px` REF px of opaque subject
+    inside the open window. A leg seen under the frame while the body above it is hidden behind leaves (S01), or a
+    stray patch the matting model left on the background, is not joined to anything in the window and is dropped:
+    drawn over the frame it would float on the canvas with no body. Pixels inside the window are always kept.
+    """
+    m = (alpha_f32 > thr).astype(np.uint8)
+    if not m.any():
+        return np.ones(alpha_f32.shape, dtype=bool)
+    md = cv2.dilate(m, _ellipse(round(link_px * k))) if link_px > 0 else m
+    n, lab = cv2.connectedComponents(md, connectivity=8)
+    inwin = (~region) & (alpha_f32 > 0.5)
+    cnt = np.bincount(lab[inwin], minlength=n)
+    ok = cnt >= anchor_px * k * k
+    ok[0] = False
+    return ok[lab] | ~region
+
+
+def outframe_haze_weight(alpha_f32, region, k, max_alpha=OUTFRAME_HAZE_MAX_ALPHA, r0=OUTFRAME_HAZE_R0_PX,
+                         r1=OUTFRAME_HAZE_R1_PX, min_core_px=OUTFRAME_HAZE_MIN_CORE_PX, core_thr=0.85):
+    """
+    v4.18.0 (pure): 0..1 weight that fades semi-transparent matte far from the opaque subject core, over the frame only.
+    Fur and whisker fringes sit within a few dozen px of the core and keep weight 1; a grey half-transparent sheet the
+    matting model smeared beside a fast head shake (G03 frame 171) lies further out and fades to 0.
+    """
+    w = np.ones(alpha_f32.shape, dtype=np.float32)
+    core = (alpha_f32 >= core_thr).astype(np.uint8)
+    if core.sum() < min_core_px * k * k:
+        return w
+    dist = cv2.distanceTransform(1 - core, cv2.DIST_L2, 5)
+    r0p, r1p = r0 * k, max(r0 * k + 1.0, r1 * k)
+    fade = np.clip((r1p - dist) / (r1p - r0p), 0.0, 1.0).astype(np.float32)
+    haze = region & (alpha_f32 < max_alpha)
+    w[haze] = fade[haze]
+    return w
+
+
+def outframe_gate(alpha_f32, region, k, haze=True, **kw):
+    """v4.18.0 (pure): combined out-of-frame gate (anchor x haze), float32 0..1; 1 everywhere inside the window."""
+    g = anchored_outframe_keep(alpha_f32, region, k, **kw).astype(np.float32)
+    if haze:
+        g *= outframe_haze_weight(alpha_f32, region, k)
+    return g
+
+
 FOCUS_PULL_DEFAULT = 0.6          # [focus_pull] 0 = off, 1 = strongest; scaled by the eased pop weight per frame
 FOCUS_PULL_SIGMA_MAX = 5.0        # REF px (1080-wide) when focus_pull * pop == 1; scaled to the canvas
 FOCUS_PULL_DIM_MAX = 0.10         # background brightness reduction when focus_pull * pop == 1
@@ -679,7 +739,8 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
                        border_alpha_gate=True, border_alpha_low=0.12, border_alpha_high=0.28,
                        decontam_min_alpha=0.25, focus_pull=0.0, focus_weight=None,
                        return_background=False, parallax=0.0, parallax_weight=None, depth_map=None,
-                       light_wrap_strength=0.0, motion_px=None, shutter=None, recoil=0.0, info=None):
+                       light_wrap_strength=0.0, motion_px=None, shutter=None, recoil=0.0, info=None,
+                       outframe_anchor=False, outframe_haze=False):
     """
     3-layer RGBA compositing with v4.10.0 8-scheme overlays, dual-layer physical shadow,
     border alpha clean gate (prevents hazy leaks in black bars), and optional localized pop_region_mask.
@@ -726,6 +787,21 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
         eff_a = np.clip(eff_a * pop_region_mask, 0.0, 1.0).astype(np.float32)
 
     region = Fa > 1e-3
+    gate_info = None
+    if outframe_anchor or outframe_haze:
+        # v4.18.0: drop pieces over the frame that are not joined to the subject in the window, fade far haze.
+        # The gate comes from the sharp matte and is motion-blurred like the matte, so blurred paws keep their streak.
+        if outframe_anchor:
+            gate = outframe_gate(alpha_f32, region, k, haze=outframe_haze)
+        else:
+            gate = outframe_haze_weight(alpha_f32, region, k)
+        if motion_px is not None:
+            sh = _cues.MOTION_SHUTTER_DEFAULT if shutter is None else float(shutter)
+            gate = np.maximum(gate, _cues.motion_blur_alpha(gate, (motion_px[0] * k, motion_px[1] * k), sh,
+                                                             _cues.MATTE_INTRINSIC_SOFTNESS_REF * k))
+        before = eff_a
+        eff_a = (eff_a * np.where(region, gate, 1.0)).astype(np.float32)
+        gate_info = {"removed_px": int(round(float(np.sum((before > 0.5) & (eff_a <= 0.5) & region)) / (k * k)))}
     if border_alpha_gate:
         eff_a = clean_border_alpha(eff_a, region, low=border_alpha_low, high=border_alpha_high)
 
@@ -775,6 +851,7 @@ def composite_depth_3d(frame_bgr, alpha_f32, depth_f32, tech, z_thresh, window_r
         info["border_mask"] = border_mask
         info["recoil_scale"] = round(recoil_scale, 5)
         info["parallax_amount"] = round(px_amt, 4)
+        info["outframe_gate"] = gate_info
     res = (out, border_overlap_ratio, eff_a)
     if return_overlap_px:
         res = res + (overlap_px,)

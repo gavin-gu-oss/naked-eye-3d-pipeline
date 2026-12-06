@@ -148,6 +148,7 @@ from pipeline.overlays import (  # noqa: E402
     G1_WINDOW,
     M1_WINDOW,
     TP_WINDOW,
+    anchored_outframe_keep,
     apply_dual_layer_shadow,
     build_pop_region_mask,
     build_static_overlay,
@@ -1171,6 +1172,9 @@ def resolve_episode_spec(ep, fdir, cli_source_override=None):
         "parallax": float(np.clip(float(cfg.get("parallax", PARALLAX_DEFAULT)), 0.0, 1.0)),
         "light_wrap": float(np.clip(float(cfg.get("light_wrap", LIGHT_WRAP_DEFAULT)), 0.0, 1.0)),
         "motion_matte": bool(cfg.get("motion_matte", True)),
+        "outframe_anchor": bool(cfg.get("outframe_anchor", True)),
+        "outframe_haze": bool(cfg.get("outframe_haze", True)),
+        "border_temporal_median": bool(cfg.get("border_temporal_median", True)),
         "shutter": float(np.clip(float(cfg.get("shutter", MOTION_SHUTTER_DEFAULT)), 0.0, 1.0)),
         "frame_recoil": float(np.clip(float(cfg.get("frame_recoil", FRAME_RECOIL_DEFAULT)), 0.0, 1.0)),
         "edge_refine": _validated_edge_refine(cfg.get("edge_refine", "auto"), ep),
@@ -2434,14 +2438,23 @@ def measure_subject_depth(matte_iter, depths_norm, n_frames, percentile=None):
     return z
 
 
-def subject_border_overlap(matte, border_mask, s=4):
-    """Per-frame subject pixels inside the virtual-frame area (before compositing), quarter resolution."""
+def subject_border_overlap(matte, border_mask, s=4, anchored=False):
+    """
+    Per-frame subject pixels inside the virtual-frame area (before compositing), quarter resolution.
+    v4.18.0 anchored=True counts only pieces joined to the subject inside the window (same rule as the composite's
+    out-of-frame gate), so a leg seen under the frame while the body is hidden no longer counts as "touching the frame"
+    and cannot pull the pop start forward through the contact guard (S01: 147 -> 90).
+    """
     bm = cv2.resize(border_mask.astype(np.uint8), (TARGET_W // s, TARGET_H // s), interpolation=cv2.INTER_NEAREST) > 0
+    k_small = (TARGET_W // s) / float(REF_W)
     out = np.zeros(len(matte), dtype=np.int64)
     for i in range(len(matte)):
         fr_u8 = matte.frame_u8(i) if hasattr(matte, "frame_u8") else matte.frames[i]
         small = cv2.resize(fr_u8, (TARGET_W // s, TARGET_H // s), interpolation=cv2.INTER_AREA)
-        out[i] = to_ref_px(int(np.sum((small > 127) & bm)) * s * s)
+        hit = (small > 127) & bm
+        if anchored and hit.any():
+            hit &= anchored_outframe_keep(small.astype(np.float32) / 255.0, bm, k_small)
+        out[i] = to_ref_px(int(np.sum(hit)) * s * s)
     return out
 
 
@@ -3079,6 +3092,53 @@ def _exec_stage4(job, s1, s3, matte_src=None):
     return data, False
 
 
+class BorderTemporalMatteSource:
+    """
+    v4.18.0: O(1)-RAM matte wrapper that takes the per-pixel median of frames i-1, i, i+1 over the frame (border) area
+    only. A part that sticks out for one frame and vanishes the next (G02 frames 54-59: the tail over the frame on, off,
+    on, off) is the most visible flicker in a pop-out, because the canvas around it is flat. Pixels inside the open
+    window are returned unchanged, so matting detail there is untouched. The first and last frame use their one
+    neighbour twice.
+    """
+
+    def __init__(self, base_matte, border_mask):
+        self.base = base_matte
+        self.kind = getattr(base_matte, "kind", "matte")
+        self.info = dict(getattr(base_matte, "info", {}) or {})
+        self.info["border_temporal_median"] = True
+        self.border = border_mask.astype(bool)
+        self._cache = {}
+
+    def __len__(self):
+        return len(self.base)
+
+    def _raw(self, i):
+        if i not in self._cache:
+            if len(self._cache) > 6:
+                self._cache.pop(next(iter(self._cache)))
+            self._cache[i] = self.base.frame_u8(i)
+        return self._cache[i]
+
+    def frame_u8(self, i):
+        n = len(self.base)
+        cur = self._raw(i)
+        if n < 3 or cur.shape != self.border.shape:
+            return cur
+        a = self._raw(max(0, i - 1) if i > 0 else 1)
+        b = self._raw(min(n - 1, i + 1) if i < n - 1 else n - 2)
+        med = np.maximum(np.minimum(a, b), np.minimum(np.maximum(a, b), cur))
+        out = cur.copy()
+        out[self.border] = med[self.border]
+        return out
+
+    def alpha(self, i):
+        return self.frame_u8(i).astype(np.float32) / 255.0
+
+    def __iter__(self):
+        for i in range(len(self.base)):
+            yield self.alpha(i)
+
+
 class _OverlayMatteSource:
     """Thin O(1)-RAM wrapper returning accepted repaired alpha PNG if present, otherwise base matte."""
 
@@ -3233,7 +3293,11 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
         if s35.get("ref_pha_dir") and os.path.isdir(s35["ref_pha_dir"]):
             ref_pha_dir = s35["ref_pha_dir"]
 
-    overlap_pre = subject_border_overlap(matte, border_mask)
+    if spec.get("border_temporal_median", True):
+        matte = BorderTemporalMatteSource(matte, border_mask)
+    outframe_anchor = bool(spec.get("outframe_anchor", True))
+    outframe_haze = bool(spec.get("outframe_haze", True))
+    overlap_pre = subject_border_overlap(matte, border_mask, anchored=outframe_anchor)
     z_med = z_p90 = None
     skip_depth_s5, _ = should_skip_depth_stage(spec, profile)
     if not skip_depth_s5 and s4 and os.path.isfile(s4.get("depth_json", "")):
@@ -3268,7 +3332,8 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                 "depth_map": (np.asarray(depth_small[i], np.float32) if depth_small is not None else None),
                 "light_wrap_strength": light_wrap_strength,
                 "motion_px": (tuple(float(x) for x in motion_track[i]) if spec.get("motion_matte", True) else None),
-                "shutter": shutter, "recoil": float(recoil_sched[i])}
+                "shutter": shutter, "recoil": float(recoil_sched[i]),
+                "outframe_anchor": outframe_anchor, "outframe_haze": outframe_haze}
 
     cues_info = {"parallax": parallax_strength, "parallax_depth_weighted": depth_small is not None,
                  "light_wrap": light_wrap_strength, "motion_matte": bool(spec.get("motion_matte", True)),
@@ -3276,7 +3341,9 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                  "recoil_peak": round(float(recoil_sched.max()) if len(recoil_sched) else 0.0, 3),
                  "max_subject_speed_ref_px": round(float(np.hypot(motion_track[:, 0], motion_track[:, 1]).max())
                                                    if len(motion_track) else 0.0, 1),
-                 "sound_effects": False}
+                 "sound_effects": False,
+                 "outframe_anchor": outframe_anchor, "outframe_haze": outframe_haze,
+                 "border_temporal_median": bool(spec.get("border_temporal_median", True))}
     print(f"[PROOF][CUES] {ep}: {cues_info}", flush=True)
     edge_info = {"mode": spec.get("edge_refine", "auto"), "active": False}
     print(f"[PROOF][FOCUS-PULL] strength={focus_strength:.2f} peak={float(focus_sched.max()) if len(focus_sched) else 0:.2f}",
@@ -3468,6 +3535,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                     birefnet_metrics=b_metrics, open_window_mask=open_window_mask,
                     flow_reliable=fw_reliable, scene_cut=fw_scene_cut, focus_ref_bgr=focus_ref,
                 )
+                rec["outframe_gate_removed_px"] = int((c_info.get("outframe_gate") or {}).get("removed_px", 0))
                 qc_recs.append(rec)
                 thumbs.append(cv2.resize(comp, (REVIEW_THUMB_W, REVIEW_THUMB_H), interpolation=cv2.INTER_AREA))
                 ov_frames.append(ov_px)
@@ -3972,6 +4040,10 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
         "initial_suspect_frames": initial_score_snapshot["suspect_count"],
         "repaired_accepted_frames": len(auto_repair_summary["accepted_frames"]),
         "remaining_suspect_frames": frame_qc["suspect_count"],
+        "visible_suspect_frames": frame_qc.get("visible_suspect_count"),
+        "visible_suspect_frame_list": frame_qc.get("visible_suspect_frames"),
+        "pop_flicker_frames": frame_qc.get("pop_flicker_frames"),
+        "worst_window": frame_qc.get("worst_window"),
         "rollback_by_round": auto_repair_summary["rollback_by_round"],
         "initial_score": initial_score_snapshot,
         "final_score": {

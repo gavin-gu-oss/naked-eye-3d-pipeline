@@ -5,7 +5,20 @@
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/gavin-gu-oss/naked-eye-3d-pipeline/blob/main/notebooks/OutFrame_GG_Colab_Runner.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU post-production pipeline (**OutFrame-GG v4.17.1 — golden-sample regression bench, 720p analysis, SeedVR2 base plate, 1080p edge refinement, break-out depth cues, parametric frame engine with platform safe zones, three-platform render channels**). It is subject-agnostic: any animal or object that can be matted can break out of the frame. See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU post-production pipeline (**OutFrame-GG v4.18.0 — out-of-frame anchor gate and viewer-visible QC, golden-sample regression bench, 720p analysis, SeedVR2 base plate, 1080p edge refinement, break-out depth cues, parametric frame engine with platform safe zones, three-platform render channels**). It is subject-agnostic: any animal or object that can be matted can break out of the frame. See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+
+## What's New in OutFrame-GG v4.18.0 (2026-12-06)
+
+- **Nothing floats over the frame any more**: a piece of the subject is drawn over the frame only when it is joined to the subject inside the window. The gate allows a 24 REF px gap, so whiskers, fur strands and toe pads stay. In S01, a leg seen under the frame while the body was hidden by leaves floated on the canvas for 1.5 s; the contact guard now uses the same rule, so that leg no longer pulls the pop start forward. In a replay on the real S01 matte, the pop start moves from 3.75 s to 4.625 s.
+- **Far half-transparent haze over the frame fades out**. This fixes the grey sheet beside a fast head shake in G03 frame 171.
+- **Three-frame median of the matte over the frame only**. In G02, the tail over the frame blinked on and off and on at the break-out moment; that no longer happens.
+- **QC counts what a viewer can see**:
+  - suspects only in frames where the matte is drawn over the frame;
+  - floating blobs no longer include whiskers or attached pads;
+  - pop flicker (one-frame dips and spikes) is detected;
+  - a worst 1-second window replaces reliance on the 240-frame mean.
+  
+  Both the quality gate and the golden bench use these. All three render fixes are on by default; set `outframe_anchor`, `outframe_haze` or `border_temporal_median` to `false` in `outframe_config` to turn one off.
 
 ## What's New in OutFrame-GG v4.17.1 (2026-12-06)
 
