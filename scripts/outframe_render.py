@@ -108,6 +108,7 @@ from pipeline.config import (  # noqa: E402
 )
 from pipeline.delivery import (  # noqa: E402
     BGM_GAIN_DB,
+    BGM_ENDING_DUCK_DB,
     COVER_H,
     COVER_H_DELIVERY,
     COVER_OFFSETS,
@@ -4073,7 +4074,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
         "matte": working_matte.info,
         "audio": {"source_audio": probe["has_audio"], "bgm": os.path.basename(bgm_path) if bgm_path else None,
                   "bgm_sha256": sha256_file(bgm_path) if bgm_path and os.path.exists(bgm_path) else None,
-                  "bgm_gain_db": BGM_GAIN_DB, "loudnorm_enabled": loudnorm_on, "target_lufs": target_lufs,
+                  "bgm_gain_db": BGM_GAIN_DB, "bgm_ending_duck_db": BGM_ENDING_DUCK_DB, "loudnorm_enabled": loudnorm_on, "target_lufs": target_lufs,
                   "limiter_db": LIMITER_DB, "limiter_auto_level": False},
         "cover_candidates": cover_cand_meta,
         "qc": qc_report,

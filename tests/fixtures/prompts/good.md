@@ -8,4 +8,4 @@ Start directly from the locked first frame 3D-29-首帧.jpg. Single unbroken 10.
 
 [7.6–10.0s] It slowly tilts its head and gives one slow blink at the viewer, staying still near the lens.
 
-Audio: quiet real courtyard ambience and soft paw steps only. STRICTLY NO background music, NO vocals.
+Audio: quiet real courtyard ambience and soft paw steps; from 6.5s close, soft kitten breathing; from 7.6s gentle, steady purring close to the mic. STRICTLY NO background music, NO vocals.

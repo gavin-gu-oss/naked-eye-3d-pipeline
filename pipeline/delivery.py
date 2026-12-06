@@ -11,6 +11,11 @@ import numpy as np
 from .config import DELIVERY_H, DELIVERY_W, REF_W, TARGET_H, TARGET_W
 
 BGM_GAIN_DB = -15.0
+# v4.24 吸猫收尾 (顾朋 2026-12-07): from 7.4 s (2.6 s before the end of a 10 s clip) the BGM ramps down a further
+# 10 dB over 0.4 s, so the kitten's close breathing and purring carry the ending.
+BGM_ENDING_DUCK_DB = -10.0
+BGM_DUCK_LEAD_SEC = 2.6
+BGM_DUCK_RAMP_SEC = 0.4
 TARGET_LUFS = -16.0
 TARGET_LRA = 11.0
 TARGET_TP_DB = -2.0
@@ -56,6 +61,12 @@ def pick_bgm_track(bgm_dir, ep, ep_seed):
     return tracks[ep_seed % len(tracks)] if tracks else None
 
 
+def bgm_duck_window(dur_sec):
+    """(start, end) seconds of the BGM ramp-down for the 吸猫 ending."""
+    t0 = round(max(0.0, float(dur_sec) - BGM_DUCK_LEAD_SEC), 3)
+    return t0, round(t0 + BGM_DUCK_RAMP_SEC, 3)
+
+
 def build_audio_args(source_path, has_source_audio, bgm_path, dur_sec, loudnorm=True, target_lufs=TARGET_LUFS):
     """Unified -16 LUFS loudnorm + -3 dB hard limiter (auto-level off), stereo 48 kHz, exact duration."""
     D = f"{dur_sec:.6f}"
@@ -75,7 +86,11 @@ def build_audio_args(source_path, has_source_audio, bgm_path, dur_sec, loudnorm=
     if bgm_path:
         inputs += ["-stream_loop", "-1", "-i", bgm_path]
         fade_st = max(0.0, dur_sec - 0.5)
-        chains.append(f"[{idx}:a]{fmt},atrim=0:{D},asetpts=PTS-STARTPTS,volume={BGM_GAIN_DB}dB,"
+        t0, t1 = bgm_duck_window(dur_sec)
+        g = 10.0 ** (BGM_ENDING_DUCK_DB / 20.0)
+        duck = (f"volume='if(lt(t,{t0}),1,if(lt(t,{t1}),1-{1 - g:.6f}*(t-{t0})/{t1 - t0:.3f},{g:.6f}))'"
+                f":eval=frame")
+        chains.append(f"[{idx}:a]{fmt},atrim=0:{D},asetpts=PTS-STARTPTS,volume={BGM_GAIN_DB}dB,{duck},"
                       f"afade=t=in:st=0:d=0.15,afade=t=out:st={fade_st:.6f}:d=0.5,{fit}[bgm]")
         bgm_lbl, idx = "[bgm]", idx + 1
     if src_lbl and bgm_lbl:
