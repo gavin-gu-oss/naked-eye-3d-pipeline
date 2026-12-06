@@ -462,6 +462,40 @@ def series_tech(ep):
     return SERIES_TECH_PATTERN[int(m.group(1)) % len(SERIES_TECH_PATTERN)]
 
 
+# v4.23 (2026-12-07, 顾朋 chose 方案③): two leads carry ~80% of the series, guests ~20%. 橘白虎斑 is the main guest
+# (the No. 3 cat, 顾朋 00:10): it takes every other guest slot; 布偶 and 金渐层 share the rest. Like the frame, the cat
+# is fixed by the last digit, so neighbours never share a cat.
+SERIES_LEADS = ("三花猫", "黑白奶牛猫")
+SERIES_GUESTS = ("橘白虎斑猫", "海豹双色布偶猫", "英短金渐层")
+SERIES_GUEST_CYCLE = ("英短金渐层", "橘白虎斑猫", "海豹双色布偶猫", "橘白虎斑猫")   # index = (episode number // 5) % 4
+SERIES_CAST_PATTERN = ("黑白奶牛猫", "三花猫", "guest", "黑白奶牛猫", "三花猫",
+                       "黑白奶牛猫", "三花猫", "guest", "黑白奶牛猫", "三花猫")   # slot = episode number % 10
+
+
+def _ep_number(ep):
+    m = re.search(r"(\d+)$", str(ep))
+    if not m:
+        raise ValueError(f"not a series episode: {ep}")
+    return int(m.group(1))
+
+
+def series_cast(ep):
+    """Breed name (public name, V4.2 cast) of a series episode under SERIES_CAST_PATTERN."""
+    n = _ep_number(ep)
+    who = SERIES_CAST_PATTERN[n % len(SERIES_CAST_PATTERN)]
+    return SERIES_GUEST_CYCLE[(n // 5) % len(SERIES_GUEST_CYCLE)] if who == "guest" else who
+
+
+def series_plan(first, last):
+    """[(episode, cat, frame)] from `first` to `last` inclusive; protected episodes are refused."""
+    a, b = _ep_number(first), _ep_number(last)
+    eps = [f"3D-{n:02d}" for n in range(a, b + 1)]
+    bad = [e for e in eps if e in PROTECTED_EPISODES]
+    if bad or a > b:
+        raise ValueError(f"cannot plan {first}..{last}: protected or empty range {bad}")
+    return [(e, series_cast(e), series_tech(e)) for e in eps]
+
+
 def golden_folder_names():
     """Folder names of the golden samples (golden/golden_samples.json `drive_folder`), the only users of KNOWN_PRESETS."""
     p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "golden", "golden_samples.json")

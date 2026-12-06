@@ -43,6 +43,7 @@ Run the commands in this order. Each one reads and updates `<batch>/_batch/statu
 
 ```bash
 B="/path/to/小红书视频工作流/裸眼3D大系列-第二批"
+python3 scripts/batch.py plan 3D-04 3D-10                # cat + frame per episode, and the sentence for Gemini
 python3 scripts/batch.py import-gemini "$B" "$B/_batch/gemini-回复-<date>.md"   # episode folders + prompt + caption
 #   Muse saves each first frame as 3D-XX-首帧.jpg (then -v2, -v3)
 python3 scripts/batch.py check-frames  "$B"          # -> _batch/首帧预检.jpg (one tile per episode, verdict on top)
@@ -64,7 +65,7 @@ Rules the tools enforce:
 - **No downgrade**: a failed render is reported as failed — no GPU swap, no lower resolution, no skipped QC.
 - **Protected episodes** (`3D-01`, `3D-02`, `3D-03` — the three kept finished episodes) are never submitted, and `import-gemini` refuses to write them.
 - **Frame template (猫咪出圈 series, v4.22)**: F1 50% / A 30% / TP 20%, fixed by the episode number's last digit (`pipeline.config.SERIES_TECH_PATTERN`: 0 F1, 1 A, 2 F1, 3 TP, 4 F1, 5 A, 6 F1, 7 TP, 8 F1, 9 A), so every ten episodes hit the mix exactly and neighbours never share a frame. An episode's own `outframe_config.json` `tech` wins. The first-batch per-episode presets (`KNOWN_PRESETS`) apply only to the golden-sample folders. `check-clips` uses each episode's frame unless `--tech` is given.
-- **Cast**: only the V4.2 cats of the 小红书运营总规范; 顾朋 names the cats of each batch, Muse uploads their character cards to Gemini, and the brief carries each breed's verbatim lock phrase. Prompts follow the V5.1 skeleton (positive description, no frame names, a final `Avoid:` line, which the prompt gate reads as a negation).
+- **Cast (猫咪出圈, v4.23)**: leads 三花猫 and 黑白奶牛猫 (4 + 4 of every ten), guests 2 of ten — 橘白虎斑猫 the main guest (every other guest slot), 海豹双色布偶猫 and 英短金渐层 sharing the rest — fixed by the episode number (`series_cast`, `SERIES_CAST_PATTERN`, `SERIES_GUEST_CYCLE`). `batch.py plan 3D-04 3D-10` prints cat and frame per episode plus the sentence for Gemini; `import-gemini` refuses a block whose breed differs (`--any-cast` when 顾朋 changed it). Muse uploads the character cards to Gemini, and the brief carries each breed's verbatim lock phrase. Prompts follow the V5.1 skeleton (positive description, no frame names, a final `Avoid:` line, which the prompt gate reads as a negation).
 
 What each gate checks (all thresholds in `pipeline/rules_3d.py`; calibration notes in `docs/calibration/2026-12-v420-preflight.md`):
 

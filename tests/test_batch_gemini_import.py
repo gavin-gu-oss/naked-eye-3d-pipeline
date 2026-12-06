@@ -7,7 +7,7 @@ from pipeline.gemini_import import parse_reply, write_episodes
 
 REPLY = """好的，下面是 3D-04 到 3D-05。
 
-=== 3D-04 | 布偶猫 | 雨后石板巷 ===
+=== 3D-04 | 三花猫 | 雨后石板巷 ===
 --- 视频提示词 ---
 Start directly from the locked first frame 3D-04-首帧.jpg.
 [0.0–2.8s] The cat sniffs a puddle.
@@ -15,7 +15,7 @@ Start directly from the locked first frame 3D-04-首帧.jpg.
 标题：雨后的小巷
 #裸眼3D
 
-=== 3D-05 | 柴犬 | 秋日木栈道 ===
+=== 3D-05 | 黑白奶牛猫 | 秋日木栈道 ===
 --- 视频提示词 ---
 Start directly from the locked first frame 3D-05-首帧.jpg.
 --- 小红书发布文案 ---
@@ -29,7 +29,7 @@ def test_parse_reply_splits_episodes():
     items = parse_reply(REPLY)
     assert [i["ep"] for i in items] == ["3D-04", "3D-05"]
     a = items[0]
-    assert a["subject"] == "布偶猫" and a["scene"] == "雨后石板巷"
+    assert a["subject"] == "三花猫" and a["scene"] == "雨后石板巷"
     assert a["prompt"].startswith("Start directly from the locked first frame 3D-04-首帧.jpg.")
     assert a["prompt"].rstrip().endswith("sniffs a puddle.")
     assert a["caption"].startswith("标题：雨后的小巷") and "以上" not in items[1]["caption"]
@@ -42,20 +42,19 @@ def test_parse_reply_rejects_missing_section():
 
 def test_write_episodes_creates_folders_and_files(tmp_path):
     written = write_episodes(str(tmp_path), parse_reply(REPLY))
-    d = tmp_path / "3D-04-布偶猫"
+    d = tmp_path / "3D-04-三花猫"
     assert (d / "3D-04-视频提示词.md").read_text(encoding="utf-8").startswith("Start directly")
     assert (d / "3D-04-小红书发布文案.md").exists()
     assert sorted(written) == ["3D-04", "3D-05"]
 
 
 def test_write_episodes_updates_existing_folder_for_regeneration(tmp_path):
-    old = tmp_path / "3D-04-布偶猫"
+    old = tmp_path / "3D-04-三花猫"
     old.mkdir()
     (old / "3D-04-视频提示词.md").write_text("old", encoding="utf-8")
     items = [i for i in parse_reply(REPLY) if i["ep"] == "3D-04"]
-    items[0]["subject"] = "别的名字"
     write_episodes(str(tmp_path), items)
-    assert sorted(os.listdir(tmp_path)) == ["3D-04-布偶猫"]           # same episode, same folder
+    assert sorted(os.listdir(tmp_path)) == ["3D-04-三花猫"]           # same episode, same folder
     assert (old / "3D-04-视频提示词.md").read_text(encoding="utf-8").startswith("Start directly")
 
 

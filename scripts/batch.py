@@ -170,6 +170,17 @@ def cmd_check_prompts(args):
     return 0
 
 
+def cmd_plan(args):
+    from pipeline.config import SERIES_NAME, series_plan
+    plan = series_plan(args.first, args.last)
+    print(f"{SERIES_NAME} {args.first}..{args.last}: episode | cat | frame")
+    for ep, cat, tech in plan:
+        print(f"{ep} | {cat} | {tech}")
+    print()
+    print(f"本次：{args.first} 到 {args.last}，出场猫依次为：{'、'.join(c for _, c, _ in plan)}。按任务书生产。")
+    return 0
+
+
 def cmd_import_gemini(args):
     from pipeline.gemini_import import parse_reply, write_episodes
     with open(args.reply, "r", encoding="utf-8") as f:
@@ -177,7 +188,13 @@ def cmd_import_gemini(args):
     if not items:
         print("import-gemini: no '=== 3D-XX | subject | scene ===' blocks found")
         return 1
-    for ep in write_episodes(args.batch_dir, items):
+    try:
+        written = write_episodes(args.batch_dir, items, check_cast=not args.any_cast)
+    except ValueError as exc:
+        print(f"import-gemini: REFUSED — {exc}. Ask Gemini to redo these episodes with the planned cat "
+              f"(see `batch.py plan`), or pass --any-cast if 顾朋 changed the cast himself.")
+        return 1
+    for ep in written:
         it = next(i for i in items if i["ep"] == ep)
         print(f"{ep}: {it['subject']} / {it['scene']} — prompt and caption written; save the first frame as "
               f"{ep}-首帧.jpg (or the next -vN)")
@@ -376,9 +393,13 @@ def build_parser():
 
     common(sub.add_parser("check-frames", help="first-frame preflight"), models=True)
     common(sub.add_parser("check-prompts", help="Block A prompt checks"))
+    p = sub.add_parser("plan", help="series cast and frame for a range of episodes, plus the sentence for Gemini")
+    p.add_argument("first")
+    p.add_argument("last")
     p = sub.add_parser("import-gemini", help="split Gemini's saved reply into episode folders (prompt + caption)")
     p.add_argument("batch_dir")
     p.add_argument("reply")
+    p.add_argument("--any-cast", action="store_true", help="skip the series cast check (only when 顾朋 changed it)")
     p = sub.add_parser("approve", help="approve episodes (named, or --auto: every episode with no FAIL)")
     p.add_argument("batch_dir")
     p.add_argument("ep", nargs="*")
@@ -410,6 +431,7 @@ def build_parser():
 COMMANDS = {
     "check-frames": cmd_check_frames,
     "check-prompts": cmd_check_prompts,
+    "plan": cmd_plan,
     "import-gemini": cmd_import_gemini,
     "approve": cmd_approve,
     "check-clips": cmd_check_clips,
