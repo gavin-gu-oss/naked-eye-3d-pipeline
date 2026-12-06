@@ -171,7 +171,10 @@ from pipeline.qc import (  # noqa: E402
     OpticalFlowEngine,
     analyze_frame_qc,
     build_all_frame_review_sheets,
+    delivery_frame_stats,
     evaluate_episode_quality_gate,
+    repair_creates_pop_flicker,
+    summarize_delivery_qc,
     export_suspect_triptych,
     render_qc_summary_card,
     score_frame_12d,
@@ -794,6 +797,12 @@ def ensure_dependencies(matting_engine="matanyone2"):
         url = f"https://huggingface.co/{PINNED_DEPS['vda_hf']}/resolve/{PINNED_DEPS['vda_hf_rev']}/video_depth_anything_vits.pth"
         print("[INFO] Downloading Video-Depth-Anything-Small weights...", flush=True)
         urllib.request.urlretrieve(url, vda_ckpt)
+    if PINNED_DEPS.get("vda_sha256"):
+        ok, actual = verify_file_sha256(vda_ckpt, PINNED_DEPS["vda_sha256"])
+        if not ok:
+            os.remove(vda_ckpt)
+            raise RuntimeError(f"[MODEL-LOCK] Video-Depth-Anything weights sha256 {actual} != locked "
+                               f"{PINNED_DEPS['vda_sha256']}; deleted the file, check models/model_lock.json")
 
 
 # =========================================================================================================
@@ -2874,6 +2883,29 @@ def _exec_stage1(job):
     return data, False
 
 
+def stage1b_cache_usable(cached, spec):
+    """
+    v4.19.0: a cached base plate is reused only if it was made by the SeedVR2 tier this GPU would pick now, so a plate
+    made by 7b on one host is never mixed into a 3b run on another (the cache key says only "auto"). Without a CUDA
+    GPU (CPU patch runs) any cached plate is used, as before.
+    """
+    if not cached or not os.path.isfile(cached.get("base_video", "")):
+        return False
+    used = ((cached.get("base_info") or {}).get("tier"))
+    if not used or not _cuda_available_quiet():
+        return True
+    try:
+        want = pick_seedvr2_tier(_gpu_vram_gb(), spec.get("sr_model", "auto"),
+                                 low_vram_approved=os.environ.get("OUTFRAME_ALLOW_T4", "0") == "1")
+    except Exception:
+        return True
+    if want != used:
+        print(f"[WARN][CACHE] {spec.get('episode')} stage1b plate was made by SeedVR2 {used}; this GPU uses {want}: "
+              f"re-running Stage 1b.", flush=True)
+        return False
+    return True
+
+
 def _exec_stage1b(job):
     """v4.14.0 Stage 1b: 1080x1920 base plate for the final layered composite (Real-ESRGAN only if the source is smaller)."""
     cache_dir = job["cache_dir"]
@@ -2881,7 +2913,7 @@ def _exec_stage1b(job):
     probe = spec["probe"]
     key = job["cache_keys"]["stage1b"]
     cached = _read_stage_done(cache_dir, "stage1b", key)
-    if cached and os.path.isfile(cached.get("base_video", "")):
+    if stage1b_cache_usable(cached, spec):
         print(f"[PROOF][CACHE-HIT] {spec['episode']} stage1b -> {os.path.basename(cached['base_video'])}", flush=True)
         return cached, True
     mode_1b = base_plate_mode(spec)
@@ -3134,6 +3166,10 @@ class BorderTemporalMatteSource:
     def alpha(self, i):
         return self.frame_u8(i).astype(np.float32) / 255.0
 
+    def has_override(self, i):
+        """v4.19.0: pass auto-repair overrides through, so a re-wrapped repaired matte keeps its per-frame flags."""
+        return bool(hasattr(self.base, "has_override") and self.base.has_override(i))
+
     def __iter__(self):
         for i in range(len(self.base)):
             yield self.alpha(i)
@@ -3373,6 +3409,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
     biref_cache = {}
 
     stab_holder = {"last": None}
+    delivery_qc_holder = {"stats": None}
     cover_hi_frames = {}
     last_layers = {}
 
@@ -3405,6 +3442,9 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
         cap_b = cv2.VideoCapture(base_plate["base_video"])
         proc_d = subprocess.Popen(ff_cmd, stdin=subprocess.PIPE)
         kept, n_written = {}, 0
+        region_hi = ov_hi["Fa"] > 1e-3
+        k_hi = DELIVERY_W / float(REF_W)
+        d_stats = []
         try:
             for i in range(n_frames):
                 ok_b, base = cap_b.read()
@@ -3424,11 +3464,14 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                     a_hi = guided_upsample_alpha(load_alpha16(os.path.join(layers_dir, f"{i:05d}.png")), base)
                     if refiner is not None:
                         a_hi = refiner(base, a_hi, motion_px=tuple(float(x) for x in motion_track[i]))
-                    comp_hi = composite_depth_3d(
+                    res_hi = composite_depth_3d(
                         base, a_hi, None, tech, z_thresh, border_mask=bm_hi, obj_pop_weight=prm["pop_w"],
                         overlay=ov_hi, linear=spec["composite_linear"], pop_region_mask=prm_hi,
                         shadow_dir=shadow_dir, bar_ratio=bar_ratio,
-                        focus_pull=focus_strength, focus_weight=float(focus_sched[i]), **_cue_kwargs(i))[0]
+                        focus_pull=focus_strength, focus_weight=float(focus_sched[i]), **_cue_kwargs(i))
+                    comp_hi = res_hi[0]
+                    # v4.19.0: audit the matte that is actually delivered (1080p, after upsampling and ViTMatte)
+                    d_stats.append(delivery_frame_stats(i, float(prm["pop_w"]), res_hi[2], a_hi, region_hi, k_hi))
                 proc_d.stdin.write(np.ascontiguousarray(comp_hi).tobytes())
                 n_written += 1
                 if i in keep_indices:
@@ -3443,6 +3486,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
         if refiner is not None:
             edge_info["stats"] = dict(refiner.stats)
         assert n_written == n_frames, f"ABORT: delivery wrote {n_written} frames, expected {n_frames}"
+        delivery_qc_holder["stats"] = d_stats
         return kept
 
     def _run_composite_pass(active_matte, compute_flow=True, encode_mp4=True, export_layers=None):
@@ -3472,7 +3516,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
             for i in range(n_frames):
                 ret, fr = cap_up.read()
                 assert ret, f"Working video ended early at frame {i}/{n_frames}"
-                is_auto_overridden = isinstance(active_matte, _OverlayMatteSource) and active_matte.has_override(i)
+                is_auto_overridden = hasattr(active_matte, "has_override") and active_matte.has_override(i)
                 alpha_f32 = active_matte.alpha(i)
                 if not is_auto_overridden:
                     alpha_f32, prev_keep = refine_alpha(alpha_f32, prev_keep)
@@ -3732,6 +3776,10 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                     if f_idx > 0 and prev_a is not None and before_rec.get("flow_warp_mae") is not None and cand_fw is not None:
                         prev_nbr_delta = min(0.0, (float(before_rec["flow_warp_mae"]) - cand_fw) * 10.0)
 
+                    nbr_ov = (overlap_px_frames[f_idx - 1] if f_idx > 0 else None,
+                              overlap_px_frames[f_idx + 1] if f_idx + 1 < n_frames else None)
+                    makes_flicker = (pop_w_f > 0.9 and
+                                     repair_creates_pop_flicker(overlap_px_frames[f_idx], cand_ov_px, *nbr_ov))
                     accepted, verdict = evaluate_repair_acceptance(
                         before_sc, cand_sc["score"], before_v, len(cand_sc["vetoes"]),
                         neighbor_score_delta=next_nbr_delta,
@@ -3739,6 +3787,10 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                         self_verify_biased=used_biref_repair,
                         independent_evidence_ok=indep_ok,
                     )
+                    if accepted and makes_flicker:
+                        accepted = False
+                        verdict = (f"rollback(pop_flicker_guard: over-frame px {overlap_px_frames[f_idx]}->{cand_ov_px} "
+                                   f"vs neighbours {list(nbr_ov)})")
                     append_repair_history(stage_repair_history, {
                         "episode": ep,
                         "round": r_idx,
@@ -3783,6 +3835,12 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
         auto_repair_summary["accepted_frames"] = sorted(accepted_set)
         auto_repair_summary["rolled_back_frames"] = sorted(rolled_back_set - accepted_set)
         auto_repair_summary["final_suspect_count"] = frame_qc["suspect_count"]
+        if accepted_set and spec.get("border_temporal_median", True):
+            # v4.19.0: repaired frames replace the whole matte, so they skipped the v4.18 border median and
+            # neighbouring frames repaired with different recipes made the part over the frame blink
+            # (G02 v4.18 frames 54 / 55 / 59). Median the frame area once more over the repaired matte.
+            working_matte = BorderTemporalMatteSource(working_matte, border_mask)
+            auto_repair_summary["post_repair_border_median"] = True
         unload_repair_models(biref_cache, keep_keys=("birefnet_resolved_rev", "sam2_resolved_rev"))
 
     if defer_encode and not auto_repair_summary["accepted_frames"]:
@@ -3820,6 +3878,12 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
         unload_repair_models(biref_cache)
         biref_cache.clear()
         free_vram()
+
+    # ---- v4.19.0 audit of the delivered 1080p matte ----
+    if delivery_qc_holder["stats"]:
+        frame_qc["delivery_qc"] = summarize_delivery_qc(delivery_qc_holder["stats"], frame_qc_records)
+        _dq = {k: v for k, v in frame_qc["delivery_qc"].items() if k != "frames"}
+        print(f"[PROOF][DELIVERY-QC] {ep}: {_dq}", flush=True)
 
     # ---- v4.12.0 OutFrame-GG+ quality gate & final QC result card ----
     quality_gate = evaluate_episode_quality_gate(frame_qc)
@@ -4044,6 +4108,7 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
         "visible_suspect_frame_list": frame_qc.get("visible_suspect_frames"),
         "pop_flicker_frames": frame_qc.get("pop_flicker_frames"),
         "worst_window": frame_qc.get("worst_window"),
+        "delivery_qc": {k: v for k, v in (frame_qc.get("delivery_qc") or {}).items() if k != "frames"} or None,
         "rollback_by_round": auto_repair_summary["rollback_by_round"],
         "initial_score": initial_score_snapshot,
         "final_score": {
@@ -4370,7 +4435,7 @@ def process_episode(
     if monitor:
         monitor.set_stage(f"{ep}:stage1b")
     s1b = _read_stage_done(cache_dir, "stage1b", keys["stage1b"])
-    if s1b and os.path.isfile(s1b.get("base_video", "")):
+    if stage1b_cache_usable(s1b, spec):
         print(f"[PROOF][CACHE-HIT] {ep} stage1b -> {os.path.basename(s1b['base_video'])}", flush=True)
         cache_hits["stage1b"] = True
         timings["stage1b_sec"] = 0.0

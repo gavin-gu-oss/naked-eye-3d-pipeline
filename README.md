@@ -5,7 +5,22 @@
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/gavin-gu-oss/naked-eye-3d-pipeline/blob/main/notebooks/OutFrame_GG_Colab_Runner.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU post-production pipeline (**OutFrame-GG v4.18.0 — out-of-frame anchor gate and viewer-visible QC, golden-sample regression bench, 720p analysis, SeedVR2 base plate, 1080p edge refinement, break-out depth cues, parametric frame engine with platform safe zones, three-platform render channels**). It is subject-agnostic: any animal or object that can be matted can break out of the frame. See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU post-production pipeline (**OutFrame-GG v4.19.0 — repair without flicker, 1080p delivery QC, source preflight; v4.18 out-of-frame anchor gate and viewer-visible QC, golden-sample regression bench, 720p analysis, SeedVR2 base plate, 1080p edge refinement, break-out depth cues, parametric frame engine with platform safe zones, three-platform render channels**). It is subject-agnostic: any animal or object that can be matted can break out of the frame. See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+
+## What's New in OutFrame-GG v4.19.0 (2026-12-06)
+
+- **Auto-repair no longer makes the frame blink**. Repaired frames now get the same border temporal median as the rest. A repair that would make the part over the frame dip or spike against its neighbours is rolled back. This fixes the G02 tail blinking at frames 54, 55 and 59.
+- **The delivered 1080p matte is audited**. QC now checks the matte after upsampling and ViTMatte, not only the 720p preview. Flicker in the deliverable fails the quality gate.
+- **Source preflight** (`scripts/source_preflight.py`) scores a raw clip before any GPU render. It checks that:
+  - the subject is inside the window for the first 4 s;
+  - nothing is between the subject and the lens;
+  - the break-out happens at 4.5–6.5 s;
+  - the frame stays visible when the subject is at its closest;
+  - the motion after the break-out is calm;
+  - the subject is properly exposed.
+  
+  The Block A prompt rules in `SKILL.md` were rewritten to match these checks.
+- **Reproducible runs**: every Hugging Face weight is pinned to a commit. SeedVR2 now uses the same model on every 48 GB-class GPU, and a cached base plate made by a different tier is re-made instead of reused.
 
 ## What's New in OutFrame-GG v4.18.0 (2026-12-06)
 

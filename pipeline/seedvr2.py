@@ -35,7 +35,9 @@ SEEDVR2_FIDELITY_MIN_PSNR = 30.0     # dB, plate downscaled to the source canvas
 
 # Quality tiers by GPU memory. Batch sizes follow SeedVR2's 4n+1 rule; larger batches give better temporal consistency.
 SEEDVR2_TIERS = {
-    "7b_fp16": {"dit_model": "seedvr2_ema_7b_fp16.safetensors", "min_vram_gb": 45.0, "batch_size": 45,
+    # v4.19.0: 7b needs a clear margin. L40S hosts report 44.4-47.4 GB, so a 45 GB line picked 7b on some hosts and
+    # 3b on others for the same GPU type; "auto" now gives every 48 GB-class card the same 3b model.
+    "7b_fp16": {"dit_model": "seedvr2_ema_7b_fp16.safetensors", "min_vram_gb": 60.0, "batch_size": 45,
                 "blocks_to_swap": 0, "swap_io": False, "offload": "none"},
     "3b_fp16": {"dit_model": "seedvr2_ema_3b_fp16.safetensors", "min_vram_gb": 22.0, "batch_size": 21,
                 "blocks_to_swap": 16, "swap_io": False, "offload": "cpu"},

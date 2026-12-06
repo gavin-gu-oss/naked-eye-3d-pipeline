@@ -572,6 +572,71 @@ def detect_pop_flicker(frame_records, ratio=0.6, min_px=300):
     return out
 
 
+def repair_creates_pop_flicker(before_px, cand_px, prev_px, next_px, ratio=0.6, min_px=300):
+    """
+    v4.19.0 (pure). True when a repaired frame would make the part over the frame blink against its neighbours
+    (a dip below `ratio` x both, or a spike above both by 1/`ratio`) and the frame did not already blink before the
+    repair. G02 v4.18: edge tightening shaved the soft tail off frames 55 and 59 only, and both repairs were kept
+    because each frame's own score went up.
+    """
+    if prev_px is None or next_px is None:
+        return False
+
+    def _blinks(c):
+        lo, hi = min(prev_px, next_px), max(prev_px, next_px)
+        if lo >= min_px and c < ratio * lo:
+            return True
+        return c >= min_px and c * ratio > hi and c - hi >= min_px
+
+    return _blinks(int(cand_px)) and not _blinks(int(before_px or 0))
+
+
+def delivery_frame_stats(idx, pop_w, eff_a_hi, alpha_hi, region_hi, k_hi):
+    """
+    v4.19.0 (pure). Per-frame audit of the delivered 1080p matte. The 12D QC runs on the 720p preview pass; the
+    deliverable is upsampled and edge-refined (ViTMatte) afterwards, which can bring back or remove pieces over the
+    frame that the audit never saw. Returns REF-px numbers comparable with the preview records.
+    """
+    a2 = k_hi * k_hi
+    over = region_hi & (eff_a_hi > 0.5)
+    rec = {"frame": int(idx), "pop_weight": round(float(pop_w), 4),
+           "over_frame_px": int(round(float(over.sum()) / a2)),
+           "over_frame_semi_px": int(round(float((region_hi & (eff_a_hi > 0.05) & (eff_a_hi < 0.5)).sum()) / a2)),
+           "floating_blob_px": 0}
+    fg = (region_hi & (eff_a_hi > 0.30)).astype(np.uint8)
+    if pop_w > VISIBLE_POP_WEIGHT and fg.any():
+        rec["floating_blob_px"] = measure_floating_blobs(fg, eff_a_hi, alpha_hi, region_hi, k_hi)[0]
+    return rec
+
+
+def summarize_delivery_qc(delivery_stats, preview_records=None, ratio=0.6, min_px=300, blob_px=120):
+    """
+    v4.19.0 (pure). Episode summary of the delivered matte: one-frame blinks of the part over the frame, floating
+    blobs, and how far the delivered over-frame area drifts from what the 720p audit measured.
+    """
+    recs = [{"frame": d["frame"], "pop_weight": d["pop_weight"], "pop_overlap_px": d["over_frame_px"]}
+            for d in delivery_stats]
+    flicker = detect_pop_flicker(recs, ratio=ratio, min_px=min_px)
+    blobs = [d["frame"] for d in delivery_stats if d["floating_blob_px"] > blob_px]
+    drift = []
+    if preview_records:
+        prev = {int(r["frame"]): r for r in preview_records}
+        for d in delivery_stats:
+            p = prev.get(d["frame"])
+            if p is None or d["pop_weight"] <= 0.9:
+                continue
+            a, b = float(p.get("pop_overlap_px", 0) or 0), float(d["over_frame_px"])
+            if max(a, b) >= 2000:
+                drift.append(abs(a - b) / max(a, b))
+    return {
+        "frames_audited": len(delivery_stats),
+        "pop_flicker_frames": sorted(flicker),
+        "floating_blob_frames": blobs,
+        "preview_vs_delivery_drift_p95": round(float(np.percentile(drift, 95)), 3) if drift else None,
+        "frames": delivery_stats,
+    }
+
+
 def worst_window_score(frame_records, window=24):
     """
     v4.18.0 (pure). Lowest mean 12D score over any `window` consecutive frames in which the subject is drawn over the
@@ -579,16 +644,33 @@ def worst_window_score(frame_records, window=24):
     one-second window does not. Falls back to all frames when nothing is popped.
     Returns {"avg": float, "start_frame": int, "end_frame": int, "window": int} or None.
     """
-    vis = [r for r in frame_records if r.get("pop_weight", 0.0) > VISIBLE_POP_WEIGHT and r.get("score_12d") is not None]
-    pool = vis if vis else [r for r in frame_records if r.get("score_12d") is not None]
+    scored = [r for r in frame_records if r.get("score_12d") is not None]
+    vis = [r for r in scored if r.get("pop_weight", 0.0) > VISIBLE_POP_WEIGHT]
+    pool = vis if vis else scored
     if not pool:
         return None
-    scores = np.array([float(r["score_12d"]) for r in pool], dtype=np.float64)
-    frames = [int(r["frame"]) for r in pool]
-    w = int(max(1, min(window, len(scores))))
-    sums = np.convolve(scores, np.ones(w), mode="valid") / w
-    i = int(np.argmin(sums))
-    return {"avg": round(float(sums[i]), 2), "start_frame": frames[i], "end_frame": frames[i + w - 1], "window": w}
+    # v4.19.0: windows never span a gap. v4.18 packed the popped frames together first, so with two pop segments a
+    # "1 s" window could join frames seconds apart. Split into runs of consecutive frame numbers and slide in each;
+    # a run shorter than the window counts as one shorter window.
+    runs, cur = [], [pool[0]]
+    for r in pool[1:]:
+        if int(r["frame"]) == int(cur[-1]["frame"]) + 1:
+            cur.append(r)
+        else:
+            runs.append(cur)
+            cur = [r]
+    runs.append(cur)
+    best = None
+    for run in runs:
+        scores = np.array([float(r["score_12d"]) for r in run], dtype=np.float64)
+        w = int(max(1, min(window, len(scores))))
+        sums = np.convolve(scores, np.ones(w), mode="valid") / w
+        i = int(np.argmin(sums))
+        cand = {"avg": round(float(sums[i]), 2), "start_frame": int(run[i]["frame"]),
+                "end_frame": int(run[i + w - 1]["frame"]), "window": w}
+        if best is None or cand["avg"] < best["avg"]:
+            best = cand
+    return best
 
 
 def summarize_frame_qc(ep, frame_records, thresholds=None, profile=None, expected_frames=None):
@@ -795,6 +877,8 @@ def evaluate_episode_quality_gate(frame_qc, thresholds=None):
     worst = frame_qc.get("worst_window") or {}
     worst_avg = worst.get("avg")
     flicker_n = len(frame_qc.get("pop_flicker_frames") or [])
+    dq = frame_qc.get("delivery_qc") or {}
+    d_flicker_n = len(dq.get("pop_flicker_frames") or [])
 
     reasons = []
     if worst_avg is not None and "min_worst_window_avg" in th and worst_avg < float(th["min_worst_window_avg"]):
@@ -802,6 +886,8 @@ def evaluate_episode_quality_gate(frame_qc, thresholds=None):
                        f"@{worst.get('start_frame')}-{worst.get('end_frame')}")
     if "max_pop_flicker_frames" in th and flicker_n > int(th["max_pop_flicker_frames"]):
         reasons.append(f"pop_flicker_frames:{flicker_n}>{int(th['max_pop_flicker_frames'])}")
+    if dq and "max_pop_flicker_frames" in th and d_flicker_n > int(th["max_pop_flicker_frames"]):
+        reasons.append(f"delivery_pop_flicker_frames:{d_flicker_n}>{int(th['max_pop_flicker_frames'])}")
     if residual_d > int(th["max_residual_d_frames"]):
         reasons.append(f"residual_d_frames:{residual_d}>{int(th['max_residual_d_frames'])}")
     if active_pop_avg < float(th["min_active_pop_avg"]):
@@ -824,6 +910,7 @@ def evaluate_episode_quality_gate(frame_qc, thresholds=None):
             "residual_d_frames_incl_invisible": residual_d_all,
             "worst_1s_window": worst or None,
             "pop_flicker_frames": flicker_n,
+            "delivery_pop_flicker_frames": d_flicker_n if dq else None,
         },
         "thresholds": th,
     }

@@ -14,6 +14,33 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-12-06 17:30] v4.19.0 修复闪烁、1080p 成片质检、原片预检、版本锁定
+- **更新时间**：2026-12-06 17:30（UTC+8）
+- **更新人**：Claude（按顾朋 2026-12-06 16:18 指令"开始改吧"）
+- **版本 / Commit**：`v4.19.0`（基于 v4.18.0 `39e0d03`，推送 `main`）
+- **更新内容**：
+  - 自动修复后再做一次框外三帧中值；会造成框外闪烁的修复一律回滚。
+  - 1080p 成片逐帧质检，质量门加一条成片闪烁检查。
+  - 最差 1 秒窗口只在连续帧段内计算。
+  - SeedVR2 档位固定，命中缓存时核对档位。
+  - 权重全部锁定到具体提交，Video-Depth-Anything 做 sha256 校验。
+  - 新增原片预检；SKILL.md 原片规则重写。
+  - G02 出框时间窗改为 [2.5, 6.5]。
+- **更新原因**：v4.18.0 实跑中：
+  - G02 尾巴闪烁仍在。用真实蒙版回放后确认，闪烁来自自动修复逐帧各修各的。
+  - 同一种 GPU 的 SeedVR2 档位不一致。
+  - G01、S01 的主要问题出在原片本身，后期修不回来。
+- **变更文件**：
+  - 修改：`pipeline/qc.py`、`pipeline/seedvr2.py`、`pipeline/config.py`、`pipeline/__init__.py`、`scripts/outframe_render.py`、`scripts/golden_bench.py`、`models/model_lock.json`、`golden/golden_samples.json`、`SKILL.md`、`README.md`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`、`tests/test_outframe_v4*.py`（版本号）、`.github/workflows/cpu-regression.yml`
+  - 新增：`pipeline/source_check.py`、`scripts/source_preflight.py`、`tests/test_outframe_v419.py`
+- **影响范围与回滚点**：
+  - 权重版本和档位进入缓存键，升级后第一次渲染会重跑 Stage 1–4。
+  - 回滚点：v4.18.0（`39e0d03`）。
+- **验收状态**：
+  - 本地全量单测通过，含新增 19 项。
+  - 原片预检已在 4 条黄金样片原片上实跑。
+  - 4 条样片待在 Modal L40S 上重跑，G01 再跑一次用于测指标噪声。
+
 ### [2026-12-06 13:30] v4.18.0 黄金样片首跑问题修复：框外断腿、鬼影、出框闪烁，质检按可见画面计
 - **更新时间**：2026-12-06 13:30（UTC+8）
 - **更新人**：Claude（按顾朋 2026-12-06 12:23 指令"直接改项目……要重新跑任务"）

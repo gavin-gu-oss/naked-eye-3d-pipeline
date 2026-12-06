@@ -229,7 +229,11 @@ def collect_sample(sample, outputs_dir, channel="modal", gpu="L40S"):
         "initial_suspect_frames": qs.get("initial_suspect_frames"),
         "remaining_suspect_frames": qs.get("remaining_suspect_frames"),
         "visible_suspect_frames": qs.get("visible_suspect_frames"),
-        "pop_flicker_frames": len(qs.get("pop_flicker_frames") or []) if qs.get("pop_flicker_frames") is not None else None,
+        "pop_flicker_frames": (max(len(qs.get("pop_flicker_frames") or []),
+                                   len((qs.get("delivery_qc") or {}).get("pop_flicker_frames") or []))
+                               if qs.get("pop_flicker_frames") is not None else None),
+        "delivery_pop_flicker_frames": len((qs.get("delivery_qc") or {}).get("pop_flicker_frames") or [])
+                                       if qs.get("delivery_qc") else None,
         "worst_window_avg": (qs.get("worst_window") or {}).get("avg"),
         "worst_window": qs.get("worst_window"),
         "pop_mode": pop.get("pop_mode"),
