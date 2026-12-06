@@ -53,7 +53,7 @@ RUN_MODES = ("full_render", "cpu_patch", "gpu_patch")
 CHANNELS = ("modal", "colab", "kaggle")
 PROTECTED_EPISODES = ("3D-01", "3D-02", "3D-03", "3D-04", "3D-05", "3D-06", "3D-07", "3D-13")
 MODAL_MONTHLY_BUDGET_USD = 30.0
-MODAL_EST_COST_PER_EP_USD = 0.30  # L40S $1.95/hr (~$0.22-$0.30/ep) / L4 $0.80/hr
+MODAL_EST_COST_PER_EP_USD = 0.77  # v4.20: measured L40S full render, v4.18/v4.19 golden runs (~23 min x $1.95/hr)
 
 MODAL_SUPPORTED_GPUS = ("L40S", "L4", "A100", "A10", "H100", "T4")
 MODAL_AUTO_GPUS = ("L40S", "L4")
@@ -420,3 +420,21 @@ def should_skip_depth_stage(spec, profile=None):
         if profile is None or profile.get("auto_skip_depth_on_simple_triggers", True):
             return True, "border_touch_no_depth_needed"
     return False, "depth_required"
+
+
+def measured_cost_per_ep(spend_log_path, n=10, default=None):
+    """v4.20: mean `est_cost_usd` of the last `n` recorded Modal runs (all months), else the configured estimate."""
+    import json as _json
+
+    default = MODAL_EST_COST_PER_EP_USD if default is None else float(default)
+    try:
+        with open(spend_log_path, "r", encoding="utf-8") as f:
+            data = _json.load(f)
+    except (OSError, ValueError):
+        return default
+    runs = []
+    for key in sorted(data.get("months", {})):
+        runs += [float(r.get("est_cost_usd", 0.0)) for r in data["months"][key].get("runs", [])
+                 if float(r.get("est_cost_usd", 0.0)) > 0]
+    runs = runs[-int(n):]
+    return round(sum(runs) / len(runs), 4) if runs else default
