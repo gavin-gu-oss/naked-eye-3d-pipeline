@@ -5,6 +5,11 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.22.1] - 2026-12-06
+
+### Fixed
+- docs/UPDATE_LOG.md：恢复被 v4.22.0 误改的 v4.21.0 验收记录。
+
 ## [4.22.0] - 2026-12-06
 
 猫咪出圈系列：画框按比例自动分配；Gemini 任务书对齐《小红书运营总规范》V5.1。
