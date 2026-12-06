@@ -45,7 +45,10 @@ python3 scripts/golden_bench.py plan --gpu L40S
 modal volume get outframe-outputs /3D-25-G01-短毛浅色-触框爪 ./golden_out/   # once per sample
 python3 scripts/golden_bench.py check --outputs ./golden_out --gpu L40S
 
-# 5. only after a run passes and you have looked at it: freeze it as the baseline
+#    v4.20: a sample that misses a threshold only by run-to-run noise is `rerun` (overall RERUN): check prints the
+#    `modal run --detach` command; render it once more and run check again.
+
+# 5. only after a run passes, you have looked at it, and two runs of the same version agree: freeze the baseline
 python3 scripts/golden_bench.py freeze --results golden_results.json
 ```
 
@@ -60,7 +63,7 @@ Channel rules are the same as for production. Modal comes first and Colab second
 | Frames | 240 |
 | Ghost frames after the contact guard | 0 |
 | Pop transitions | ≤ 1 |
-| Pop start | inside the sample's window (G01–G03: 4.5–8.5 s) |
+| Pop start | inside the sample's window (G01, G03: 4.5–8.5 s; G02: 2.5–6.5 s since v4.19) |
 | 12D average | ≥ 8.5 |
 | 12D average while popped out | ≥ 8.5 |
 | Visible suspect frames left after auto-repair (v4.18.0) | ≤ 12 |
@@ -75,6 +78,15 @@ v4.18.0 rule changes, after the first real run (v4.17.1, 2026-12-06):
 - A pop that starts before 1.0 s gets the warning `no_build_up`. G01 pops from frame 0, so there is no break-out moment.
 - Results written before v4.18 have no visible count, so `check` falls back to the old remaining-suspect count for them.
 
+v4.20.0 grey zone (noise margin, from the v4.19 G01 noise test: 13 vs 3 visible suspects on identical input):
+
+| Rule | Fails | `rerun` instead of fail |
+|---|---|---|
+| Visible suspect frames ≤ 12 | > 15 | 13–15 |
+| Worst 1 s window ≥ 8.0 | < 7.7 | 7.7–8.0 |
+
+A sample is `rerun` only when every failure is inside the margin; the overall verdict is then `RERUN`.
+
 Against the baseline (same channel and GPU class):
 
 | Check | Result |
@@ -85,7 +97,7 @@ Against the baseline (same channel and GPU class):
 | Pop start moves > 0.5 s | warning |
 | Render time rises > 40 % | warning |
 
-The pop windows and score floors are **first estimates** from the prompt timelines and the current QC scale. Once the first real run is in, look at it, then tighten them in `golden_samples.json` and freeze the baseline.
+The pop windows and score floors are **first estimates** from the prompt timelines and the current QC scale. Tighten them in `golden_samples.json` and freeze the baseline only once two runs of the same version agree (not yet, as of v4.20.0).
 
 ## Adding or replacing a sample
 
