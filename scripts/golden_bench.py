@@ -248,11 +248,19 @@ def collect_sample(sample, outputs_dir, channel="modal", gpu="L40S"):
     return res
 
 
+# v4.20.0: two identical runs can land a few suspects or a few tenths apart (v4.19 G01: 13 vs 3 visible suspects).
+# A sample that fails only by this much is re-rendered once instead of failing the bench.
+GREY_MARGIN = {"visible_suspects": 3, "worst_window": 0.3}
+
+
 def evaluate_sample(res, sample, manifest, baseline=None):
-    """Return (verdict, failures, warnings). verdict: pass | fail | report (stress / report_only samples never fail)."""
+    """
+    Return (verdict, failures, warnings). verdict: pass | fail | rerun | report (stress / report_only samples never
+    fail). `rerun` (v4.20): every failure is within GREY_MARGIN of its threshold, so render it once more.
+    """
     acc = manifest["global_acceptance"]
     tol = manifest["regression_tolerance"]
-    fails, warns = [], []
+    fails, warns, grey = [], [], []
     if res.get("status") != "rendered":
         fails.append(f"status:{res.get('status')}")
     else:
@@ -294,10 +302,14 @@ def evaluate_sample(res, sample, manifest, baseline=None):
         cap = acc.get("visible_suspect_frames_max", acc.get("remaining_suspect_frames_max"))
         if rs is not None and cap is not None and rs > cap:
             fails.append(f"visible_suspects:{rs}>{cap}" if vs is not None else f"remaining_suspects:{rs}>{cap}")
+            if rs <= cap + GREY_MARGIN["visible_suspects"]:
+                grey.append(fails[-1])
         ww = res.get("worst_window_avg")
         if ww is not None and acc.get("min_worst_1s_avg") is not None and ww < acc["min_worst_1s_avg"]:
             w = res.get("worst_window") or {}
             fails.append(f"worst_1s_window:{ww}<{acc['min_worst_1s_avg']}@{w.get('start_frame')}-{w.get('end_frame')}")
+            if ww >= acc["min_worst_1s_avg"] - GREY_MARGIN["worst_window"] - 1e-9:
+                grey.append(fails[-1])
         pf = res.get("pop_flicker_frames")
         if pf is not None and acc.get("pop_flicker_frames_max") is not None and pf > acc["pop_flicker_frames_max"]:
             fails.append(f"pop_flicker_frames:{pf}>{acc['pop_flicker_frames_max']}")
@@ -335,6 +347,8 @@ def evaluate_sample(res, sample, manifest, baseline=None):
     report_only = sample.get("report_only") or sample["tier"] == "stress"
     if report_only:
         return "report", fails, warns
+    if fails and len(grey) == len(fails):
+        return "rerun", fails, warns
     return ("fail" if fails else "pass"), fails, warns
 
 
@@ -346,7 +360,17 @@ def run_check(manifest, outputs_dir, channel="modal", gpu="L40S", baseline=None,
         res.update({"verdict": verdict, "failures": fails, "warnings": warns})
         rows.append(res)
     core = [r for r in rows if r["tier"] == "core"]
-    overall = "pass" if core and all(r["verdict"] == "pass" for r in core) else "fail"
+    if core and all(r["verdict"] == "pass" for r in core):
+        overall = "pass"
+    elif core and all(r["verdict"] in ("pass", "rerun") for r in core):
+        overall = "rerun"
+    else:
+        overall = "fail"
+    by_id = {s["id"]: s for s in (samples or manifest["samples"])}
+    reruns = [r["id"] for r in rows if r["verdict"] == "rerun"]
+    rerun_commands = [c.replace("modal run ", "modal run --detach ", 1)
+                      for c in build_plan([by_id[i] for i in reruns], channel=channel, gpu=gpu)] if (
+        reruns and channel == "modal") else []
     return {
         "schema": RESULTS_SCHEMA,
         "set_version": manifest["set_version"],
@@ -354,6 +378,7 @@ def run_check(manifest, outputs_dir, channel="modal", gpu="L40S", baseline=None,
         "gpu": gpu,
         "baseline_used": bool(baseline),
         "overall": overall,
+        "rerun_commands": rerun_commands,
         "samples": {r["id"]: r for r in rows},
     }
 
@@ -459,6 +484,10 @@ def main(argv=None):
         with open(a.report, "w", encoding="utf-8") as f:
             f.write(md)
         print(md)
+        if res.get("rerun_commands"):
+            print("Within the noise margin — render these once more, then run check again:")
+            for c in res["rerun_commands"]:
+                print(f"  {c}")
         return 0 if res["overall"] == "pass" else 1
     if a.cmd == "freeze":
         out = freeze_baseline(_load_json(a.results))
