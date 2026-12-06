@@ -170,8 +170,15 @@ def test_import_gemini_cli(tmp_path, capsys):
     b = str(tmp_path / "batch2")
     os.makedirs(b)
     reply = tmp_path / "reply.md"
-    reply.write_text("=== 3D-04 | 布偶猫 | 雨后巷 ===\n--- 视频提示词 ---\nStart directly.\n"
+    reply.write_text("=== 3D-04 | 三花猫 | 雨后巷 ===\n--- 视频提示词 ---\nStart directly.\n"
                      "--- 小红书发布文案 ---\n标题\n", encoding="utf-8")
     assert batch.main(["import-gemini", b, str(reply)]) == 0
-    assert os.path.isfile(os.path.join(b, "3D-04-布偶猫", "3D-04-视频提示词.md"))
+    assert os.path.isfile(os.path.join(b, "3D-04-三花猫", "3D-04-视频提示词.md"))
     assert "3D-04" in capsys.readouterr().out
+
+
+def test_plan_cli(capsys):
+    assert batch.main(["plan", "3D-04", "3D-10"]) == 0
+    out = capsys.readouterr().out
+    assert "3D-07 | 橘白虎斑猫 | TP" in out
+    assert "出场猫依次为：三花猫、黑白奶牛猫、三花猫、橘白虎斑猫、黑白奶牛猫、三花猫、黑白奶牛猫" in out

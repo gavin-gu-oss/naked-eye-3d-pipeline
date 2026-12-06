@@ -15,7 +15,7 @@ First frames are images, so Muse saves them into the folders itself (`3D-04-首�
 import os
 import re
 
-from pipeline.config import PROTECTED_EPISODES
+from pipeline.config import PROTECTED_EPISODES, series_cast
 
 _HEAD = re.compile(r"^===\s*(3D-\d{2,3})\s*\|\s*([^|\n]+?)\s*\|\s*([^\n]+?)\s*===\s*$", re.M)
 _END = re.compile(r"^===\s*END\s*===\s*$", re.M)
@@ -45,14 +45,20 @@ def parse_reply(text):
     return items
 
 
-def write_episodes(batch_dir, items):
+def write_episodes(batch_dir, items, check_cast=True):
     """
     Write `<ep>-视频提示词.md` / `<ep>-小红书发布文案.md` (plain text). A new episode gets folder `<ep>-<subject>`;
-    an existing folder for the same episode is updated in place (regeneration). Protected episodes are refused.
+    an existing folder for the same episode is updated in place (regeneration). Protected episodes are refused, and
+    with check_cast the block's breed must be the series cast for that episode (config.series_cast).
     """
     bad = [i["ep"] for i in items if i["ep"] in PROTECTED_EPISODES]
     if bad:
         raise ValueError(f"protected episodes cannot be (re)written: {bad}")
+    if check_cast:
+        wrong = [f"{i['ep']} 应为 {series_cast(i['ep'])}（Gemini 写的是 {i['subject']}）"
+                 for i in items if i["subject"] != series_cast(i["ep"])]
+        if wrong:
+            raise ValueError("出场猫与系列排班不符：" + "；".join(wrong))
     os.makedirs(batch_dir, exist_ok=True)
     written = []
     for it in items:
