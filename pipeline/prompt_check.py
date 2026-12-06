@@ -56,21 +56,30 @@ def _standard_segments(block):
     return out
 
 
+_BOUND = re.compile(r"[.!?](?=\s)|\n|\]")
+
+
+def _sentence_start(text, pos):
+    starts = [m.end() for m in _BOUND.finditer(text, 0, pos)]
+    return starts[-1] if starts else 0
+
+
 def _sentence(text, pos):
-    s = max(text.rfind(ch, 0, pos) for ch in ".!?\n") + 1
-    ends = [i for i in (text.find(ch, pos) for ch in ".!?\n") if i != -1]
-    return " ".join(text[s:min(ends) if ends else len(text)].split())[:120]
+    s = max(_sentence_start(text, pos), pos - 50)
+    m = _BOUND.search(text, pos)
+    return " ".join(text[s:m.start() if m else len(text)].split())[:120]
 
 
 def find_unnegated(pattern, text):
     """Sentences (<=120 chars) where `pattern` matches without a negation in the 4 words before it."""
     hits = []
     for m in re.finditer(pattern, text, re.I):
-        s = max(text.rfind(ch, 0, m.start()) for ch in ".!?\n") + 1
-        before = _WORD.findall(text[s:m.start()])[-4:]
+        before = _WORD.findall(text[_sentence_start(text, m.start()):m.start()])[-4:]
         if any(_NEG.match(w) for w in before):
             continue
-        hits.append(_sentence(text, m.start()))
+        sent = _sentence(text, m.start())
+        if sent not in hits:
+            hits.append(sent)
     return hits
 
 

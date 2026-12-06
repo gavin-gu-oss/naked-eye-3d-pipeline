@@ -83,3 +83,14 @@ def test_extract_block_a_from_combined_doc():
     a = extract_block_a(doc)
     assert "BLOCK-A-TEXT" in a and "小红书" not in a and "标题" not in a
     assert extract_block_a("plain text only") == "plain text only"
+
+
+def test_quoted_sentence_is_whole_and_unique():
+    rep = check_prompt(_read("3D-19-old.md"), "3D-19")
+    det = _check(rep, "closest")["detail"]
+    assert '"6s]' not in det and det.count("Arriving right in front") == 1
+
+
+def test_quote_shows_the_matched_words():
+    rep = check_prompt(_read("3D-19-old.md"), "3D-19", {"subject_luma": 60})
+    assert "rimming" in _check(rep, "light")["detail"]
