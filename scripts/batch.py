@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""
+OutFrame-GG v4.20.0 — 3D batch production.
+
+One batch = one series folder with one sub-folder per episode (`3D-XX-...`). Run the commands in order; each one
+reads and updates `<batch>/_batch/status.json`, skips work it has already done, and can be run again after an
+interruption.
+
+  python3 scripts/batch.py check-frames  <batch>          # Gemini's first frames -> _batch/首帧预检.jpg
+  python3 scripts/batch.py check-prompts <batch>          # Block A rules         -> _batch/提示词检查.md
+  python3 scripts/batch.py approve       <batch> 3D-26 3D-27 [--override "<顾朋原话>"]
+  #   Muse generates the raw clips (3D-XX-初版成片.mp4) from the approved first frames and prompts
+  python3 scripts/batch.py check-clips   <batch>          #                       -> _batch/原片预检.md
+  python3 scripts/batch.py render        <batch>          # Modal (up to the $30 cap), overflow -> Colab queue
+  python3 scripts/batch.py status        <batch>
+  python3 scripts/batch.py collect       <batch>
+  python3 scripts/batch.py report        <batch>          #                       -> _batch/批次报告.md
+
+Preflight runs on CPU (BiRefNet + Depth Anything V2 Small, the pinned models of scripts/source_preflight.py).
+"""
+import argparse
+import os
+import sys
+
+import cv2
+import numpy as np
+
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO not in sys.path:
+    sys.path.insert(0, _REPO)
+
+from pipeline.batch_state import STATE_DIR, BatchState, discover_episodes  # noqa: E402
+from pipeline.frame_check import evaluate_first_frame, render_frame_sheet  # noqa: E402
+from pipeline.prompt_check import check_prompt  # noqa: E402
+from pipeline.rules_3d import BREAK_WINDOW_SEC  # noqa: E402
+
+MODEL_FACTORY = None          # tests install a fake; None = the real pinned models
+_PRE_CLIP = ("new", "frame_checked", "prompt_checked")
+
+
+def make_models(args):
+    if MODEL_FACTORY is not None:
+        return MODEL_FACTORY(args)
+    from scripts.source_preflight import Models
+    return Models(device=getattr(args, "device", None), biref_size=getattr(args, "biref_size", 1024))
+
+
+def _sig(path):
+    st = os.stat(path)
+    return [os.path.basename(path), int(st.st_mtime), int(st.st_size)]
+
+
+def _unchanged(entry, gate, path, force):
+    old = entry["results"].get(gate)
+    return (not force) and old is not None and path is not None and old.get("input") == _sig(path)
+
+
+def _missing(name, detail):
+    return {"verdict": "FAIL", "score": 0.0, "checks": [{"check": name, "level": "fail", "detail": detail,
+                                                         "value": None}]}
+
+
+def _selected(eps, args):
+    want = set(getattr(args, "episodes", None) or [])
+    return [ep for ep in sorted(eps) if not want or ep in want]
+
+
+def _outdir(batch_dir, *parts):
+    d = os.path.join(batch_dir, STATE_DIR, *parts)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _imread(path):
+    data = np.fromfile(path, dtype=np.uint8)
+    return cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
+
+
+def _imwrite(path, img):
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    if not ok:
+        raise IOError(f"cannot encode {path}")
+    buf.tofile(path)
+
+
+def _print_report(ep, rep):
+    print(f"{ep}: {rep['verdict']} ({rep['score']}/10)")
+    for c in rep["checks"]:
+        if c["level"] in ("fail", "warn"):
+            print(f"   [{c['level'].upper()}] {c['check']}: {c['detail']}")
+
+
+def cmd_check_frames(args):
+    st = BatchState.load(args.batch_dir)
+    eps = discover_episodes(args.batch_dir)
+    models, items, masks = None, [], {}
+    for ep in _selected(eps, args):
+        e, f = st.get(ep), eps[ep]["frame"]
+        if f is None:
+            st.set_result(ep, "frame", _missing("frame_missing", f"no {ep}-首帧.jpg / .png in the folder"))
+        elif not _unchanged(e, "frame", f, args.force):
+            bgr = _imread(f)
+            if bgr is None:
+                st.set_result(ep, "frame", _missing("frame_unreadable", f"cannot read {os.path.basename(f)}"))
+            else:
+                models = models or make_models(args)
+                mask = masks[ep] = models.mask(bgr)
+                rep = evaluate_first_frame(bgr, mask, models.depth_map(bgr))
+                rep["input"] = _sig(f)
+                st.set_result(ep, "frame", rep)
+        rep = e["results"]["frame"]
+        if e["stage"] == "new":
+            st.advance(ep, "frame_checked", rep["verdict"])
+        _print_report(ep, rep)
+        if f is not None and rep.get("input"):
+            bgr = _imread(f)
+            if bgr is not None:
+                items.append((ep, bgr, masks[ep] if ep in masks else _bbox_mask(bgr, rep), rep))
+    st.save()
+    if items:
+        out = os.path.join(_outdir(args.batch_dir), "首帧预检.jpg")
+        render_frame_sheet(items, out + ".tmp.jpg")
+        os.replace(out + ".tmp.jpg", out)
+        print(f"-> {out}")
+    return 0
+
+
+def _bbox_mask(bgr, rep):
+    """Sheet outline for a frame skipped as unchanged: its stored subject box (no model run)."""
+    m = np.zeros(bgr.shape[:2], bool)
+    if rep.get("bbox"):
+        x0, y0, x1, y1 = rep["bbox"]
+        m[y0:y1, x0:x1] = True
+    return m
+
+
+def cmd_check_prompts(args):
+    st = BatchState.load(args.batch_dir)
+    eps = discover_episodes(args.batch_dir)
+    lines = ["# 提示词检查", "", "| 集 | 结果 | 分数 | 问题 |", "|---|---|---|---|"]
+    for ep in _selected(eps, args):
+        e, info = st.get(ep), eps[ep]
+        p = info["prompt"]
+        if p is None:
+            why = (f"prompt_missing (Google Doc — save as {ep}-视频提示词.md)" if info["prompt_gdoc"]
+                   else f"prompt_missing (no {ep}-视频提示词.md)")
+            st.set_result(ep, "prompt", _missing("prompt_missing", why))
+        elif not _unchanged(e, "prompt", p, args.force):
+            with open(p, "r", encoding="utf-8", errors="replace") as fh:
+                rep = check_prompt(fh.read(), ep, e["results"].get("frame"))
+            rep["input"] = _sig(p)
+            st.set_result(ep, "prompt", rep)
+        rep = e["results"]["prompt"]
+        if e["stage"] in ("new", "frame_checked"):
+            st.advance(ep, "prompt_checked", rep["verdict"])
+        _print_report(ep, rep)
+        issues = "<br>".join(f"{c['level'].upper()} {c['check']}: {c['detail']}" for c in rep["checks"]
+                             if c["level"] in ("fail", "warn")) or "—"
+        lines.append(f"| {ep} | {rep['verdict']} | {rep['score']} | {issues.replace('|', '/')} |")
+    st.save()
+    out = os.path.join(_outdir(args.batch_dir), "提示词检查.md")
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+    print(f"-> {out}")
+    return 0
+
+
+def cmd_approve(args):
+    st = BatchState.load(args.batch_dir)
+    rc = 0
+    for ep in args.ep:
+        try:
+            st.approve(ep, args.override)
+            print(f"{ep}: approved" + (f" (override: {args.override})" if args.override else ""))
+        except ValueError as exc:
+            print(f"{ep}: REFUSED — {exc}")
+            rc = 1
+    st.save()
+    return rc
+
+
+def _thumbs(clip, times=(1.0, 4.0, 6.0, 8.5), w=180):
+    cap = cv2.VideoCapture(clip)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
+    n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    tiles = []
+    for t in times:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, min(max(0, n - 1), int(t * fps)))
+        ok, fr = cap.read()
+        if ok:
+            h = int(round(fr.shape[0] * w / fr.shape[1]))
+            tiles.append(cv2.resize(fr, (w, h), interpolation=cv2.INTER_AREA))
+    cap.release()
+    if not tiles:
+        return None
+    h = min(t.shape[0] for t in tiles)
+    return np.hstack([t[:h] for t in tiles])
+
+
+def cmd_check_clips(args):
+    from scripts.source_preflight import check_clip
+
+    st = BatchState.load(args.batch_dir)
+    eps = discover_episodes(args.batch_dir)
+    models = None
+    lines = ["# 原片预检", "", "| 集 | 原片 | 结果 | 分数 | 问题 | 关键帧 |", "|---|---|---|---|---|---|"]
+    for ep in _selected(eps, args):
+        e, info = st.get(ep), eps[ep]
+        if e["stage"] in _PRE_CLIP:
+            continue                                   # not approved yet
+        if e["stage"] not in ("approved", "clip_checked", "rejected"):
+            continue                                   # already rendering or later
+        clip = info["clip"]
+        if clip is None:
+            print(f"{ep}: waiting for {ep}-初版成片.mp4")
+            continue
+        if not _unchanged(e, "clip", clip, args.force):
+            models = models or make_models(args)
+            rep = check_clip(clip, models, args.tech, args.fps_sample, BREAK_WINDOW_SEC,
+                             first_frame=info["frame"])
+            rep["input"] = _sig(clip)
+            st.set_result(ep, "clip", rep)
+            th = _thumbs(clip)
+            if th is not None:
+                _imwrite(os.path.join(_outdir(args.batch_dir, "clips"), f"{ep}.jpg"), th)
+            if rep["verdict"] == "FAIL":
+                st.advance(ep, "rejected", "clip FAIL: " + ", ".join(
+                    c["check"] for c in rep["checks"] if c["level"] == "fail"))
+            else:
+                st.advance(ep, "clip_checked", rep["verdict"])
+        rep = e["results"]["clip"]
+        _print_report(ep, rep)
+        issues = "<br>".join(f"{c['level'].upper()} {c['check']}: {c['detail']}" for c in rep["checks"]
+                             if c["level"] in ("fail", "warn")) or "—"
+        lines.append(f"| {ep} | {os.path.basename(clip)} | {rep['verdict']} | {rep['score']} | "
+                     f"{issues.replace('|', '/')} | ![](clips/{ep}.jpg) |")
+    st.save()
+    out = os.path.join(_outdir(args.batch_dir), "原片预检.md")
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+    print(f"-> {out}")
+    return 0
+
+
+def build_parser():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def common(p, models=False):
+        p.add_argument("batch_dir")
+        p.add_argument("--episodes", nargs="*", default=None, help="only these episodes (default: all)")
+        p.add_argument("--force", action="store_true", help="check again even if the input file did not change")
+        if models:
+            p.add_argument("--device", default=None)
+            p.add_argument("--biref-size", type=int, default=1024)
+
+    common(sub.add_parser("check-frames", help="first-frame preflight"), models=True)
+    common(sub.add_parser("check-prompts", help="Block A prompt checks"))
+    p = sub.add_parser("approve", help="approve episodes after 顾朋 has looked at the first frames")
+    p.add_argument("batch_dir")
+    p.add_argument("ep", nargs="+")
+    p.add_argument("--override", default=None, help="顾朋's own words, required to approve a FAIL")
+    p = sub.add_parser("check-clips", help="raw-clip preflight for approved episodes")
+    common(p, models=True)
+    p.add_argument("--tech", default="F1")
+    p.add_argument("--fps-sample", type=float, default=4.0)
+    return ap
+
+
+COMMANDS = {
+    "check-frames": cmd_check_frames,
+    "check-prompts": cmd_check_prompts,
+    "approve": cmd_approve,
+    "check-clips": cmd_check_clips,
+}
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    return COMMANDS[args.cmd](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

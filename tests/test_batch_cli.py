@@ -1,0 +1,129 @@
+"""v4.20.0 batch CLI: preflight commands (fake models)."""
+import os
+import shutil
+import sys
+
+import cv2
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from pipeline.batch_state import BatchState  # noqa: E402
+from scripts import batch  # noqa: E402
+
+FIX = os.path.join(ROOT, "tests", "fixtures", "prompts")
+
+
+class FakeModels:
+    device = "cpu"
+
+    def __init__(self):
+        self.calls = 0
+
+    def mask(self, bgr):
+        self.calls += 1
+        h, w = bgr.shape[:2]
+        m = np.zeros((h, w), np.uint8)
+        cv2.ellipse(m, (w // 2, int(0.47 * h)), (int(0.12 * h), int(0.15 * h)), 0, 0, 360, 1, -1)
+        return m.astype(bool)
+
+    def depth_map(self, bgr):
+        return None
+
+
+def _frame(bar=False):
+    img = np.tile(np.linspace(70, 190, 1920, dtype=np.float32)[:, None], (1, 1080)).astype(np.uint8)
+    img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    m = FakeModels().mask(img)
+    img[m] = 180
+    if bar:
+        img[:60] = 0
+    return img
+
+
+def _batch(tmp_path):
+    b = tmp_path / "裸眼3D大系列-第二批"
+    good, bad, gd = b / "3D-29-布偶", b / "3D-19-缅因", b / "3D-31"
+    for d in (good, bad, gd):
+        d.mkdir(parents=True)
+    cv2.imwrite(str(good / "3D-29-首帧.jpg"), _frame())
+    cv2.imwrite(str(bad / "3D-19-首帧.jpg"), _frame(bar=True))
+    shutil.copy(os.path.join(FIX, "good.md"), str(good / "3D-29-视频提示词.md"))
+    shutil.copy(os.path.join(FIX, "3D-19-old.md"), str(bad / "3D-19-视频提示词.md"))
+    (gd / "3D-31-视频提示词.md.gdoc").write_text("{}")
+    return str(b)
+
+
+def _install(models):
+    batch.MODEL_FACTORY = lambda args: models
+
+
+def test_check_frames_and_prompts_flow(tmp_path):
+    b = _batch(tmp_path)
+    _install(FakeModels())
+    assert batch.main(["check-frames", b]) == 0
+    assert batch.main(["check-prompts", b]) == 0
+    st = BatchState.load(b)
+    assert st.get("3D-29")["results"]["frame"]["verdict"] == "PASS"
+    assert st.get("3D-19")["results"]["frame"]["verdict"] == "FAIL"
+    assert st.get("3D-29")["results"]["prompt"]["verdict"] == "PASS"
+    assert st.get("3D-19")["results"]["prompt"]["verdict"] == "FAIL"
+    assert st.get("3D-29")["stage"] == "prompt_checked"
+    assert os.path.isfile(os.path.join(b, "_batch", "首帧预检.jpg"))
+    assert os.path.isfile(os.path.join(b, "_batch", "提示词检查.md"))
+
+
+def test_rerun_skips_unchanged(tmp_path):
+    b = _batch(tmp_path)
+    m = FakeModels()
+    _install(m)
+    batch.main(["check-frames", b])
+    first = m.calls
+    batch.main(["check-frames", b])
+    assert first > 0 and m.calls == first
+    batch.main(["check-frames", b, "--force"])
+    assert m.calls > first
+
+
+def test_approve_refuses_fail_without_override(tmp_path):
+    b = _batch(tmp_path)
+    _install(FakeModels())
+    batch.main(["check-frames", b])
+    batch.main(["check-prompts", b])
+    assert batch.main(["approve", b, "3D-19"]) == 1
+    assert BatchState.load(b).get("3D-19")["stage"] == "prompt_checked"
+    assert batch.main(["approve", b, "3D-19", "--override", "顾朋：先试一条"]) == 0
+    e = BatchState.load(b).get("3D-19")
+    assert e["stage"] == "approved" and e["override"] == "顾朋：先试一条"
+    assert batch.main(["approve", b, "3D-29"]) == 0
+
+
+def test_gdoc_prompt_reported(tmp_path):
+    b = _batch(tmp_path)
+    _install(FakeModels())
+    batch.main(["check-prompts", b])
+    rep = BatchState.load(b).get("3D-31")["results"]["prompt"]
+    assert rep["verdict"] == "FAIL" and "Google Doc" in rep["checks"][0]["detail"]
+
+
+def test_check_clips_only_approved(tmp_path):
+    b = _batch(tmp_path)
+    _install(FakeModels())
+    clip = os.path.join(b, "3D-29-布偶", "3D-29-初版成片.mp4")
+    vw = cv2.VideoWriter(clip, cv2.VideoWriter_fourcc(*"mp4v"), 24, (720, 1280))
+    fr = cv2.resize(_frame(), (720, 1280))
+    for _ in range(48):
+        vw.write(fr)
+    vw.release()
+    batch.main(["check-frames", b])
+    batch.main(["check-prompts", b])
+    batch.main(["check-clips", b])
+    assert "clip" not in BatchState.load(b).get("3D-29")["results"]
+    batch.main(["approve", b, "3D-29"])
+    batch.main(["check-clips", b])
+    e = BatchState.load(b).get("3D-29")
+    assert e["results"]["clip"]["verdict"] == "FAIL"        # 2 s clip: duration fails
+    assert e["stage"] == "rejected"
+    assert os.path.isfile(os.path.join(b, "_batch", "原片预检.md"))
+    assert os.path.isfile(os.path.join(b, "_batch", "clips", "3D-29.jpg"))
