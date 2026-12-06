@@ -63,5 +63,6 @@ def test_touching_the_lens_is_a_warning():
     assert lv["ending"] == "warn"
 
 
-def test_missing_purr_is_a_warning():
-    assert _check("The kitten slowly blinks.", "soft footsteps")["purr_audio"] == "warn"
+def test_missing_purr_fails():
+    """顾朋 01:58: the sound has to be written into the prompt — breathing / purring is required, not optional."""
+    assert _check("The kitten slowly blinks.", "soft footsteps")["purr_audio"] == "fail"

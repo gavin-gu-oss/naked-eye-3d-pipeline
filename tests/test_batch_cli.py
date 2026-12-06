@@ -182,3 +182,22 @@ def test_plan_cli(capsys):
     out = capsys.readouterr().out
     assert "3D-07 | 橘白虎斑猫 | TP" in out
     assert "出场猫依次为：三花猫、黑白奶牛猫、三花猫、橘白虎斑猫、黑白奶牛猫、三花猫、黑白奶牛猫" in out
+
+
+def test_hook_cli_makes_release_cuts_for_rendered_episodes(tmp_path, capsys):
+    import subprocess as _sp
+    b = str(tmp_path / "batch")
+    folder = os.path.join(b, "3D-04-三花猫")
+    os.makedirs(folder)
+    _sp.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=108x192:r=24:d=10",
+             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=10", "-c:v", "libx264",
+             "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+             os.path.join(folder, "3D-04-最终剪辑版-B块-Modal-L40S.mp4")], check=True)
+    st = BatchState.load(b)
+    st.set_result("3D-04", "frame", {"verdict": "PASS"})
+    st.advance("3D-04", "rendered", "modal")
+    st.save()
+    assert batch.main(["hook", b]) == 0
+    assert os.path.isfile(os.path.join(folder, "3D-04-发布版.mp4"))
+    assert BatchState.load(b).get("3D-04")["results"]["release"]["window"] == [6.8, 8.8]
+    assert "3D-04: 发布版" in capsys.readouterr().out

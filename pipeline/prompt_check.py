@@ -144,7 +144,7 @@ def check_prompt(text, ep, frame_report=None):
     add("ending", "warn" if hits else "pass", "; ".join(hits) or "slow ending")
     audio_line = " ".join(m.group(0) for m in re.finditer(r"(?im)^\s*audio\s*:.*$", block)) or block
     purr = re.search(R.PURR_AUDIO, audio_line, re.I)
-    add("purr_audio", "pass" if purr else "warn",
+    add("purr_audio", "pass" if purr else "fail",
         "close breathing / purring asked for" if purr
         else "吸猫收尾: ask for close soft breathing and gentle purring in the Audio line")
 
