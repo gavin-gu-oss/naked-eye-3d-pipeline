@@ -258,6 +258,8 @@ def load_model_lock(path=None):
     vda = data.get("video_depth_anything") or {}
     raft = data.get("raft_small") or {}
     esr = data.get("realesrgan") or {}
+    sv = data.get("seedvr2") or {}
+    vm = data.get("vitmatte") or {}
     return {
         "schema_version": data.get("schema_version", "1.0"),
         "lock_path": lock_path if (lock_path and os.path.isfile(lock_path)) else None,
@@ -295,6 +297,16 @@ def load_model_lock(path=None):
         "realesrgan": {
             "url": esr.get("url", "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth"),
             "sha256": os.environ.get("OUTFRAME_ESRGAN_SHA256") or esr.get("sha256"),
+        },
+        "seedvr2": {
+            "repository": sv.get("repository", "https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler.git"),
+            "source_commit": os.environ.get("OUTFRAME_SEEDVR2_REF", sv.get("source_commit", "f7362118d67db1045f4374428a0f5c814c7d0b7a")),
+            "upstream_repository": sv.get("upstream_repository", "https://github.com/ByteDance-Seed/SeedVR.git"),
+            "upstream_commit": sv.get("upstream_commit", "e4de8c24441a67e1b7df56abea10645059bb1185"),
+        },
+        "vitmatte": {
+            "repository": vm.get("repository", "hustvl/vitmatte-base-composition-1k"),
+            "revision": os.environ.get("OUTFRAME_VITMATTE_REV", vm.get("revision", "bf486d0")),
         },
     }
 

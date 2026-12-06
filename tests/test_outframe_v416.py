@@ -136,6 +136,81 @@ class TestV416SeedVR2(unittest.TestCase):
         finally:
             shutil.rmtree(td, ignore_errors=True)
 
+    def test_stage1b_drops_cli_prepend_frames(self):
+        # v4.17.1 regression (G01 on L40S: "SeedVR2 wrote 244 frames, expected 240"). The community CLI
+        # only strips its --prepend_frames context in the multi-GPU path; single-GPU streaming writes
+        # n + 4 PNGs, the first 4 being the prepended (reversed) context frames. The stage must drop
+        # exactly those 4 from the front and keep the real frames in order.
+        td = tempfile.mkdtemp()
+        try:
+            n, w, h = 9, 360, 640
+            src = os.path.join(td, "src.mp4")
+            vw = cv2.VideoWriter(src, cv2.VideoWriter_fourcc(*"mp4v"), 24, (w, h))
+            frames = [_textured(h, w, s) for s in range(n)]
+            for f in frames:
+                vw.write(f)
+            vw.release()
+            probe = {"width": w, "height": h, "fps": 24.0, "frames": n}
+
+            def stub_cli_with_prepend(argv, log_path):
+                out_dir = argv[argv.index("--output") + 1]
+                inp = argv[2]
+                os.makedirs(os.path.join(out_dir, "src"), exist_ok=True)
+                # 4 prepended context frames first (solid white markers, as the CLI would write them),
+                # then the n real frames in order, 6-digit names like the real CLI.
+                for k in range(sv.SEEDVR2_PREPEND_FRAMES):
+                    cv2.imwrite(os.path.join(out_dir, "src", f"src_{k:06d}.png"),
+                                np.full((h * 3, w * 3, 3), 255, np.uint8))
+                cap = cv2.VideoCapture(inp)
+                k = 0
+                while True:
+                    ok, fr = cap.read()
+                    if not ok:
+                        break
+                    up = cv2.resize(fr, (w * 3, h * 3), interpolation=cv2.INTER_CUBIC).astype(np.float32)
+                    up = np.clip(up * 1.1 + 15, 0, 255).astype(np.uint8)
+                    cv2.imwrite(os.path.join(out_dir, "src", f"src_{sv.SEEDVR2_PREPEND_FRAMES + k:06d}.png"), up)
+                    k += 1
+                cap.release()
+
+            out, fps, nf, first, info = r.stage1b_seedvr2_plate(
+                src, os.path.join(td, "plate.mp4"), probe, 1.0, (1080, 1920),
+                cli_runner=stub_cli_with_prepend, vram_gb=24)
+            self.assertEqual(nf, n)
+            self.assertEqual(info["mode"], "seedvr2")
+            self.assertLess(float(first.mean()), 200.0)   # frame 0 is real, not a white prepend marker
+            self.assertGreater(info["fidelity"]["mean_psnr_db"], 30.0)    # frames still in source order
+            cap = cv2.VideoCapture(out)
+            self.assertEqual(int(cap.get(cv2.CAP_PROP_FRAME_COUNT)), n)
+            cap.release()
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+
+    def test_stage1b_still_rejects_other_frame_counts(self):
+        # Only exactly n + PREPEND is tolerated; any other mismatch stays a hard error.
+        td = tempfile.mkdtemp()
+        try:
+            n, w, h = 9, 360, 640
+            src = os.path.join(td, "src.mp4")
+            vw = cv2.VideoWriter(src, cv2.VideoWriter_fourcc(*"mp4v"), 24, (w, h))
+            for s in range(n):
+                vw.write(_textured(h, w, s))
+            vw.release()
+            probe = {"width": w, "height": h, "fps": 24.0, "frames": n}
+
+            def stub_cli_wrong_count(argv, log_path):
+                out_dir = argv[argv.index("--output") + 1]
+                os.makedirs(os.path.join(out_dir, "src"), exist_ok=True)
+                for k in range(n + 2):    # neither n nor n + PREPEND
+                    cv2.imwrite(os.path.join(out_dir, "src", f"src_{k:06d}.png"),
+                                np.zeros((h * 3, w * 3, 3), np.uint8))
+
+            with self.assertRaises(RuntimeError):
+                r.stage1b_seedvr2_plate(src, os.path.join(td, "plate.mp4"), probe, 1.0, (1080, 1920),
+                                        cli_runner=stub_cli_wrong_count, vram_gb=24)
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+
 
 class TestV416EdgeRefine(unittest.TestCase):
     def test_trimap(self):
