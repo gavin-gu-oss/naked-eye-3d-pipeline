@@ -73,7 +73,7 @@ class TestPreflight(unittest.TestCase):
                 f.write("手法 F1 手机圆角框；参考 20 秒 版本")
             spec = r.resolve_episode_spec("3D-03", ep_dir)
             self.assertIsNone(spec["expected_duration_sec"])          # filled from the real clip at preflight
-            self.assertEqual(spec["tech"], "A")                       # preset, not the notes
+            self.assertEqual(spec["tech"], __import__("pipeline.config", fromlist=["x"]).series_tech("3D-03"))                       # preset, not the notes
             self.assertTrue(any("notes_tech_conflict" in w for w in spec["warnings"]))
 
     def test_config_vs_source_conflicts(self):

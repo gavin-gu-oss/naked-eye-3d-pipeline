@@ -94,3 +94,14 @@ def test_quoted_sentence_is_whole_and_unique():
 def test_quote_shows_the_matched_words():
     rep = check_prompt(_read("3D-19-old.md"), "3D-19", {"subject_luma": 60})
     assert "rimming" in _check(rep, "light")["detail"]
+
+
+def test_avoid_line_counts_as_negation():
+    """V5.1 总规范 ends Block A with `Avoid: text, watermark, human hands, ...` — that asks for none of them."""
+    from pipeline.prompt_check import find_unnegated
+    from pipeline import rules_3d as R
+    text = "The kitten walks toward the lens.\nAvoid: text, watermark, human hands, collar, clothes, extra limbs"
+    assert find_unnegated(R.FRAME_BANNED, text) == []
+    assert find_unnegated(R.CAMERA_BANNED, text) == []
+    # the Avoid line does not cancel a request made elsewhere
+    assert find_unnegated(R.CAMERA_BANNED, "A human hand reaches in.\nAvoid: text") != []

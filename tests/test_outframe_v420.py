@@ -182,8 +182,9 @@ def test_new_episode_ignores_legacy_preset(tmp_path):
     d = tmp_path / "3D-08-布偶-新场景"
     d.mkdir()
     _clip(str(d / "3D-08-初版成片.mp4"))
+    from pipeline.config import series_tech
     spec = r.resolve_episode_spec("3D-08", str(d))
-    assert spec["tech"] == "A"                            # first-batch 3D-08 was F1; a new 3D-08 starts clean
+    assert spec["tech"] == series_tech("3D-08")           # not the first-batch preset: the series rule
 
 
 def test_golden_folder_keeps_its_preset(tmp_path):
@@ -199,3 +200,32 @@ def test_golden_folder_keeps_its_preset(tmp_path):
 def test_only_kept_episodes_are_protected():
     from pipeline.config import PROTECTED_EPISODES
     assert PROTECTED_EPISODES == ("3D-01", "3D-02", "3D-03")
+
+
+# ---- v4.22: 猫咪出圈 series — frame templates F1 50% / A 30% / TP 20%, fixed per episode number -----------------
+def test_cat_series_template_mix_per_ten():
+    from collections import Counter
+    from pipeline.config import series_tech
+    techs = [series_tech(f"3D-{n:02d}") for n in range(1, 11)]
+    assert Counter(techs) == {"F1": 5, "A": 3, "TP": 2}
+    cyc = techs + techs[:1]
+    assert all(a != b for a, b in zip(cyc, cyc[1:]))           # neighbours never share a template
+
+
+def test_cat_series_is_deterministic_and_covers_new_batch():
+    from pipeline.config import series_tech
+    assert [series_tech(f"3D-{n:02d}") for n in range(4, 11)] == \
+        [series_tech(f"3D-{n:02d}") for n in range(4, 11)]
+    assert series_tech("3D-14") == series_tech("3D-04")         # the pattern repeats every ten
+
+
+def test_new_episode_gets_series_template(tmp_path):
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+    import outframe_render as r
+    from pipeline.config import series_tech
+    d = tmp_path / "3D-07-三花猫"
+    d.mkdir()
+    _clip(str(d / "3D-07-初版成片.mp4"))
+    assert r.resolve_episode_spec("3D-07", str(d))["tech"] == series_tech("3D-07")
+    (d / "outframe_config.json").write_text('{"tech": "M1"}', encoding="utf-8")
+    assert r.resolve_episode_spec("3D-07", str(d))["tech"] == "M1"          # an explicit config still wins

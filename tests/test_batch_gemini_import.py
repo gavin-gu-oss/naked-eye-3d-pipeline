@@ -76,3 +76,7 @@ def test_brief_example_passes_the_checker():
     items = parse_reply(block)
     assert [i["ep"] for i in items] == ["3D-04"]
     assert check_prompt(items[0]["prompt"], "3D-04")["verdict"] == "PASS"
+    assert items[0]["subject"] == "三花猫"
+    # V5.1 style: no frame names anywhere in the example prompt
+    import re as _re
+    assert not _re.search(r"black bars?|polaroid|bezel|border", items[0]["prompt"], _re.I)
