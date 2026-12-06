@@ -1,4 +1,4 @@
-# 裸眼 3D 首帧与提示词生产任务书（OutFrame-GG v4.23 · 猫咪出圈系列）
+# 裸眼 3D 首帧与提示词生产任务书（OutFrame-GG v4.24 · 猫咪出圈系列）
 
 > 这份文件是发给 Gemini 的。Muse 在 Gemini 网页版（任务模式，模型 Gemini 4 Neon，思考等级 High）里上传本文件和本批出场猫的角色卡，再附一句"本次：3D-04 到 3D-10，出场猫：……"。
 > 本任务书和《小红书运营总规范》V5.1 第四节一致；两者冲突时以本任务书为准（它比 V5.1 新，且由程序自动检查）。
@@ -29,7 +29,8 @@ Google Flow 用首帧 + 提示词生成 10 秒原片（一镜到底）
 | 4.5–6.5 秒由头或前爪先出框 | 出框要有一个清楚的时刻，而且是头或爪带头，尾巴先碰边会显得别扭 |
 | 主体和镜头之间不能有遮挡 | 程序要把动物完整抠出来；前景的叶子、栏杆会被误抠或把动物切碎 |
 | 停在约一个身长、头不超过画面三分之一 | 太近会把画框整个挡住，观众看不到"出框"的对比 |
-| 收尾动作要慢 | 快速甩头会拖出残影，叠在画框上很难看 |
+| 收尾慢慢凑近镜头、能听到呼吸声和呼噜声 | 系列的收尾是"吸猫"：离你很近，能听见它的呼吸。但只能凑到半张脸那么大，画框上沿要一直露着，否则立体感就没了 |
+| 收尾动作要慢、不能碰镜头 | 快速甩头会拖出残影；舔或碰镜头会让画面失焦，叠在画框上很难看 |
 | 深色主体不要逆光 | 逆光的亮轮廓叠在画框上像一圈白边 |
 | 背景要有纵深 | 程序用深度判断前后关系；平的背景墙会让效果发虚 |
 
@@ -83,8 +84,8 @@ Google Flow 用首帧 + 提示词生成 10 秒原片（一镜到底）
    - `[0.0–2.8s]` 中景起势：一个小互动（嗅一下、抬头看、跨过门槛）。
    - `[2.8–6.5s]` 径直走向镜头，步子自然、有重量感，最后几步加快；**4.5–6.5 秒之间由头或前爪先越过画面下方的窗口边线**，尾巴和毛尖不能更早碰到边缘。
    - `[6.5–7.6s]` 停在离镜头约一个身长的位置，写上 `about one body length from the lens, in sharp focus, the whole kitten in focus; focus stays on the kitten`。头不超过画面宽度的三分之一。不要写 `macro`、`fills the frame`、`extreme close-up`。
-   - `[7.6–10.0s]` 慢而小的收尾动作：慢眨眼、慢慢歪头、轻嗅、轻舔。不能甩头、扑、跳、后退、快速挥爪；静止不超过 1.5 秒。最后写 `natural 180-degree shutter motion blur.`
-6. **声音**：`Audio: <自然环境声和猫自己的声音，例如 soft footsteps and light wind>, no background music, no vocals.`
+   - `[7.6–10.0s]` **吸猫收尾**：慢慢凑近镜头嗅一嗅，写成 `The kitten slowly leans in toward the lens and sniffs the air in front of it; its face grows to about half the image width, nose closest to the lens, eyes in sharp focus; the space above its ears stays clear.` 脸最大到画面宽度的一半，耳朵上方要留空（画框上沿要露着）。可以配一个慢眨眼或轻歪头。不能舔镜头、碰镜头，不能甩头、扑、跳、后退、快速挥爪；静止不超过 1.5 秒。最后写 `natural 180-degree shutter motion blur.`
+6. **声音**：`Audio: <环境声>; from 6.5s close, soft kitten breathing; from 7.6s gentle, steady purring close to the mic, no background music, no vocals.` 呼吸声和呼噜声是这个系列的收尾标配，必须写；环境声放轻（例如 `quiet paw steps and faint wind`）。
 7. **Avoid 行**（照抄，放最后一行）：`Avoid: text, watermark, human hands, collar, clothes, extra limbs`
 
 不要写逆光、夕阳轮廓光（`backlit`、`rim light`、`golden hour silhouette`），不要写主体前面有前景物（`foreground leaves`、`through the grass` 之类）。
@@ -109,8 +110,8 @@ Scene: a quiet stone lane in an old Shanghai neighbourhood, grey brick walls on 
 [0.0–2.8s] The kitten lowers its head and sniffs the ginkgo leaf, then looks up at the lens.
 [2.8–6.5s] The kitten walks straight toward the lens with natural weight, speeding up over the last few steps; between 4.5 and 6.5 seconds its head and front paws cross the lower window edge first, while the tail and fur tips stay back.
 [6.5–7.6s] The kitten stops about one body length from the lens, in sharp focus, the whole kitten in focus; focus stays on the kitten; its head takes no more than a third of the frame width.
-[7.6–10.0s] The kitten slowly blinks, then tilts its head a little. natural 180-degree shutter motion blur.
-Audio: soft paw steps on stone and light wind, no background music, no vocals.
+[7.6–10.0s] The kitten slowly leans in toward the lens and sniffs the air in front of it; its face grows to about half the image width, nose closest to the lens, eyes in sharp focus; the space above its ears stays clear. It slowly blinks once. natural 180-degree shutter motion blur.
+Audio: quiet paw steps on stone and faint wind; from 6.5s close, soft kitten breathing; from 7.6s gentle, steady purring close to the mic, no background music, no vocals.
 Avoid: text, watermark, human hands, collar, clothes, extra limbs
 --- 小红书发布文案 ---
 标题备选：
@@ -138,7 +139,8 @@ Avoid: text, watermark, human hands, collar, clothes, extra limbs
 - [ ] 不是逆光；深色猫光线足；猫和背景颜色拉开
 - [ ] 提示词头部照抄并引用了本集首帧；锁定短语和共用尾句逐字照抄
 - [ ] 四段时间码齐全；4.5–6.5 秒由头或前爪先出框；6.5–7.6 秒约一个身长、清晰
-- [ ] 收尾是慢动作，没有甩头、扑、后退
+- [ ] 收尾是慢慢凑近嗅一嗅，脸不超过半个画面宽、耳朵上方留空；不碰镜头，没有甩头、扑、后退
+- [ ] Audio 行写了 6.5 秒起的呼吸声和 7.6 秒起的呼噜声
 - [ ] 提示词里没有任何框的名字；Audio 行和 Avoid 行都在
 - [ ] 3 个备选标题、正文 ≤15 字、4–6 个标签，没有猫名
 
@@ -161,7 +163,8 @@ Muse 会把程序的检查结果发给你，格式类似 `3D-06 首帧 FAIL：ce
 | `break_out` | 没写 4.5–6.5 秒由头或前爪先出框 | 在 `[2.8–6.5s]` 段补上 |
 | `first_frame_ref` | 头部没引用本集首帧 | 头部照第三节第 1 条抄 |
 | `closest` | 最近距离写法不对或写了 macro | 按第三节第 5 条 `[6.5–7.6s]` 写 |
-| `ending` | 收尾有甩头、扑、人手等 | 改成慢而小的动作 |
+| `ending` | 收尾有甩头、扑，或舔、碰镜头 | 改成第三节的"吸猫收尾"写法 |
+| `purr_audio` | Audio 行没写呼吸声、呼噜声 | 按第三节第 6 条补上 |
 | `frame_terms` / `camera_terms` | 写了框的名字、文字、变焦、剪切或人手 | 删掉；不想要的东西只放在 Avoid 行 |
 | `audio` | 缺 Audio 行或没写 no background music | 按第三节第 6 条写 |
 | `foreground` | 写了前景物 | 删掉前景描述 |

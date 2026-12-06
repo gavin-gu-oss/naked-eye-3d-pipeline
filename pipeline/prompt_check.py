@@ -139,9 +139,14 @@ def check_prompt(text, ep, frame_report=None):
     if ending is None:
         late = [t for a, _, t in parse_timecodes(block) if a >= R.TIMECODES[3][0] - 0.1]
         ending = " ".join(late)
-    hits = find_unnegated(R.ENDING_BANNED, ending)
-    add("ending", "warn" if hits else "pass",
-        "; ".join(f"fast action after 7.6 s: \"{s}\"" for s in hits) or "slow ending")
+    hits = [f"fast action after 7.6 s: \"{x}\"" for x in find_unnegated(R.ENDING_BANNED, ending)]
+    hits += [f"touches the lens: \"{x}\"" for x in find_unnegated(R.ENDING_CONTACT, ending)]
+    add("ending", "warn" if hits else "pass", "; ".join(hits) or "slow ending")
+    audio_line = " ".join(m.group(0) for m in re.finditer(r"(?im)^\s*audio\s*:.*$", block)) or block
+    purr = re.search(R.PURR_AUDIO, audio_line, re.I)
+    add("purr_audio", "pass" if purr else "warn",
+        "close breathing / purring asked for" if purr
+        else "吸猫收尾: ask for close soft breathing and gentle purring in the Audio line")
 
     hits = find_unnegated(R.FRAME_BANNED, block)
     add("frame_terms", "fail" if hits else "pass",

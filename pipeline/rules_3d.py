@@ -64,6 +64,9 @@ FLAT_DEPTH_SPAN = 0.15
 CLOSEST_REQUIRED = r"one body length|body length from the lens|in sharp focus|whole subject in focus"
 CLOSEST_BANNED = r"\bmacro\b|extreme close-up|\bfills? the (?:close-up )?frame"
 ENDING_BANNED = r"\b(?:shake|shakes|shaking|whip|whips|pounce|pounces|swipe|swipes|jump|jumps|leap|leaps)\b"
+ENDING_CONTACT = (r"\b(?:licks?|licking|touch(?:es|ing)?|press(?:es|ing)?|bumps?|boops?)\b[^.;\n]{0,30}"
+                  r"\b(?:lens|camera)\b")                      # touching the lens smears focus over the frame
+PURR_AUDIO = r"\b(?:purr|purrs|purring|breathing|breath|breaths)\b"   # v4.24 吸猫收尾: close breathing / purring
 FRAME_BANNED = r"\b(?:black bars?|bezel|letterbox|picture frame|polaroid|text|logos?|watermarks?|subtitles?)\b"
 CAMERA_BANNED = r"\b(?:zoom|zooms|zooming|cuts?|hands?)\b"
 LIGHT_RISK = r"\b(?:backlit|backlight|rim light|rimming|golden hour|silhouette|sunset)\b"
