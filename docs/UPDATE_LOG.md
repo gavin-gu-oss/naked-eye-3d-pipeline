@@ -14,6 +14,22 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-12-07 06:15] v4.26.0 原片预检改到 Modal T4
+- **更新时间**：2026-12-07 06:15（UTC+8）
+- **更新人**：Claude。依据顾朋 2026-12-07 05:49 的消息："你看一下要解决这个问题"（Muse 报告 3D-04 原片预检在 CPU 上用了约 1 小时，中途机器重启白跑 58 分钟）。
+- **版本 / Commit**：`v4.26.0`（基于 v4.25.0 `a1e2ad7`，推送 `main`）
+- **更新内容**：
+  - `check-clips` 默认把待查原片一次性交给 Modal T4（`preflight_clips_modal_t4`），模型和阈值不变。
+  - 每查完一集立即保存，重启可续跑；CPU 路径打印进度和剩余时间。
+  - 预检花费记入 Modal 花费日志（`kind: preflight`），不计入每集渲染成本估算。
+- **更新原因**：CPU 预检一集约 1 小时，批量 10～20 集不可行；整批结束才保存，重启就全部白跑。
+- **变更文件**：
+  - 代码：`pipeline/modal_app.py`、`pipeline/batch_render.py`、`pipeline/config.py`、`pipeline/__init__.py`、`scripts/batch.py`、`scripts/source_preflight.py`。
+  - 测试：`tests/test_outframe_v426.py`（新增），版本号断言同步到 4.26.0。
+  - 文档：`docs/批量生产操作手册.md`、`SKILL.md`、`README.md`、`CHANGELOG.md`。
+- **影响范围与回滚点**：只影响 `check-clips`；首帧预检、渲染、Colab 笔记本不变。已成片不受影响。回滚到 `a1e2ad7`，或临时用 `check-clips --where local`。
+- **验收状态**：CI 同款单测全部通过（batch 系列 123 项、unittest 231 项）；新增 9 项单测（假 Modal runner）。Modal T4 实跑待 Muse 下一次 `check-clips` 验证。
+
 ### [2026-12-07 02:00] v4.25.0 开头钩子（方案③）与呼吸声、呼噜声必写
 - **更新时间**：2026-12-07 02:00（UTC+8）
 - **更新人**：Claude。依据顾朋 2026-12-07 01:58 的消息："一般是 720P，或者是稍微小一点……不影响。24 FPS 是没问题的。原片是有声音的，但是我觉得你的提示词说明要放进去。钩子，按照你的推荐来"。

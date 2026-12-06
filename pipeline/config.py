@@ -429,7 +429,10 @@ def should_skip_depth_stage(spec, profile=None):
 
 
 def measured_cost_per_ep(spend_log_path, n=10, default=None):
-    """v4.20: mean `est_cost_usd` of the last `n` recorded Modal runs (all months), else the configured estimate."""
+    """
+    v4.20: mean `est_cost_usd` of the last `n` recorded Modal renders (all months), else the configured estimate.
+    v4.26: preflight runs (kind "preflight", a few cents each) are left out so they do not pull the estimate down.
+    """
     import json as _json
 
     default = MODAL_EST_COST_PER_EP_USD if default is None else float(default)
@@ -441,7 +444,7 @@ def measured_cost_per_ep(spend_log_path, n=10, default=None):
     runs = []
     for key in sorted(data.get("months", {})):
         runs += [float(r.get("est_cost_usd", 0.0)) for r in data["months"][key].get("runs", [])
-                 if float(r.get("est_cost_usd", 0.0)) > 0]
+                 if float(r.get("est_cost_usd", 0.0)) > 0 and r.get("kind", "render") == "render"]
     runs = runs[-int(n):]
     return round(sum(runs) / len(runs), 4) if runs else default
 

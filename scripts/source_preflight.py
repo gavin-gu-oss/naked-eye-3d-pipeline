@@ -9,7 +9,8 @@ the frame still visible at the closest point, calm motion after the break-out, s
 
 Models: BiRefNet (subject mask, same pinned revision as the pipeline) and Depth Anything V2 Small (Apache-2.0) for
 the occlusion check. Runs on CUDA, Apple MPS or CPU; at the default 4 samples/s a 10 s clip is 40 frames
-(about a minute on CPU, a few seconds on a GPU). Network is needed once to download the two models.
+(a few seconds on a GPU; on a small cloud CPU about an hour —
+v4.26 `batch.py check-clips` runs it on a Modal T4). Network is needed once to download the two models.
 
   python3 scripts/source_preflight.py path/to/3D-25-初版成片.mp4 [more.mp4 | folder ...] [--tech F1] [--json out.json]
 
@@ -115,7 +116,10 @@ class Models:
         return cv2.resize(d, (bgr.shape[1], bgr.shape[0]), interpolation=cv2.INTER_LINEAR)
 
 
-def check_clip(path, models, tech, fps_sample, break_window, dump=None, first_frame=None):
+def check_clip(path, models, tech, fps_sample, break_window, dump=None, first_frame=None, progress=None):
+    """`progress`: a label (e.g. the episode); prints frame count, elapsed time and time left about 8 times."""
+    import time
+
     frames, fps, n, eff = sample_frames(path, fps_sample)
     cap = cv2.VideoCapture(path)
     vw, vh = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -123,9 +127,14 @@ def check_clip(path, models, tech, fps_sample, break_window, dump=None, first_fr
     layout = resolve_frame_layout(tech)
     border = get_frame_border_mask(tech, size=(CANVAS_W, CANVAS_H), layout=layout)
     samples = []
-    for t, bgr in frames:
+    t0, every = time.time(), max(1, len(frames) // 8)
+    for k, (t, bgr) in enumerate(frames, 1):
         samples.append({"t": t, "mask": models.mask(bgr), "depth": models.depth_map(bgr),
                         "luma": cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)})
+        if progress and (k % every == 0 or k == len(frames)):
+            el = time.time() - t0
+            print(f"  {progress}: frame {k}/{len(frames)} on {models.device}, {el:.0f} s elapsed, "
+                  f"about {el / k * (len(frames) - k):.0f} s left", flush=True)
     if dump:
         np.savez_compressed(dump, t=np.array([s["t"] for s in samples]),
                             masks=np.stack([s["mask"] for s in samples]),

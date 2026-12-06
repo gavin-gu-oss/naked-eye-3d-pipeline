@@ -16,7 +16,8 @@ interruption.
   python3 scripts/batch.py collect       <batch>
   python3 scripts/batch.py report        <batch>          #                       -> _batch/批次报告.md
 
-Preflight runs on CPU (BiRefNet + Depth Anything V2 Small, the pinned models of scripts/source_preflight.py).
+First-frame preflight runs on CPU (BiRefNet + Depth Anything V2 Small, the pinned models of
+scripts/source_preflight.py). v4.26: the raw-clip preflight runs the same models on a Modal T4 (`--where`).
 """
 import argparse
 import os
@@ -294,42 +295,100 @@ def _thumbs(clip, times=(1.0, 4.0, 6.0, 8.5), w=180):
     return np.hstack([t[:h] for t in tiles])
 
 
+def _remote_preflight_ok(args):
+    """v4.26: `--where auto` uses Modal when a runner is installed (tests) or the modal CLI is on PATH."""
+    import shutil
+
+    if RUNNER_FACTORY is not None:
+        return True
+    if MODEL_FACTORY is not None:                 # tests with fake local models and no fake runner
+        return False
+    return shutil.which(getattr(args, "modal_bin", "modal") or "modal") is not None
+
+
+def _store_clip_result(st, ep, clip, rep, batch_dir):
+    rep["input"] = _sig(clip)
+    st.set_result(ep, "clip", rep)
+    th = _thumbs(clip)
+    if th is not None:
+        _imwrite(os.path.join(_outdir(batch_dir, "clips"), f"{ep}.jpg"), th)
+    if rep["verdict"] == "FAIL":
+        st.advance(ep, "rejected", "clip FAIL: " + ", ".join(
+            c["check"] for c in rep["checks"] if c["level"] == "fail"))
+    else:
+        st.advance(ep, "clip_checked", rep["verdict"])
+
+
 def cmd_check_clips(args):
+    """
+    v4.26: clips that need a check go to one Modal T4 run (a few minutes for a batch; the CPU path took about an
+    hour per clip). `--where local` keeps the CPU path; `--where auto` (default) falls back to it when Modal is not
+    available. Every finished episode is saved at once, so a restart never repeats a finished check.
+    """
     from scripts.source_preflight import check_clip
 
     st = BatchState.load(args.batch_dir)
     eps = discover_episodes(args.batch_dir)
-    models = None
-    lines = ["# 原片预检", "", "| 集 | 原片 | 结果 | 分数 | 问题 | 关键帧 |", "|---|---|---|---|---|---|"]
+    shown, todo = [], []
     for ep in _selected(eps, args):
         e, info = st.get(ep), eps[ep]
         if e["stage"] in _PRE_CLIP:
             continue                                   # not approved yet
         if e["stage"] not in ("approved", "clip_checked", "rejected"):
             continue                                   # already rendering or later
-        clip = info["clip"]
-        if clip is None:
+        if info["clip"] is None:
             print(f"{ep}: waiting for {ep}-初版成片.mp4")
             continue
-        if not _unchanged(e, "clip", clip, args.force):
+        shown.append(ep)
+        if not _unchanged(e, "clip", info["clip"], args.force):
+            todo.append(ep)
+
+    techs = {ep: args.tech or _episode_tech(eps[ep]["folder"], ep) for ep in todo}
+    remote = {}
+    if todo and args.where != "local":
+        if _remote_preflight_ok(args):
+            from pipeline.batch_render import preflight_remote
+            from pipeline.modal_app import PREFLIGHT_GPU
+
+            jobs = [{"ep": ep, "folder": os.path.basename(eps[ep]["folder"]),
+                     "clip": os.path.relpath(eps[ep]["clip"], eps[ep]["folder"]),
+                     "frame": os.path.relpath(eps[ep]["frame"], eps[ep]["folder"]) if eps[ep]["frame"] else None,
+                     "tech": techs[ep]} for ep in todo]
+            print(f"check-clips: {len(todo)} clip(s) on Modal {PREFLIGHT_GPU} ({', '.join(todo)}) ...", flush=True)
+            try:
+                res = preflight_remote(jobs, [eps[ep]["folder"] for ep in todo], _runner(args),
+                                       _outdir(args.batch_dir), args.fps_sample)
+                remote = res["reports"]
+                print(f"check-clips: Modal {PREFLIGHT_GPU} done in {res.get('elapsed_sec', 0):.0f} s, "
+                      f"about ${float(res.get('est_cost_usd') or 0):.3f}", flush=True)
+            except Exception as exc:
+                if args.where == "modal":
+                    print(f"check-clips: Modal preflight FAILED — {exc}")
+                    return 1
+                print(f"check-clips: Modal preflight unavailable ({exc}); falling back to the local CPU (slow)")
+        elif args.where == "modal":
+            print("check-clips: --where modal, but the modal CLI is not available")
+            return 1
+        else:
+            print("check-clips: modal CLI not found; checking on the local CPU (slow)")
+
+    models = None
+    for ep in todo:
+        rep = remote.get(ep)
+        if rep is None:
             models = models or make_models(args)
-            rep = check_clip(clip, models, args.tech or _episode_tech(info["folder"], ep), args.fps_sample,
-                             BREAK_WINDOW_SEC, first_frame=info["frame"])
-            rep["input"] = _sig(clip)
-            st.set_result(ep, "clip", rep)
-            th = _thumbs(clip)
-            if th is not None:
-                _imwrite(os.path.join(_outdir(args.batch_dir, "clips"), f"{ep}.jpg"), th)
-            if rep["verdict"] == "FAIL":
-                st.advance(ep, "rejected", "clip FAIL: " + ", ".join(
-                    c["check"] for c in rep["checks"] if c["level"] == "fail"))
-            else:
-                st.advance(ep, "clip_checked", rep["verdict"])
-        rep = e["results"]["clip"]
+            rep = check_clip(eps[ep]["clip"], models, techs[ep], args.fps_sample, BREAK_WINDOW_SEC,
+                             first_frame=eps[ep]["frame"], progress=ep)
+        _store_clip_result(st, ep, eps[ep]["clip"], rep, args.batch_dir)
+        st.save()                                      # checkpoint: a restart skips finished episodes
+
+    lines = ["# 原片预检", "", "| 集 | 原片 | 结果 | 分数 | 问题 | 关键帧 |", "|---|---|---|---|---|---|"]
+    for ep in shown:
+        rep = st.get(ep)["results"]["clip"]
         _print_report(ep, rep)
         issues = "<br>".join(f"{c['level'].upper()} {c['check']}: {c['detail']}" for c in rep["checks"]
                              if c["level"] in ("fail", "warn")) or "—"
-        lines.append(f"| {ep} | {os.path.basename(clip)} | {rep['verdict']} | {rep['score']} | "
+        lines.append(f"| {ep} | {os.path.basename(eps[ep]['clip'])} | {rep['verdict']} | {rep['score']} | "
                      f"{issues.replace('|', '/')} | ![](clips/{ep}.jpg) |")
     st.save()
     out = os.path.join(_outdir(args.batch_dir), "原片预检.md")
@@ -445,6 +504,10 @@ def build_parser():
     p.add_argument("--tech", default=None, help="frame scheme for every episode (default: each episode's own "
                    "outframe_config.json tech, else the series template)")
     p.add_argument("--fps-sample", type=float, default=4.0)
+    p.add_argument("--where", choices=("auto", "modal", "local"), default="auto",
+                   help="v4.26: where to run the models — auto (default): Modal T4, else the local CPU; "
+                   "modal: Modal only; local: CPU only (about an hour per clip on a small cloud machine)")
+    p.add_argument("--modal-bin", default="modal")
     p = sub.add_parser("render", help="submit clip-checked episodes: Modal up to the $30 cap, overflow to Colab")
     p.add_argument("batch_dir")
     p.add_argument("--gpu", default="L40S")

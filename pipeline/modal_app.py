@@ -115,6 +115,52 @@ def filter_vda_requirements(lines, excluded=VDA_EXCLUDED_PKGS):
 MODAL_EPISODE_TIMEOUT_SEC = 7200   # v4.16.2: SeedVR2 base plate adds GPU time per episode (was 3600)
 
 
+PREFLIGHT_GPU = "T4"                # v4.26: raw-clip preflight (BiRefNet + Depth Anything V2 Small, 40 frames per clip)
+PREFLIGHT_TIMEOUT_SEC = 1800
+PREFLIGHT_PLANNED_USD = 0.05
+PREFLIGHT_JSON_MARK = "OUTFRAME_PREFLIGHT_JSON:"
+
+
+def run_clip_preflight_jobs(jobs, root, models, check_clip, fps_sample=4.0, break_window=None):
+    """
+    v4.26: score raw clips that sit in the sources volume. `jobs` items: {"ep", "folder", "clip", "frame", "tech"}
+    (folder relative to `root`, clip / frame plain file names). Returns {ep: report}; a clip that cannot be read
+    becomes a FAIL report instead of stopping the other episodes.
+    """
+    from pipeline.rules_3d import BREAK_WINDOW_SEC
+
+    window = tuple(break_window or BREAK_WINDOW_SEC)
+    out = {}
+    for job in jobs:
+        ep = job["ep"]
+        folder = os.path.join(root, job["folder"])
+        clip = os.path.join(folder, job["clip"])
+        frame = os.path.join(folder, job["frame"]) if job.get("frame") else None
+        t0 = time.time()
+        try:
+            rep = check_clip(clip, models, job.get("tech") or "F1", fps_sample, window,
+                             first_frame=frame, progress=ep)
+        except Exception as exc:  # one broken clip must not cost the rest of the batch
+            rep = {"verdict": "FAIL", "score": 0.0, "checks": [
+                {"check": "clip_unreadable", "level": "fail", "detail": f"{job['clip']}: {exc}", "value": None}]}
+        rep["elapsed_sec"] = round(time.time() - t0, 2)
+        print(f"[PREFLIGHT] {ep}: {rep['verdict']} ({rep['score']}/10) in {rep['elapsed_sec']} s", flush=True)
+        out[ep] = rep
+    return out
+
+
+def parse_preflight_output(text):
+    """The JSON line the preflight entrypoint prints after PREFLIGHT_JSON_MARK, or None."""
+    for line in reversed(str(text or "").splitlines()):
+        i = line.find(PREFLIGHT_JSON_MARK)
+        if i >= 0:
+            try:
+                return json.loads(line[i + len(PREFLIGHT_JSON_MARK):])
+            except ValueError:
+                return None
+    return None
+
+
 def resolve_modal_gpu(gpu="L40S"):
     """Normalize user GPU tier (L40S/L4/A100/A10/H100/T4) -> (canonical_label, modal_gpu_spec)."""
     g = str(gpu or "L40S").strip().upper()
@@ -150,8 +196,8 @@ def check_modal_budget(spend_log_path, planned_cost_usd=0.50, budget_usd=MODAL_M
     return allowed, round(spent, 4), remaining
 
 
-def record_modal_spend(spend_log_path, ep, gpu, elapsed_sec, status="passed"):
-    """Append per-episode Modal spend entry into _logs/modal_spend.json."""
+def record_modal_spend(spend_log_path, ep, gpu, elapsed_sec, status="passed", kind="render"):
+    """Append a Modal spend entry into _logs/modal_spend.json (`kind`: render, or preflight for v4.26 clip checks)."""
     month_key = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")
     cost = estimate_modal_cost_usd(elapsed_sec, gpu=gpu)
     data = {"budget_usd": MODAL_MONTHLY_BUDGET_USD, "months": {}}
@@ -168,6 +214,7 @@ def record_modal_spend(spend_log_path, ep, gpu, elapsed_sec, status="passed"):
         "elapsed_sec": round(float(elapsed_sec), 2),
         "est_cost_usd": cost,
         "status": status,
+        "kind": kind,
         "recorded_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     })
     m_entry["total_usd"] = round(sum(float(r.get("est_cost_usd", 0.0)) for r in m_entry["runs"]), 4)
@@ -499,6 +546,37 @@ if modal is not None:
         "H100": render_episode_modal_h100,
         "T4": render_episode_modal_t4,
     }
+
+    @app.function(image=image, gpu=PREFLIGHT_GPU, timeout=PREFLIGHT_TIMEOUT_SEC, retries=_COMMON_RETRIES,
+                  volumes=_COMMON_VOLUMES)
+    def preflight_clips_modal_t4(jobs_json: str, fps_sample: float = 4.0) -> str:
+        """
+        v4.26: raw-clip preflight on a T4 (the CPU path took about an hour per clip on Muse's cloud computer).
+        Run directly: `modal run pipeline/modal_app.py::preflight_clips_modal_t4 --jobs-json '<json>' -w out.json`.
+        Returns (and prints after PREFLIGHT_JSON_MARK) a JSON string, so `modal run -w` can save it.
+        """
+        from scripts.source_preflight import Models, check_clip
+
+        t0 = time.time()
+        vol_outputs.reload()
+        spend_log = os.path.join(VOL_OUTPUTS_MOUNT, "_logs", "modal_spend.json")
+        allowed, spent, _ = check_modal_budget(spend_log, planned_cost_usd=PREFLIGHT_PLANNED_USD)
+        if not allowed:
+            raise RuntimeError(
+                f"[MODAL-BUDGET-ABORT] Monthly spend ${spent:.2f} reached/exceeds ${MODAL_MONTHLY_BUDGET_USD:.2f} cap."
+            )
+        vol_sources.reload()
+        jobs = json.loads(jobs_json)
+        models = Models(device="cuda")
+        reports = run_clip_preflight_jobs(jobs, VOL_SOURCES_MOUNT, models, check_clip, fps_sample=fps_sample)
+        elapsed = time.time() - t0
+        label = "preflight:" + ",".join(j["ep"] for j in jobs)
+        cost, month_total = record_modal_spend(spend_log, label, PREFLIGHT_GPU, elapsed, kind="preflight")
+        vol_outputs.commit()
+        out = json.dumps({"reports": reports, "gpu": PREFLIGHT_GPU, "elapsed_sec": round(elapsed, 2),
+                          "est_cost_usd": cost, "month_total_usd": month_total}, ensure_ascii=False)
+        print(PREFLIGHT_JSON_MARK + out, flush=True)
+        return out
 
     @app.local_entrypoint()
     def cli_entry(

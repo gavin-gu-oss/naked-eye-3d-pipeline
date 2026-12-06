@@ -5,6 +5,20 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.26.0] - 2026-12-07
+
+原片预检从 CPU 搬到 Modal T4，解决"一集预检要 1 小时"的问题。
+
+### Changed
+- **`check-clips` 默认在 Modal T4 上跑**（`pipeline/modal_app.py` 新增 `preflight_clips_modal_t4`，`pipeline/batch_render.py` 新增 `preflight_remote`）：
+  - 把这一批待查的集的文件夹传到 `outframe-sources` 卷（和渲染用同一路径），一次 T4 调用查完全部，用 `modal run -w` 取回结果。
+  - 模型、阈值、采样（每秒 4 帧，每集 40 帧）和 CPU 路径完全一样，只是换了硬件。一批几分钟、几美分。
+  - 花费记入 Modal 花费日志，标 `kind: preflight`；`measured_cost_per_ep` 只算渲染，不会被预检拉低。
+  - `--where auto|modal|local`：auto（默认）Modal 不可用时退回 CPU 并警告；modal 失败就报错；local 只用 CPU。
+- **断点续跑**：每查完一集立刻写入 `status.json`。以前整批查完才保存，机器中途重启会白跑（这次 3D-04 第一轮跑了 58 分钟没出结果）。
+- **CPU 路径打印进度**：每集约 8 次，显示第几帧、已用时间、大约剩余时间（`check_clip(progress=...)`）。
+- 一集原片读不出来时记为 FAIL（`clip_unreadable`），不影响同批其他集。
+
 ## [4.25.0] - 2026-12-07
 
 开头钩子（顾朋选方案③），呼吸声和呼噜声改为必写。
