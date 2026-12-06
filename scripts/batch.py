@@ -17,7 +17,7 @@ interruption.
   python3 scripts/batch.py report        <batch>          #                       -> _batch/批次报告.md
 
 First-frame preflight runs on CPU (BiRefNet + Depth Anything V2 Small, the pinned models of
-scripts/source_preflight.py). v4.26: the raw-clip preflight runs the same models on a Modal T4 (`--where`).
+scripts/source_preflight.py). v4.26: the raw-clip preflight runs the same models on a Modal T4 only.
 """
 import argparse
 import os
@@ -295,15 +295,11 @@ def _thumbs(clip, times=(1.0, 4.0, 6.0, 8.5), w=180):
     return np.hstack([t[:h] for t in tiles])
 
 
-def _remote_preflight_ok(args):
-    """v4.26: `--where auto` uses Modal when a runner is installed (tests) or the modal CLI is on PATH."""
+def _modal_available(args):
+    """A fake runner is installed (tests) or the modal CLI is on PATH."""
     import shutil
 
-    if RUNNER_FACTORY is not None:
-        return True
-    if MODEL_FACTORY is not None:                 # tests with fake local models and no fake runner
-        return False
-    return shutil.which(getattr(args, "modal_bin", "modal") or "modal") is not None
+    return RUNNER_FACTORY is not None or shutil.which(getattr(args, "modal_bin", "modal") or "modal") is not None
 
 
 def _store_clip_result(st, ep, clip, rep, batch_dir):
@@ -321,11 +317,12 @@ def _store_clip_result(st, ep, clip, rep, batch_dir):
 
 def cmd_check_clips(args):
     """
-    v4.26: clips that need a check go to one Modal T4 run (a few minutes for a batch; the CPU path took about an
-    hour per clip). `--where local` keeps the CPU path; `--where auto` (default) falls back to it when Modal is not
-    available. Every finished episode is saved at once, so a restart never repeats a finished check.
+    v4.26.1: the raw-clip preflight runs only on a Modal T4 (one call for every clip that needs a check, a few
+    minutes per batch). There is no CPU path: it took about an hour per clip on a small cloud machine. When Modal
+    fails, nothing is recorded and the command exits 1. Every finished episode is saved at once.
     """
-    from scripts.source_preflight import check_clip
+    from pipeline.batch_render import preflight_remote
+    from pipeline.modal_app import PREFLIGHT_GPU
 
     st = BatchState.load(args.batch_dir)
     eps = discover_episodes(args.batch_dir)
@@ -343,44 +340,27 @@ def cmd_check_clips(args):
         if not _unchanged(e, "clip", info["clip"], args.force):
             todo.append(ep)
 
-    techs = {ep: args.tech or _episode_tech(eps[ep]["folder"], ep) for ep in todo}
-    remote = {}
-    if todo and args.where != "local":
-        if _remote_preflight_ok(args):
-            from pipeline.batch_render import preflight_remote
-            from pipeline.modal_app import PREFLIGHT_GPU
-
-            jobs = [{"ep": ep, "folder": os.path.basename(eps[ep]["folder"]),
-                     "clip": os.path.relpath(eps[ep]["clip"], eps[ep]["folder"]),
-                     "frame": os.path.relpath(eps[ep]["frame"], eps[ep]["folder"]) if eps[ep]["frame"] else None,
-                     "tech": techs[ep]} for ep in todo]
-            print(f"check-clips: {len(todo)} clip(s) on Modal {PREFLIGHT_GPU} ({', '.join(todo)}) ...", flush=True)
-            try:
-                res = preflight_remote(jobs, [eps[ep]["folder"] for ep in todo], _runner(args),
-                                       _outdir(args.batch_dir), args.fps_sample)
-                remote = res["reports"]
-                print(f"check-clips: Modal {PREFLIGHT_GPU} done in {res.get('elapsed_sec', 0):.0f} s, "
-                      f"about ${float(res.get('est_cost_usd') or 0):.3f}", flush=True)
-            except Exception as exc:
-                if args.where == "modal":
-                    print(f"check-clips: Modal preflight FAILED — {exc}")
-                    return 1
-                print(f"check-clips: Modal preflight unavailable ({exc}); falling back to the local CPU (slow)")
-        elif args.where == "modal":
-            print("check-clips: --where modal, but the modal CLI is not available")
+    if todo:
+        if not _modal_available(args):
+            print("check-clips: the modal CLI is not available — install it and log in (`modal token new`); "
+                  "the raw-clip preflight runs only on Modal")
             return 1
-        else:
-            print("check-clips: modal CLI not found; checking on the local CPU (slow)")
-
-    models = None
-    for ep in todo:
-        rep = remote.get(ep)
-        if rep is None:
-            models = models or make_models(args)
-            rep = check_clip(eps[ep]["clip"], models, techs[ep], args.fps_sample, BREAK_WINDOW_SEC,
-                             first_frame=eps[ep]["frame"], progress=ep)
-        _store_clip_result(st, ep, eps[ep]["clip"], rep, args.batch_dir)
-        st.save()                                      # checkpoint: a restart skips finished episodes
+        jobs = [{"ep": ep, "folder": os.path.basename(eps[ep]["folder"]),
+                 "clip": os.path.relpath(eps[ep]["clip"], eps[ep]["folder"]),
+                 "frame": os.path.relpath(eps[ep]["frame"], eps[ep]["folder"]) if eps[ep]["frame"] else None,
+                 "tech": args.tech or _episode_tech(eps[ep]["folder"], ep)} for ep in todo]
+        print(f"check-clips: {len(todo)} clip(s) on Modal {PREFLIGHT_GPU} ({', '.join(todo)}) ...", flush=True)
+        try:
+            res = preflight_remote(jobs, [eps[ep]["folder"] for ep in todo], _runner(args),
+                                   _outdir(args.batch_dir), args.fps_sample)
+        except Exception as exc:
+            print(f"check-clips: Modal preflight FAILED — {exc}")
+            return 1
+        print(f"check-clips: Modal {PREFLIGHT_GPU} done in {res.get('elapsed_sec', 0):.0f} s, "
+              f"about ${float(res.get('est_cost_usd') or 0):.3f}", flush=True)
+        for ep in todo:
+            _store_clip_result(st, ep, eps[ep]["clip"], res["reports"][ep], args.batch_dir)
+            st.save()                                  # checkpoint
 
     lines = ["# 原片预检", "", "| 集 | 原片 | 结果 | 分数 | 问题 | 关键帧 |", "|---|---|---|---|---|---|"]
     for ep in shown:
@@ -499,14 +479,11 @@ def build_parser():
     p.add_argument("--auto", action="store_true", help="v4.21 no-look flow: approve all PASS/WARN episodes, "
                    "list FAIL ones for regeneration")
     p.add_argument("--override", default=None, help="顾朋's own words, required to approve a FAIL")
-    p = sub.add_parser("check-clips", help="raw-clip preflight for approved episodes")
-    common(p, models=True)
+    p = sub.add_parser("check-clips", help="raw-clip preflight for approved episodes (Modal T4)")
+    common(p)
     p.add_argument("--tech", default=None, help="frame scheme for every episode (default: each episode's own "
                    "outframe_config.json tech, else the series template)")
     p.add_argument("--fps-sample", type=float, default=4.0)
-    p.add_argument("--where", choices=("auto", "modal", "local"), default="auto",
-                   help="v4.26: where to run the models — auto (default): Modal T4, else the local CPU; "
-                   "modal: Modal only; local: CPU only (about an hour per clip on a small cloud machine)")
     p.add_argument("--modal-bin", default="modal")
     p = sub.add_parser("render", help="submit clip-checked episodes: Modal up to the $30 cap, overflow to Colab")
     p.add_argument("batch_dir")

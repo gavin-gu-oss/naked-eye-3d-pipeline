@@ -1,4 +1,4 @@
-"""v4.26.0: raw-clip preflight on a Modal T4 (fake runner), CPU fallback, per-episode checkpoint, spend kinds."""
+"""v4.26: raw-clip preflight on a Modal T4 only (fake runner), no CPU path, spend kinds."""
 import json
 import os
 import sys
@@ -130,49 +130,43 @@ def test_regenerated_clip_is_sent_and_unchanged_one_skipped(tmp_path, monkeypatc
     assert BatchState.load(b).get("3D-04")["stage"] == "clip_checked"
 
 
-def test_auto_falls_back_to_cpu_when_modal_fails(tmp_path, monkeypatch, capsys):
+class ExplodingModels(FakeModels):
+    def mask(self, bgr):
+        raise AssertionError("check-clips must never run the models on the local machine")
+
+
+def test_modal_failure_records_nothing_and_never_uses_the_cpu(tmp_path, monkeypatch, capsys):
+    b = _approved_batch(tmp_path, eps=("3D-04",))
+    _install(monkeypatch, ExplodingModels(), PreflightRunner(fail_run=True))
+    assert batch.main(["check-clips", b]) == 1
+    assert "Modal preflight FAILED" in capsys.readouterr().out
+    e = BatchState.load(b).get("3D-04")
+    assert "clip" not in e["results"] and e["stage"] == "approved"
+
+
+def test_no_modal_cli_is_an_error(tmp_path, monkeypatch, capsys):
+    b = _approved_batch(tmp_path, eps=("3D-04",))
+    _install(monkeypatch, ExplodingModels(), None)
+    assert batch.main(["check-clips", b, "--modal-bin", "no-such-modal-binary"]) == 1
+    assert "runs only on Modal" in capsys.readouterr().out
+
+
+def test_no_where_option_any_more():
+    import pytest
+    with pytest.raises(SystemExit):
+        batch.build_parser().parse_args(["check-clips", "x", "--where", "local"])
+
+
+def test_real_check_runs_through_the_fake_modal_body(tmp_path, monkeypatch):
+    from tests.fake_modal import LocalPreflightRunner
     b = _approved_batch(tmp_path, eps=("3D-04",))
     models = FakeModels()
-    _install(monkeypatch, models, PreflightRunner(fail_run=True))
+    monkeypatch.setattr(batch, "MODEL_FACTORY", lambda args: ExplodingModels())
+    monkeypatch.setattr(batch, "RUNNER_FACTORY", lambda args: LocalPreflightRunner(b, models))
     assert batch.main(["check-clips", b]) == 0
-    out = capsys.readouterr().out
-    assert "falling back to the local CPU" in out and "3D-04: frame" in out   # CPU progress lines
-    assert models.calls > 0
-    assert BatchState.load(b).get("3D-04")["results"]["clip"]["device"] == "cpu"
-
-
-def test_where_modal_does_not_fall_back(tmp_path, monkeypatch):
-    b = _approved_batch(tmp_path, eps=("3D-04",))
-    models = FakeModels()
-    _install(monkeypatch, models, PreflightRunner(fail_run=True))
-    assert batch.main(["check-clips", b, "--where", "modal"]) == 1
-    assert models.calls == 0
-    assert "clip" not in BatchState.load(b).get("3D-04")["results"]
-
-
-def test_where_local_never_calls_modal(tmp_path, monkeypatch):
-    b = _approved_batch(tmp_path, eps=("3D-04",))
-    runner = PreflightRunner()
-    _install(monkeypatch, FakeModels(), runner)
-    assert batch.main(["check-clips", b, "--where", "local"]) == 0
-    assert runner.calls == []
-
-
-def test_each_episode_is_saved_as_soon_as_it_is_checked(tmp_path, monkeypatch):
-    b = _approved_batch(tmp_path)
-    # 2 s clips at 4 samples/s = 8 masks per clip: the second clip dies midway (machine restart)
-    _install(monkeypatch, FakeModels(fail_on=10), None)
-    try:
-        batch.main(["check-clips", b, "--where", "local"])
-    except RuntimeError:
-        pass
-    st = BatchState.load(b)
-    assert "clip" in st.get("3D-04")["results"]                # finished before the crash: kept
-    assert "clip" not in st.get("3D-05")["results"]
-    models = FakeModels()
-    _install(monkeypatch, models, None)
-    batch.main(["check-clips", b, "--where", "local"])
-    assert models.calls == 8                                   # only 3D-05 is checked again
+    rep = BatchState.load(b).get("3D-04")["results"]["clip"]
+    assert models.calls == 8 and rep["verdict"] == "FAIL"           # 2 s clip: duration fails
+    assert any(c["check"] == "duration" for c in rep["checks"])
 
 
 def test_run_jobs_keeps_going_after_a_broken_clip(tmp_path):

@@ -14,6 +14,16 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-12-07 06:45] v4.26.1 原片预检去掉 CPU 路径
+- **更新时间**：2026-12-07 06:45（UTC+8）
+- **更新人**：Claude。依据顾朋 2026-12-07 06:29 的消息："CPU 路径不要保留，直接去掉吧。"
+- **版本 / Commit**：`v4.26.1`（基于 v4.26.0 `a11fa13`，推送 `main`）
+- **更新内容**：`check-clips` 只走 Modal T4；删除 `--where` 和 CPU 退路；Modal 失败不记录结果、返回 1。
+- **更新原因**：CPU 一集约 1 小时，留着退路会在 Modal 出问题时悄悄退回 CPU 慢跑。
+- **变更文件**：`scripts/batch.py`、`pipeline/__init__.py`、`tests/test_outframe_v426.py`、`tests/test_batch_cli.py`、`tests/fake_modal.py`（新增）、版本号断言、`docs/批量生产操作手册.md`、`SKILL.md`、`CHANGELOG.md`。
+- **影响范围与回滚点**：只影响 `check-clips`。回滚到 `a11fa13`。
+- **验收状态**：CI 同款单测通过；Modal T4 实跑待 Muse 下一次 `check-clips`。
+
 ### [2026-12-07 06:15] v4.26.0 原片预检改到 Modal T4
 - **更新时间**：2026-12-07 06:15（UTC+8）
 - **更新人**：Claude。依据顾朋 2026-12-07 05:49 的消息："你看一下要解决这个问题"（Muse 报告 3D-04 原片预检在 CPU 上用了约 1 小时，中途机器重启白跑 58 分钟）。

@@ -5,6 +5,16 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.26.1] - 2026-12-07
+
+原片预检去掉 CPU 路径（顾朋："CPU 路径不要保留，直接去掉吧"）。
+
+### Removed
+- **`check-clips --where` 和 CPU 退路**：原片预检只在 Modal T4 上跑。Modal 失败时打印 `Modal preflight FAILED`，什么都不记录，返回 1；没装 modal CLI 也直接报错。`check-clips` 不再接受 `--device`、`--biref-size`。
+
+### Changed
+- 测试新增 `tests/fake_modal.py`：假的 Modal runner 在本地执行 T4 函数的同一段代码，检查逻辑仍按真实阈值测。
+
 ## [4.26.0] - 2026-12-07
 
 原片预检从 CPU 搬到 Modal T4，解决"一集预检要 1 小时"的问题。
