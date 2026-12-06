@@ -18,7 +18,13 @@ from pipeline.config import (
     channel_output_filename,
     measured_cost_per_ep,
 )
-from pipeline.modal_app import VOL_OUTPUTS_NAME, VOL_SOURCES_NAME, estimate_modal_cost_usd, record_modal_spend
+from pipeline.modal_app import (
+    VOL_OUTPUTS_NAME,
+    VOL_SOURCES_NAME,
+    estimate_modal_cost_usd,
+    parse_preflight_output,
+    record_modal_spend,
+)
 
 BACKOFF_SEC = (120, 240, 480, 960)
 PENDING_GIVEUP_SEC = 900          # a pending submit with no id and no new log output after this may be resubmitted
@@ -132,6 +138,39 @@ def submit_modal(ep, folder, gpu, runner, sleep=time.sleep, log_dir=None, on_sta
             continue
         break
     raise SubmitError(f"{ep}: modal run failed (rc={rc}): {(out or '')[-300:]}")
+
+
+def preflight_remote(jobs, folders, runner, scratch_dir, fps_sample=4.0):
+    """
+    v4.26: run the raw-clip preflight on a Modal T4. Uploads each episode folder to the sources volume (the same
+    path the render uses), runs `preflight_clips_modal_t4` once for all jobs and returns its result dict
+    ({"reports": {ep: report}, "elapsed_sec", "est_cost_usd", ...}). Raises SubmitError when anything fails, so the
+    caller can fall back to the CPU path.
+    """
+    for folder in folders:
+        name = os.path.basename(os.path.normpath(folder))
+        rc, out = runner.run(["modal", "volume", "put", "--force", VOL_SOURCES_NAME, folder, f"/{name}"])
+        if rc != 0:
+            raise SubmitError(f"{name}: volume upload failed (rc={rc}): {(out or '')[-300:]}")
+    os.makedirs(scratch_dir, exist_ok=True)
+    result_path = os.path.join(scratch_dir, "preflight-remote.json")
+    if os.path.isfile(result_path):
+        os.remove(result_path)
+    argv = ["modal", "run", "-w", result_path,
+            os.path.join(_REPO, "pipeline", "modal_app.py") + "::preflight_clips_modal_t4",
+            "--jobs-json", json.dumps(jobs, ensure_ascii=False), "--fps-sample", str(float(fps_sample))]
+    rc, out = runner.run(argv)
+    res = None
+    if os.path.isfile(result_path):
+        with open(result_path, "r", encoding="utf-8") as f:
+            res = _json(f.read())
+    res = res or parse_preflight_output(out)
+    if rc != 0 or not isinstance(res, dict) or not isinstance(res.get("reports"), dict):
+        raise SubmitError(f"remote preflight failed (rc={rc}): {(out or '')[-300:]}")
+    missing = [j["ep"] for j in jobs if j["ep"] not in res["reports"]]
+    if missing:
+        raise SubmitError(f"remote preflight returned no report for {missing}")
+    return res
 
 
 def volume_month_spent(runner, scratch_dir):
