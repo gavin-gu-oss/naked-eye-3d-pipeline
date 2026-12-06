@@ -209,11 +209,11 @@ def cmd_approve(args):
     return rc
 
 
-def _episode_tech(folder):
-    """The frame the episode will be rendered with: outframe_config.json `tech`, else the default (A)."""
+def _episode_tech(folder, ep):
+    """The frame the episode will be rendered with: outframe_config.json `tech`, else the series template."""
     import json
 
-    from pipeline.config import DEFAULT_EPISODE_PRESET
+    from pipeline.config import series_tech
     for name in ("outframe_config.json", "planb_config.json"):
         p = os.path.join(folder, name)
         if os.path.isfile(p):
@@ -224,7 +224,7 @@ def _episode_tech(folder):
                     return str(t).upper()
             except (OSError, ValueError):
                 pass
-    return DEFAULT_EPISODE_PRESET[0]
+    return series_tech(ep)
 
 
 def _thumbs(clip, times=(1.0, 4.0, 6.0, 8.5), w=180):
@@ -264,7 +264,7 @@ def cmd_check_clips(args):
             continue
         if not _unchanged(e, "clip", clip, args.force):
             models = models or make_models(args)
-            rep = check_clip(clip, models, args.tech or _episode_tech(info["folder"]), args.fps_sample,
+            rep = check_clip(clip, models, args.tech or _episode_tech(info["folder"], ep), args.fps_sample,
                              BREAK_WINDOW_SEC, first_frame=info["frame"])
             rep["input"] = _sig(clip)
             st.set_result(ep, "clip", rep)
@@ -388,7 +388,7 @@ def build_parser():
     p = sub.add_parser("check-clips", help="raw-clip preflight for approved episodes")
     common(p, models=True)
     p.add_argument("--tech", default=None, help="frame scheme for every episode (default: each episode's own "
-                   "outframe_config.json tech, else A)")
+                   "outframe_config.json tech, else the series template)")
     p.add_argument("--fps-sample", type=float, default=4.0)
     p = sub.add_parser("render", help="submit clip-checked episodes: Modal up to the $30 cap, overflow to Colab")
     p.add_argument("batch_dir")

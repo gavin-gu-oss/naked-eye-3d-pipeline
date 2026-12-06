@@ -63,7 +63,8 @@ Rules the tools enforce:
 - **No double renders**: the state is saved before and after every submit. An interrupted `render` never starts an episode twice; a submit whose app id did not appear in time is picked up from its log (`_batch/logs/<ep>.log`) on the next run instead of being resubmitted.
 - **No downgrade**: a failed render is reported as failed — no GPU swap, no lower resolution, no skipped QC.
 - **Protected episodes** (`3D-01`, `3D-02`, `3D-03` — the three kept finished episodes) are never submitted, and `import-gemini` refuses to write them.
-- **Fresh episodes**: the first-batch per-episode presets (`KNOWN_PRESETS`) now apply only to the golden-sample folders; a new `3D-04` starts from the defaults (frame A) plus its own `outframe_config.json`. `check-clips` uses each episode's own frame unless `--tech` is given.
+- **Frame template (猫咪出圈 series, v4.22)**: F1 50% / A 30% / TP 20%, fixed by the episode number's last digit (`pipeline.config.SERIES_TECH_PATTERN`: 0 F1, 1 A, 2 F1, 3 TP, 4 F1, 5 A, 6 F1, 7 TP, 8 F1, 9 A), so every ten episodes hit the mix exactly and neighbours never share a frame. An episode's own `outframe_config.json` `tech` wins. The first-batch per-episode presets (`KNOWN_PRESETS`) apply only to the golden-sample folders. `check-clips` uses each episode's frame unless `--tech` is given.
+- **Cast**: only the V4.2 cats of the 小红书运营总规范; 顾朋 names the cats of each batch, Muse uploads their character cards to Gemini, and the brief carries each breed's verbatim lock phrase. Prompts follow the V5.1 skeleton (positive description, no frame names, a final `Avoid:` line, which the prompt gate reads as a negation).
 
 What each gate checks (all thresholds in `pipeline/rules_3d.py`; calibration notes in `docs/calibration/2026-12-v420-preflight.md`):
 

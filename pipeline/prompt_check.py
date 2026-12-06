@@ -71,10 +71,16 @@ def _sentence(text, pos):
     return " ".join(text[s:m.start() if m else len(text)].split())[:120]
 
 
+_AVOID_LINE = re.compile(r"^\s*(?:[-*]\s*)?\**\s*avoid\b", re.I)
+
+
 def find_unnegated(pattern, text):
     """Sentences (<=120 chars) where `pattern` matches without a negation in the 4 words before it."""
     hits = []
     for m in re.finditer(pattern, text, re.I):
+        line = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
+        if _AVOID_LINE.match(line):                      # V5.1 `Avoid: a, b, c` lists only what to leave out
+            continue
         lead = text[_sentence_start(text, m.start()):m.start()]
         lead = _CLAUSE.split(lead)[-1]                   # a negation does not reach across ", ; and then but"
         before = _WORD.findall(lead)[-4:]

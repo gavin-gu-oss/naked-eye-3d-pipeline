@@ -5,6 +5,7 @@ run-mode definitions, and pop-out trigger/region helpers.
 """
 import hashlib
 import json
+import re
 import os
 
 from . import PIPELINE_VERSION  # noqa: F401
@@ -445,6 +446,22 @@ def measured_cost_per_ep(spend_log_path, n=10, default=None):
     return round(sum(runs) / len(runs), 4) if runs else default
 
 
+# v4.22 (2026-12-06, 顾朋): the 猫咪出圈 series draws its frame template from F1 50% / A 30% / TP 20%. The choice is
+# fixed by the episode number (one slot per last digit), so every ten episodes hit the mix exactly, neighbours never
+# share a template and a re-render always gets the same frame. An episode's own outframe_config.json `tech` wins.
+SERIES_NAME = "猫咪出圈"
+SERIES_TECH_MIX = {"F1": 0.5, "A": 0.3, "TP": 0.2}
+SERIES_TECH_PATTERN = ("F1", "A", "F1", "TP", "F1", "A", "F1", "TP", "F1", "A")   # slot = episode number % 10
+
+
+def series_tech(ep):
+    """Frame template of a series episode (`3D-XX`) under SERIES_TECH_PATTERN."""
+    m = re.search(r"(\d+)$", str(ep))
+    if not m:
+        return DEFAULT_EPISODE_PRESET[0]
+    return SERIES_TECH_PATTERN[int(m.group(1)) % len(SERIES_TECH_PATTERN)]
+
+
 def golden_folder_names():
     """Folder names of the golden samples (golden/golden_samples.json `drive_folder`), the only users of KNOWN_PRESETS."""
     p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "golden", "golden_samples.json")
@@ -456,7 +473,7 @@ def golden_folder_names():
 
 
 def episode_preset(ep, folder):
-    """(tech, z, cover_t, duration) for an episode folder: the first-batch preset for golden folders, else defaults."""
+    """(tech, z, cover_t, duration): the first-batch preset for golden folders, else the series template + defaults."""
     if os.path.basename(os.path.normpath(folder)) in golden_folder_names():
         return KNOWN_PRESETS.get(ep, DEFAULT_EPISODE_PRESET)
-    return DEFAULT_EPISODE_PRESET
+    return (series_tech(ep),) + tuple(DEFAULT_EPISODE_PRESET[1:])

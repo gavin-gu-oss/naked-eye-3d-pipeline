@@ -93,7 +93,7 @@ class TestOutFramev41AuditFixes(unittest.TestCase):
                     f.write(b"dummy")
             spec = r.resolve_episode_spec("3D-03", ep_dir)
             self.assertEqual(os.path.basename(spec["source_video"]), "3D-03-初版成片-R5.mp4")
-            self.assertEqual(spec["tech"], "A")
+            self.assertEqual(spec["tech"], __import__("pipeline.config", fromlist=["x"]).series_tech("3D-03"))
 
             # Explicit outframe_config.json overrides auto selection
             with open(os.path.join(ep_dir, "outframe_config.json"), "w", encoding="utf-8") as f:
@@ -123,7 +123,7 @@ class TestOutFramev41AuditFixes(unittest.TestCase):
         self.assertGreaterEqual(wins_20[-1][1], 18.5)
 
     def test_p1_5_pinned_refs_and_notebook_json_valid(self):
-        self.assertEqual(r.PIPELINE_VERSION, "4.21.1")
+        self.assertEqual(r.PIPELINE_VERSION, "4.22.0")
         self.assertNotEqual(r.PINNED_DEPS["matanyone2_ref"], "main")
         self.assertNotEqual(r.PINNED_DEPS["matanyone1_ref"], "main")
         self.assertEqual(r.PINNED_DEPS["vda_ref"], "v1.3.1")

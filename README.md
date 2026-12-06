@@ -269,7 +269,7 @@ python3 scripts/batch.py collect       "$B"
 python3 scripts/batch.py report        "$B"   # -> _batch/批次报告.md
 ```
 
-Since v4.21 nobody reviews first frames by hand: the gates decide, and 顾朋 watches only the finished videos. Protected (kept) episodes: 3D-01–3D-03. Preflight runs on CPU (pinned BiRefNet and Depth Anything V2 Small). Every command re-runs safely and resumes from `_batch/status.json`.
+Since v4.21 nobody reviews first frames by hand: the gates decide, and 顾朋 watches only the finished videos. Protected (kept) episodes: 3D-01–3D-03. The 猫咪出圈 series assigns frames F1 50% / A 30% / TP 20% by episode number. Preflight runs on CPU (pinned BiRefNet and Depth Anything V2 Small). Every command re-runs safely and resumes from `_batch/status.json`.
 
 ## Quick Start (Three-Platform Routing)
 
