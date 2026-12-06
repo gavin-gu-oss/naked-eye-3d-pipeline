@@ -83,6 +83,7 @@ from pipeline.config import (  # noqa: E402
     DEFAULT_VETO_THRESHOLDS,
     DEFAULT_Z_BY_TECH,
     KNOWN_PRESETS,
+    episode_preset,
     PIPELINE_VERSION,
     POP_TRIGGERS,
     RUN_MODES,
@@ -1105,7 +1106,7 @@ def resolve_episode_spec(ep, fdir, cli_source_override=None):
             cfg = json.load(f)
         config_source = cfg_name
 
-    preset_tech, preset_z, preset_cover_t, _ = KNOWN_PRESETS.get(ep, ("A", 0.50, 8.2, 10.0))
+    preset_tech, preset_z, preset_cover_t, _ = episode_preset(ep, fdir)
     tech = str(cfg.get("tech") or preset_tech).upper()
     if tech not in VALID_TECHS:
         raise ValueError(f"[{ep}] Unknown tech '{tech}' (valid: {VALID_TECHS})")

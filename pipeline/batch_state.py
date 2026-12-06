@@ -138,6 +138,28 @@ class BatchState:
         e["approved_inputs"] = {g: (e["results"].get(g) or {}).get("input") for g in ("frame", "prompt")}
         self.advance(ep, "approved", f"override: {override}" if override else "")
 
+    def auto_approve(self):
+        """
+        v4.21 no-look flow: approve every checked episode whose first frame and prompt have no FAIL (PASS or WARN).
+        Returns (approved episodes, [(episode, failed gates)] to send back to Gemini). Rejected or already approved
+        episodes are left alone; a FAIL is never auto-approved.
+        """
+        approved, regen = [], []
+        for ep in sorted(self.data["episodes"]):
+            e = self.get(ep)
+            if e["stage"] not in ("frame_checked", "prompt_checked"):
+                continue
+            if any(g not in e["results"] for g in ("frame", "prompt")):
+                continue
+            failed = self.failed_gates(ep)
+            if failed:
+                regen.append((ep, failed))
+                continue
+            self.approve(ep, None)
+            e["approved_by"] = "auto"
+            approved.append(ep)
+        return approved, regen
+
     def reopen_if_changed(self, ep, gate):
         """A first frame or prompt that changed after approval sends the episode back for approval (before render)."""
         e = self.get(ep)

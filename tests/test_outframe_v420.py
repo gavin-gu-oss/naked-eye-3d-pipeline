@@ -165,3 +165,37 @@ def test_enable_determinism_with_stub_torch(monkeypatch):
     monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=types.SimpleNamespace()))
     info = repro.enable_determinism()                    # CPU CI stubs torch; must not raise
     assert info["seed"] == repro.REPRO_SEED
+
+
+# ---- v4.20.2: a fresh start — old episode numbers carry no settings, only 3D-01..03 are protected ---------------
+def _clip(path, seconds=1.0):
+    vw = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), 24, (72, 128))
+    for _ in range(int(24 * seconds)):
+        vw.write(np.full((128, 72, 3), 120, np.uint8))
+    vw.release()
+
+
+def test_new_episode_ignores_legacy_preset(tmp_path):
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+    import outframe_render as r
+
+    d = tmp_path / "3D-08-布偶-新场景"
+    d.mkdir()
+    _clip(str(d / "3D-08-初版成片.mp4"))
+    spec = r.resolve_episode_spec("3D-08", str(d))
+    assert spec["tech"] == "A"                            # first-batch 3D-08 was F1; a new 3D-08 starts clean
+
+
+def test_golden_folder_keeps_its_preset(tmp_path):
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+    import outframe_render as r
+
+    d = tmp_path / "3D-16-G02-长毛逆光"
+    d.mkdir()
+    _clip(str(d / "3D-16-初版成片.mp4"))
+    assert r.resolve_episode_spec("3D-16", str(d))["tech"] == "F1"
+
+
+def test_only_kept_episodes_are_protected():
+    from pipeline.config import PROTECTED_EPISODES
+    assert PROTECTED_EPISODES == ("3D-01", "3D-02", "3D-03")
