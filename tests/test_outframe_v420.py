@@ -116,3 +116,45 @@ def test_composite_clean_floating_flag():
     composite_depth_3d(frame, alpha, None, "F1", 0.5, border_mask=border, obj_pop_weight=1.0, info=info,
                        outframe_anchor=False, clean_floating=True)
     assert info.get("floating_removed_px", 0) > 0
+
+
+def _gb():
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+    import golden_bench as gb
+    return gb
+
+
+def _res(sample, **kw):
+    r = {"id": sample["id"], "episode": sample["episode"], "tier": sample["tier"], "status": "rendered",
+         "source_sha256": sample["files"]["source"]["sha256"], "total_frames": 240, "ghost_frames_after": 0,
+         "pop_transitions": 1, "pop_start_sec": 5.0, "avg_score_12d": 9.7, "active_pop_avg_score_12d": 9.7,
+         "visible_suspect_frames": 3, "remaining_suspect_frames": 3, "worst_window_avg": 9.2, "pop_flicker_frames": 0}
+    r.update(kw)
+    return r
+
+
+def test_grey_zone_visible_suspects():
+    gb = _gb()
+    m = gb.load_manifest()
+    s = [x for x in m["samples"] if x["tier"] == "core"][0]
+    assert gb.evaluate_sample(_res(s, visible_suspect_frames=13), s, m)[0] == "rerun"
+    assert gb.evaluate_sample(_res(s, visible_suspect_frames=15), s, m)[0] == "rerun"
+    assert gb.evaluate_sample(_res(s, visible_suspect_frames=16), s, m)[0] == "fail"
+    assert gb.evaluate_sample(_res(s, worst_window_avg=7.8), s, m)[0] == "rerun"
+    assert gb.evaluate_sample(_res(s, worst_window_avg=7.6), s, m)[0] == "fail"
+    assert gb.evaluate_sample(_res(s, visible_suspect_frames=13, ghost_frames_after=1), s, m)[0] == "fail"
+
+
+def test_overall_rerun(tmp_path, monkeypatch):
+    gb = _gb()
+    m = gb.load_manifest()
+    core = [x for x in m["samples"] if x["tier"] == "core"]
+    vals = {core[0]["id"]: _res(core[0], visible_suspect_frames=13)}
+    for s in core[1:]:
+        vals[s["id"]] = _res(s, pop_start_sec=sum(s["expected_pop_window_sec"]) / 2)
+    vals[core[0]["id"]]["pop_start_sec"] = sum(core[0]["expected_pop_window_sec"]) / 2
+    monkeypatch.setattr(gb, "collect_sample", lambda s, *a, **k: dict(vals.get(s["id"], _res(s, status="missing"))))
+    res = gb.run_check(m, str(tmp_path), samples=core)
+    assert res["overall"] == "rerun"
+    assert res["rerun_commands"] and core[0]["episode"] in res["rerun_commands"][0]
+    assert "--detach" in res["rerun_commands"][0]

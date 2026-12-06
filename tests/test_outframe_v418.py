@@ -251,8 +251,10 @@ class TestGoldenBenchV418(unittest.TestCase):
         v, fails, _ = gb.evaluate_sample(self._res(), self.s, self.m)
         self.assertEqual(v, "pass", fails)
         v, fails, _ = gb.evaluate_sample(self._res(visible_suspect_frames=13), self.s, self.m)
-        self.assertEqual(v, "fail")
+        self.assertEqual(v, "rerun")            # v4.20.0: within the noise margin -> render once more
         self.assertTrue(any(f.startswith("visible_suspects") for f in fails))
+        v, fails, _ = gb.evaluate_sample(self._res(visible_suspect_frames=16), self.s, self.m)
+        self.assertEqual(v, "fail")
 
     def test_old_results_without_visible_count_use_remaining(self):
         v, fails, _ = gb.evaluate_sample(self._res(visible_suspect_frames=None), self.s, self.m)
