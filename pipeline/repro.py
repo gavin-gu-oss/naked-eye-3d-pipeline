@@ -30,12 +30,16 @@ def enable_determinism(seed=REPRO_SEED):
         import torch
     except ImportError:
         return info
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
-        info["cuda"] = True
-    torch.backends.cudnn.benchmark = False
-    torch.backends.cudnn.deterministic = True
+    try:
+        torch.manual_seed(seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(seed)
+            info["cuda"] = True
+        torch.backends.cudnn.benchmark = False
+        torch.backends.cudnn.deterministic = True
+    except AttributeError as exc:                     # stubbed or partial torch (CPU CI)
+        info["torch_deterministic"] = f"unavailable: {exc}"
+        return info
     try:
         torch.use_deterministic_algorithms(True, warn_only=True)
         info["torch_deterministic"] = "warn_only"
