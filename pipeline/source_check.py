@@ -13,30 +13,26 @@ in REF px (1080-wide), like the rest of the pipeline.
 """
 import numpy as np
 
-REF_W = 1080
-
-# Thresholds (each maps to a rule in SKILL.md Step 1 / Step 2)
-OPENING_SEC = 4.0                 # the subject, tail and ears included, stays inside the window until here
-OPENING_FAIL_SEC = 1.5            # over the frame before this: no build-up at all (FAIL); later but before 4 s: WARN
-CONTACT_PX = 300                  # REF px over the frame that already counts as touching it (same as the pipeline)
-BREAK_PX = 3000                   # REF px over the frame that counts as a real break-out
-BREAK_WINDOW_SEC = (4.5, 6.5)     # planned break-out time
-BREAK_TOO_EARLY_SEC = 2.0
-OCCLUSION_WARN = 0.07             # share of the subject hidden by something nearer the lens
-OCCLUSION_FAIL = 0.15
-NEARER_MARGIN = 0.10              # relative inverse depth above the subject's median that counts as "in front"
-SIZE_WARN_H = 0.60                # subject height / frame height above which occlusion is no longer checked
-OUTLINE_RING_PX = 24              # canvas px just outside the window: the frame outline the viewer must still see
-OUTLINE_FAIL_P10 = 0.45           # frame outline visible (10th percentile over the clip) below this: FAIL
-OUTLINE_WARN_MIN = 0.55           # lowest outline visibility below this: WARN
-# Calibrated on the four golden sources (2 samples/s): outline visible p10 / min = G01 0.39 / 0.16 (the cat fills the
-# screen, the frame is gone), S01 0.63 / 0.39, G02 0.72 / 0.71, G03 0.81 / 0.78. Subject height did not separate them:
-# G02 reaches 88 % of the height and still reads well, because the frame stays visible above it.
-MOTION_IOU_WARN = 0.55            # mask IoU between samples 1/8 s apart after the break-out
-MIN_SUBJECT_FRAC = 0.01
-LUMA_RANGE = (25.0, 235.0)
-
-PENALTY = {"fail": 3.0, "warn": 1.0}
+from pipeline.rules_3d import (  # noqa: E402,F401  thresholds: one place for every 3D rule (v4.20)
+    BREAK_PX,
+    BREAK_TOO_EARLY_SEC,
+    BREAK_WINDOW_SEC,
+    CONTACT_PX,
+    LUMA_RANGE,
+    MIN_SUBJECT_FRAC,
+    MOTION_IOU_WARN,
+    NEARER_MARGIN,
+    OCCLUSION_FAIL,
+    OCCLUSION_WARN,
+    OPENING_FAIL_SEC,
+    OPENING_SEC,
+    OUTLINE_FAIL_P10,
+    OUTLINE_RING_PX,
+    OUTLINE_WARN_MIN,
+    PENALTY,
+    REF_W,
+    SIZE_WARN_H,
+)
 
 
 def _ref_px(px, width):
