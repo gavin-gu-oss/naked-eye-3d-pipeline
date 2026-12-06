@@ -5,6 +5,13 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.17.1] - 2026-12-06
+
+### Fixed — SeedVR2 prepend frames leaked into the Stage 1b output
+- G01 (3D-25) failed twice on Modal L40S with `RuntimeError: SeedVR2 wrote 244 frames, expected 240`. Root cause, verified against the pinned CLI (`numz/ComfyUI-SeedVR2_VideoUpscaler` @ `f736211`): the CLI prepends 4 reversed context frames (`--prepend_frames 4`) inside `compute_generation_info` but only strips them in the multi-GPU path (`_gpu_processing`); the single-GPU streaming path (`_stream_video_chunks`) removes only the inter-chunk overlap context, so 240 real frames come back as 244 PNGs.
+- `stage1b_seedvr2_plate` now drops exactly the first 4 frames when the CLI wrote n + 4 (they are the prepended context, written first with zero-padded names), keeping the real frames in order and their start-artifact benefit. Any other count is still a hard error.
+- Regression tests: stub-CLI run with n + 4 frames renders exactly n frames with the right first frame (fidelity PSNR 69.3 dB); a stub writing n + 2 still raises. `tests/test_outframe_v416.py` (+2 tests).
+
 ## [4.17.0] - 2026-12-06
 
 ### Added — 黄金样片回归基准

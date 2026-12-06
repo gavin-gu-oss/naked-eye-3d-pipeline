@@ -5,7 +5,11 @@
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/gavin-gu-oss/naked-eye-3d-pipeline/blob/main/notebooks/OutFrame_GG_Colab_Runner.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU post-production pipeline (**OutFrame-GG v4.17.0 — golden-sample regression bench, 720p analysis, SeedVR2 base plate, 1080p edge refinement, break-out depth cues, parametric frame engine with platform safe zones, three-platform render channels**). It is subject-agnostic: any animal or object that can be matted can break out of the frame. See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU post-production pipeline (**OutFrame-GG v4.17.1 — golden-sample regression bench, 720p analysis, SeedVR2 base plate, 1080p edge refinement, break-out depth cues, parametric frame engine with platform safe zones, three-platform render channels**). It is subject-agnostic: any animal or object that can be matted can break out of the frame. See [CHANGELOG.md](CHANGELOG.md) for release notes and [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md) for per-push audit records.
+
+## What's New in OutFrame-GG v4.17.1 (2026-12-06)
+
+- **v4.17.1 — SeedVR2 prepend frames no longer break Stage 1b**: the community SeedVR2 CLI only strips its `--prepend_frames` context in the multi-GPU path; on a single GPU the 4 prepended (reversed) context frames leak into the output, so a 240-frame clip came back as 244 PNGs and Stage 1b raised `SeedVR2 wrote 244 frames, expected 240` (G01 on L40S, twice). Stage 1b now drops exactly those 4 leading frames when the count is n + 4 and keeps the real frames in order — the real frames keep the start-artifact benefit of the prepended context, and any other count is still a hard error. Verified locally with a stub CLI (13 → 9 frames, fidelity PSNR 69.3 dB) plus two regression tests.
 
 ## What's New in OutFrame-GG v4.17.0 (2026-12-06)
 

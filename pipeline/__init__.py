@@ -15,4 +15,4 @@ Modules:
   - modal_app: Modal Serverless third render channel (L4 GPU, Volumes, direct delivery, 12D QC, BGM mix, $30 budget gate)
 """
 
-PIPELINE_VERSION = "4.17.0"
+PIPELINE_VERSION = "4.17.1"

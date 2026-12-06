@@ -14,6 +14,21 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-12-06 01:50] v4.17.1 SeedVR2 多写 4 帧修复
+- **更新时间**：2026-12-06 01:50（UTC+8）
+- **更新人**：Muse（按顾朋 2026-12-06 指令修 SeedVR2 帧数 bug 后重跑黄金基准）
+- **版本 / Commit**：`v4.17.1`（`main`）
+- **更新内容**：
+  - `scripts/outframe_render.py`：Stage 1b 在 CLI 写出 n + 4 帧时丢掉前 4 帧（prepend 上下文），其他帧数仍硬报错；`pipeline/__init__.py` 版本号升到 `4.17.1`，相关断言同步。
+  - `tests/test_outframe_v416.py`：新增 2 个回归测试（n + 4 正常渲、n + 2 仍报错）。
+  - `README.md`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`：版本与记录同步。
+- **更新原因**：G01 在 Modal L40S 上两次失败于 `SeedVR2 wrote 244 frames, expected 240`。实测确认根因是社区 CLI 单 GPU 路径不剥离 `--prepend_frames 4` 的上下文帧（只在多 GPU 路径剥离），不是 overlap 的问题；修法保留 prepend 的去伪影收益，只丢多写的前 4 帧。
+- **变更文件**：
+  - 修改：`scripts/outframe_render.py`、`pipeline/__init__.py`、`tests/test_outframe_v416.py`、`tests/test_outframe_v41.py`、`tests/test_outframe_v410.py`、`tests/test_outframe_v412_plus.py`、`tests/test_outframe_v413.py`、`tests/test_outframe_v47.py`、`README.md`、`CHANGELOG.md`、`docs/UPDATE_LOG.md`
+- **影响范围与回滚点**：
+  - 只影响 Stage 1b 的 SeedVR2 帧数校验；Real-ESRGAN 路径、其他 stage、已成片不受影响。回滚：恢复 `stage1b_seedvr2_plate` 的严格等值校验即可。
+- **验收状态**：本地单测通过（`TestV416SeedVR2` 8 个全过；v4.16 + v4.17 共 42 个全过）；黄金基准待 Modal L40S 重跑验收。
+
 ### [2026-12-06 00:50] v4.17.0 黄金样片回归基准
 - **更新时间**：2026-12-06 00:50（UTC+8）
 - **更新人**：Claude（按顾朋 2026-12-06 指令"黄金样片文件夹清单和脚本……觉得哪个比较合适就放进来"）

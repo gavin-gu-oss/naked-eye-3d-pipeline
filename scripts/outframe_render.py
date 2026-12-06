@@ -191,6 +191,7 @@ from pipeline.seedvr2 import (  # noqa: E402
     DEFAULT_SR_ENGINE,
     SEEDVR2_ANCHOR_SIGMA_REF,
     SEEDVR2_DEFAULT_STRENGTH,
+    SEEDVR2_PREPEND_FRAMES,
     SEEDVR2_TIERS,
     SR_ENGINES,
     anchor_low_frequency,
@@ -1789,6 +1790,16 @@ def stage1b_seedvr2_plate(in_mp4, out_mp4, probe, sr_strength, size, sr_temporal
     cli_runner(argv, os.path.join(work, "seedvr2.log"))
     t_sr = time.time() - t0
     frames = list_seedvr2_frames(out_dir)
+    if len(frames) == n_frames + SEEDVR2_PREPEND_FRAMES and SEEDVR2_PREPEND_FRAMES > 0:
+        # v4.17.1: the community CLI only strips the prepended context frames in its multi-GPU path
+        # (_gpu_processing); in the single-GPU streaming path they leak into the output, so a 240-frame
+        # clip comes back as 244 PNGs. The prepended frames are reversed copies of the clip start, written
+        # first with zero-padded names, so they are exactly frames[0:PREPEND]. Drop them and keep the real
+        # frames in order; the real frames keep the start-artifact benefit of the prepended context.
+        # Any other count is still a hard error (never silently accept a wrong frame count).
+        print(f"[PROOF][STAGE1B] dropping {SEEDVR2_PREPEND_FRAMES} prepended context frames the CLI left in "
+              f"the output ({len(frames)} -> {n_frames})", flush=True)
+        frames = frames[SEEDVR2_PREPEND_FRAMES:]
     if len(frames) != n_frames:
         raise RuntimeError(f"SeedVR2 wrote {len(frames)} frames, expected {n_frames} (see {work}/seedvr2.log)")
     sigma = SEEDVR2_ANCHOR_SIGMA_REF * tw / float(REF_W)
