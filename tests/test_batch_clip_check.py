@@ -81,3 +81,9 @@ def test_check_clip_merges_spec(tmp_path):
     assert lv["duration"] == "fail" and rep["verdict"] == "FAIL"
     assert lv["first_frame_match"] == "ok"
     assert lv["baked_border"] == "ok"
+
+
+def test_real_generator_sizes_pass_aspect():
+    # Flow / Veo raw clips come out 672x1216 and Gemini 9:16 stills 768x1344 (both ~1.7% off exact 9:16)
+    assert _levels(clip_spec_checks(10.0, 24.0, 672, 1216))["aspect"] == "ok"
+    assert _levels(clip_spec_checks(10.0, 24.0, 768, 1344))["aspect"] == "ok"
