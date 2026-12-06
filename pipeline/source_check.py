@@ -14,6 +14,11 @@ in REF px (1080-wide), like the rest of the pipeline.
 import numpy as np
 
 from pipeline.rules_3d import (  # noqa: E402,F401  thresholds: one place for every 3D rule (v4.20)
+    ASPECT,
+    ASPECT_TOL,
+    CLIP_DURATION,
+    CLIP_FPS,
+    FIRST_FRAME_SSIM_WARN,
     BREAK_PX,
     BREAK_TOO_EARLY_SEC,
     BREAK_WINDOW_SEC,
@@ -218,3 +223,34 @@ def evaluate_source(samples, border_mask, fps_sample, break_window=BREAK_WINDOW_
     return {"verdict": verdict, "score": round(max(0.0, score), 1), "checks": checks,
             "series": {"t": [round(t, 3) for t in times], "over_frame_ref_px": [int(o) for o in over],
                        "subject_frac": [round(f, 4) for f in frac]}}
+
+
+def clip_spec_checks(duration_s, fps, width, height):
+    """v4.20: container checks for a raw clip (10 s, 24 fps, 9:16)."""
+    out = []
+    lo, hi = CLIP_DURATION
+    ok = lo <= float(duration_s) <= hi
+    out.append({"check": "duration", "level": "ok" if ok else "fail",
+                "detail": f"{duration_s:.2f}s" + ("" if ok else f" (need {lo:g}-{hi:g}s)"), "value": round(duration_s, 3)})
+    ok = abs(float(fps) - CLIP_FPS) <= 0.01
+    out.append({"check": "fps", "level": "ok" if ok else "fail",
+                "detail": f"{fps:.3f} fps" + ("" if ok else f" (need {CLIP_FPS:g})"), "value": round(fps, 3)})
+    r = width / float(height) if height else 0.0
+    ok = abs(r - ASPECT) / ASPECT <= ASPECT_TOL
+    out.append({"check": "aspect", "level": "ok" if ok else "fail",
+                "detail": f"{width}x{height}" + ("" if ok else " (need 9:16)"), "value": round(r, 4)})
+    return out
+
+
+def first_frame_match(frame0_bgr, still_bgr, size=(256, 456)):
+    """v4.20: SSIM (grayscale, Gaussian window) between the clip's frame 0 and the locked first-frame still."""
+    import cv2
+
+    a = cv2.resize(cv2.cvtColor(frame0_bgr, cv2.COLOR_BGR2GRAY), size, interpolation=cv2.INTER_AREA).astype(np.float64)
+    b = cv2.resize(cv2.cvtColor(still_bgr, cv2.COLOR_BGR2GRAY), size, interpolation=cv2.INTER_AREA).astype(np.float64)
+    c1, c2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
+    blur = lambda x: cv2.GaussianBlur(x, (11, 11), 1.5)  # noqa: E731
+    mu_a, mu_b = blur(a), blur(b)
+    va, vb, cov = blur(a * a) - mu_a ** 2, blur(b * b) - mu_b ** 2, blur(a * b) - mu_a * mu_b
+    ssim = ((2 * mu_a * mu_b + c1) * (2 * cov + c2)) / ((mu_a ** 2 + mu_b ** 2 + c1) * (va + vb + c2))
+    return float(ssim.mean())
