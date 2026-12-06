@@ -170,8 +170,33 @@ def cmd_check_prompts(args):
     return 0
 
 
+def cmd_import_gemini(args):
+    from pipeline.gemini_import import parse_reply, write_episodes
+    with open(args.reply, "r", encoding="utf-8") as f:
+        items = parse_reply(f.read())
+    if not items:
+        print("import-gemini: no '=== 3D-XX | subject | scene ===' blocks found")
+        return 1
+    for ep in write_episodes(args.batch_dir, items):
+        it = next(i for i in items if i["ep"] == ep)
+        print(f"{ep}: {it['subject']} / {it['scene']} — prompt and caption written; save the first frame as "
+              f"{ep}-首帧.jpg (or the next -vN)")
+    return 0
+
+
 def cmd_approve(args):
     st = BatchState.load(args.batch_dir)
+    if args.auto:
+        approved, regen = st.auto_approve()
+        for ep in approved:
+            print(f"{ep}: approved (auto)")
+        for ep, gates in regen:
+            print(f"{ep}: REGENERATE — FAIL in {gates}; ask Gemini for a new version (-v2/-v3), then check again")
+        st.save()
+        return 0
+    if not args.ep:
+        print("approve: name the episodes, or use --auto")
+        return 2
     rc = 0
     for ep in args.ep:
         try:
@@ -182,6 +207,24 @@ def cmd_approve(args):
             rc = 1
     st.save()
     return rc
+
+
+def _episode_tech(folder):
+    """The frame the episode will be rendered with: outframe_config.json `tech`, else the default (A)."""
+    import json
+
+    from pipeline.config import DEFAULT_EPISODE_PRESET
+    for name in ("outframe_config.json", "planb_config.json"):
+        p = os.path.join(folder, name)
+        if os.path.isfile(p):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    t = json.load(f).get("tech")
+                if t:
+                    return str(t).upper()
+            except (OSError, ValueError):
+                pass
+    return DEFAULT_EPISODE_PRESET[0]
 
 
 def _thumbs(clip, times=(1.0, 4.0, 6.0, 8.5), w=180):
@@ -221,8 +264,8 @@ def cmd_check_clips(args):
             continue
         if not _unchanged(e, "clip", clip, args.force):
             models = models or make_models(args)
-            rep = check_clip(clip, models, args.tech, args.fps_sample, BREAK_WINDOW_SEC,
-                             first_frame=info["frame"])
+            rep = check_clip(clip, models, args.tech or _episode_tech(info["folder"]), args.fps_sample,
+                             BREAK_WINDOW_SEC, first_frame=info["frame"])
             rep["input"] = _sig(clip)
             st.set_result(ep, "clip", rep)
             th = _thumbs(clip)
@@ -333,13 +376,19 @@ def build_parser():
 
     common(sub.add_parser("check-frames", help="first-frame preflight"), models=True)
     common(sub.add_parser("check-prompts", help="Block A prompt checks"))
-    p = sub.add_parser("approve", help="approve episodes after 顾朋 has looked at the first frames")
+    p = sub.add_parser("import-gemini", help="split Gemini's saved reply into episode folders (prompt + caption)")
     p.add_argument("batch_dir")
-    p.add_argument("ep", nargs="+")
+    p.add_argument("reply")
+    p = sub.add_parser("approve", help="approve episodes (named, or --auto: every episode with no FAIL)")
+    p.add_argument("batch_dir")
+    p.add_argument("ep", nargs="*")
+    p.add_argument("--auto", action="store_true", help="v4.21 no-look flow: approve all PASS/WARN episodes, "
+                   "list FAIL ones for regeneration")
     p.add_argument("--override", default=None, help="顾朋's own words, required to approve a FAIL")
     p = sub.add_parser("check-clips", help="raw-clip preflight for approved episodes")
     common(p, models=True)
-    p.add_argument("--tech", default="F1")
+    p.add_argument("--tech", default=None, help="frame scheme for every episode (default: each episode's own "
+                   "outframe_config.json tech, else A)")
     p.add_argument("--fps-sample", type=float, default=4.0)
     p = sub.add_parser("render", help="submit clip-checked episodes: Modal up to the $30 cap, overflow to Colab")
     p.add_argument("batch_dir")
@@ -361,6 +410,7 @@ def build_parser():
 COMMANDS = {
     "check-frames": cmd_check_frames,
     "check-prompts": cmd_check_prompts,
+    "import-gemini": cmd_import_gemini,
     "approve": cmd_approve,
     "check-clips": cmd_check_clips,
     "render": cmd_render,

@@ -131,11 +131,11 @@ def test_budget_overflow_goes_to_colab(tmp_path):
 
 
 def test_protected_never_submitted(tmp_path):
-    st = _state(tmp_path, ["3D-13", "3D-60"])
+    st = _state(tmp_path, ["3D-02", "3D-60"])
     r = FakeRunner()
     BR.render_batch(st, runner=r, spend_log=str(tmp_path / "s.json"), sleep=lambda s: None)
     flat = " ".join(" ".join(c) for c in r.calls)
-    assert "3D-13" not in flat and "3D-60" in flat
+    assert "3D-02" not in flat and "3D-60" in flat
 
 
 def test_argv_no_shell_with_chinese_names():

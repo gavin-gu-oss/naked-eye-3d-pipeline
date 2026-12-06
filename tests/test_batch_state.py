@@ -79,3 +79,35 @@ def test_approve_fail_needs_override(tmp_path):
     st.approve("3D-26", "顾朋：这张可以")
     ep = st.get("3D-26")
     assert ep["stage"] == "approved" and ep["override"] == "顾朋：这张可以"
+
+
+# ---- v4.21: no human look at first frames — auto-approve what has no FAIL ----------------------------------------
+def _checked(st, ep, frame, prompt):
+    st.set_result(ep, "frame", {"verdict": frame, "input": f"{ep}-f"})
+    st.set_result(ep, "prompt", {"verdict": prompt, "input": f"{ep}-p"})
+    st.advance(ep, "prompt_checked")
+
+
+def test_auto_approve_takes_pass_and_warn_only(tmp_path):
+    st = BatchState.load(str(tmp_path))
+    _checked(st, "3D-04", "PASS", "PASS")
+    _checked(st, "3D-05", "WARN", "WARN")
+    _checked(st, "3D-06", "FAIL", "PASS")
+    st.set_result("3D-07", "frame", {"verdict": "PASS"})            # prompt not checked yet
+    approved, regen = st.auto_approve()
+    assert approved == ["3D-04", "3D-05"]
+    assert [ep for ep, _ in regen] == ["3D-06"] and regen[0][1] == ["frame"]
+    assert st.get("3D-04")["stage"] == "approved" and st.get("3D-04")["approved_by"] == "auto"
+    assert st.get("3D-06")["stage"] != "approved"
+    assert st.get("3D-07")["stage"] != "approved"
+
+
+def test_auto_approve_skips_rejected_and_already_approved(tmp_path):
+    st = BatchState.load(str(tmp_path))
+    _checked(st, "3D-04", "PASS", "PASS")
+    st.approve("3D-04", None)
+    _checked(st, "3D-05", "PASS", "PASS")
+    st.advance("3D-05", "rejected", "顾朋 dropped it")
+    approved, regen = st.auto_approve()
+    assert approved == [] and regen == []
+    assert st.get("3D-05")["stage"] == "rejected"

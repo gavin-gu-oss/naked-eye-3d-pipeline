@@ -14,6 +14,32 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-12-06 22:40] v4.21.0 只看成片的新流程，第二批从 3D-04 开始
+- **更新时间**：2026-12-06 22:40（UTC+8）
+- **更新人**：Claude。依据顾朋 2026-12-06 的三条指令：
+  - "只保留了3集……先做4~10集。从头开始，不被之前的影响"（保护集"改成1、2、3"）；
+  - 22:33 "做 4~10 集新的裸眼3D系列"；
+  - 22:35 "我不看首帧图了……muse操作我的chrome去找网页版本的gemini……我只看成片"。
+- **版本 / Commit**：`v4.21.0`（基于 v4.20.1 `7512c21`，推送 `main`）
+- **更新内容**：
+  - 保护集改为 3D-01–03。
+  - 旧逐集预设只用于金样本文件夹，`check-clips` 按每集自己的画框检查。
+  - 新增 `import-gemini`、`approve --auto`、Gemini 任务书。
+  - 重写操作手册的流程部分；同步更新 SKILL.md、README、CHANGELOG 和 CI。
+- **更新原因**：
+  - 旧的不合格集已删除，新一批要和旧数据完全隔开，所以新 3D-04 不能继承旧 3D-04 的预设。
+  - 顾朋不再审首帧，放行改由程序决定：只放 PASS/WARN，FAIL 退回 Gemini 重做，最多 2 轮。
+- **变更文件**：
+  - 代码：`pipeline/config.py`、`pipeline/batch_state.py`、`pipeline/gemini_import.py`（新增）、`scripts/batch.py`、`scripts/outframe_render.py`、`drivers/modal-run-batch.py`（注释）。
+  - 文档：`docs/gemini-裸眼3D生产任务书.md`（新增）、`docs/批量生产操作手册.md`、`SKILL.md`、`README.md`、`CHANGELOG.md`。
+  - 测试与 CI：`tests/test_batch_gemini_import.py`（新增）、`tests/test_batch_state.py`、`tests/test_batch_cli.py`、`tests/test_batch_render.py`、`tests/test_outframe_v420.py`、版本号测试、`.github/workflows/cpu-regression.yml`。
+- **影响范围与回滚点**：
+  - 不改渲染算法。
+  - 金样本文件夹的预设不变，所以金样本基线不受影响。
+  - 旧 3D-04–07、3D-13 不再受保护（它们已被删除）。
+  - 回滚点：v4.20.1（`7512c21`）。
+- **验收状态**：全量单测见推送说明；CI 见推送后结果。
+
 ### [2026-12-06 22:40] v4.20.1 文档整理
 - **更新时间**：2026-12-06 22:40（UTC+8）
 - **更新人**：Claude（按顾朋 2026-12-06 22:16 指令"把所有的文档都改清楚，出框收回限速放到后面"）

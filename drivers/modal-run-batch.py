@@ -7,7 +7,7 @@ hard spend cap before dispatch, downloads finished -Modal-<GPU>.mp4 + covers + Q
 back into the local/Drive episode folders, and writes a structured summary log into _logs/.
 
 Constraints:
-  - Never touches already-approved protected episodes (3D-01/02/03/04/05/06/07/13) unless --force.
+  - Never touches the kept episodes (pipeline.config.PROTECTED_EPISODES: 3D-01/02/03) unless --force.
   - Never deletes any existing files in Drive or local folders.
   - Enforces $30/month budget gate (zero extra spend).
 

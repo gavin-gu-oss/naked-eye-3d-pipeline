@@ -5,6 +5,26 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.21.0] - 2026-12-06
+
+顾朋不再看首帧，只看成片；第二批从 3D-04 重新开始。
+
+### Added
+- **docs/gemini-裸眼3D生产任务书.md**：发给 Gemini 网页版（任务模式 · Gemini 4 Neon · 思考 High）的任务书。内容包括：
+  - 首帧标准和提示词五段时间码；
+  - 文案要求；
+  - 程序能拆分的输出格式（`=== 3D-XX | 主体 | 场景 ===` 块，以 `=== END ===` 结尾）；
+  - 自查清单，以及每个检查项被退回时怎么改。
+  - 其中的完整示例由测试保证能通过 `check-prompts`。
+- **`batch.py import-gemini <批次> <回复文件>`**（`pipeline/gemini_import.py`）：把 Gemini 的回复拆成每集文件夹、`视频提示词.md` 和 `小红书发布文案.md`。重做时更新同一集的文件夹；拒绝写入保护集。
+- **`batch.py approve --auto`**：自动放行首帧和提示词都没有 FAIL 的集（记为 `approved_by: auto`）；有 FAIL 的集列为 REGENERATE，退回 Gemini。FAIL 永远不会自动放行。
+
+### Changed
+- **保护集改为 3D-01、3D-02、3D-03**（顾朋保留的三集），原为 3D-01–07、3D-13。
+- **第一批的逐集预设（`KNOWN_PRESETS`）只用于金样本文件夹**：新的 3D-04 等从默认（A 框）和本集 `outframe_config.json` 开始，不再继承第一批同号集的画框（例如旧 3D-08 是 F1）。
+- **`check-clips` 默认按每集自己的画框检查**（`outframe_config.json` 的 `tech`，否则 A）；原来所有集都按 F1。
+- 操作手册、SKILL.md、README 改为新流程：顾朋说做哪几集 → Muse 驱动 Gemini → 导入 → 预检 → 自动放行 → Flow → 渲染 → 交成片。
+
 ## [4.20.1] - 2026-12-06
 
 文档整理，代码行为不变。

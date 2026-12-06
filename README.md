@@ -253,22 +253,23 @@ naked-eye-3d-pipeline/
     └── data/overlay_golden_v414_720.npz        # Golden frames for the v4.15 identity test
 ```
 
-## Quick Start: Batch Production (recommended, v4.20)
+## Quick Start: Batch Production (recommended, v4.21)
 
-The 3D series is produced batch by batch with `scripts/batch.py`; the full procedure, roles and rules are in [SKILL.md → Batch Production](SKILL.md#batch-production-v420) and, in Chinese for the operators, in [docs/批量生产操作手册.md](docs/批量生产操作手册.md).
+The 3D series is produced batch by batch with `scripts/batch.py`; the full procedure, roles and rules are in [SKILL.md → Batch Production](SKILL.md#batch-production-v421-顾朋-only-watches-the-finished-videos) and, in Chinese for the operators, in [docs/批量生产操作手册.md](docs/批量生产操作手册.md).
 
 ```bash
 B="/path/to/裸眼3D大系列-第二批"           # one sub-folder per episode: 3D-XX-首帧.jpg, 3D-XX-视频提示词.md (plain text)
+python3 scripts/batch.py import-gemini "$B" reply.md   # Gemini's reply to docs/gemini-裸眼3D生产任务书.md -> folders
 python3 scripts/batch.py check-frames  "$B"   # first-frame preflight  -> _batch/首帧预检.jpg
 python3 scripts/batch.py check-prompts "$B"   # Block A prompt checks  -> _batch/提示词检查.md
-python3 scripts/batch.py approve       "$B" 3D-26 3D-27
+python3 scripts/batch.py approve       "$B" --auto   # PASS/WARN go on; FAIL is listed for Gemini to redo
 python3 scripts/batch.py check-clips   "$B"   # raw-clip preflight     -> _batch/原片预检.md
 python3 scripts/batch.py render        "$B"   # Modal L40S x4, $30/month cap, overflow queued for Colab L4
 python3 scripts/batch.py collect       "$B"
 python3 scripts/batch.py report        "$B"   # -> _batch/批次报告.md
 ```
 
-Preflight runs on CPU (pinned BiRefNet and Depth Anything V2 Small). Every command re-runs safely and resumes from `_batch/status.json`.
+Since v4.21 nobody reviews first frames by hand: the gates decide, and 顾朋 watches only the finished videos. Protected (kept) episodes: 3D-01–3D-03. Preflight runs on CPU (pinned BiRefNet and Depth Anything V2 Small). Every command re-runs safely and resumes from `_batch/status.json`.
 
 ## Quick Start (Three-Platform Routing)
 

@@ -51,7 +51,9 @@ RUN_MODES = ("full_render", "cpu_patch", "gpu_patch")
 #   - Colab (secondary): L4 -> A100; approval-required backups: H100, G4 (no T4)
 #   - Kaggle (on-demand): T4 preserved when explicitly requested by user
 CHANNELS = ("modal", "colab", "kaggle")
-PROTECTED_EPISODES = ("3D-01", "3D-02", "3D-03", "3D-04", "3D-05", "3D-06", "3D-07", "3D-13")
+DEFAULT_EPISODE_PRESET = ("A", 0.50, 8.2, 10.0)
+# v4.20.2 (2026-12-06): 顾朋 kept 3 finished episodes (renumbered 3D-01..03) and restarts production from 3D-04
+PROTECTED_EPISODES = ("3D-01", "3D-02", "3D-03")
 MODAL_MONTHLY_BUDGET_USD = 30.0
 MODAL_EST_COST_PER_EP_USD = 0.77  # v4.20: measured L40S full render, v4.18/v4.19 golden runs (~23 min x $1.95/hr)
 
@@ -176,6 +178,9 @@ def channel_output_filename(ep, channel="colab", gpu=None, kind="mp4"):
 
 
 # (tech, default_z, cover_t, nominal_duration_sec) — 25-episode preset map (preserved unchanged).
+# First-batch (2026-11) per-episode presets: frame tech, z, cover time, duration. v4.20.2: they apply only to the
+# golden-sample folders (golden/golden_samples.json), which were cut from that batch; a new episode with the same
+# number starts from the defaults plus its own outframe_config.json.
 KNOWN_PRESETS = {
     "3D-01": ("A", 0.50, 7.5, 9.0),
     "3D-02": ("F1", 0.50, 16.5, 20.0),
@@ -438,3 +443,20 @@ def measured_cost_per_ep(spend_log_path, n=10, default=None):
                  if float(r.get("est_cost_usd", 0.0)) > 0]
     runs = runs[-int(n):]
     return round(sum(runs) / len(runs), 4) if runs else default
+
+
+def golden_folder_names():
+    """Folder names of the golden samples (golden/golden_samples.json `drive_folder`), the only users of KNOWN_PRESETS."""
+    p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "golden", "golden_samples.json")
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            return {s["drive_folder"] for s in json.load(f).get("samples", [])}
+    except (OSError, ValueError, KeyError):
+        return set()
+
+
+def episode_preset(ep, folder):
+    """(tech, z, cover_t, duration) for an episode folder: the first-batch preset for golden folders, else defaults."""
+    if os.path.basename(os.path.normpath(folder)) in golden_folder_names():
+        return KNOWN_PRESETS.get(ep, DEFAULT_EPISODE_PRESET)
+    return DEFAULT_EPISODE_PRESET

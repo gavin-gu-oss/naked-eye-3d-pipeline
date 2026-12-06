@@ -127,3 +127,51 @@ def test_check_clips_only_approved(tmp_path):
     assert e["stage"] == "rejected"
     assert os.path.isfile(os.path.join(b, "_batch", "原片预检.md"))
     assert os.path.isfile(os.path.join(b, "_batch", "clips", "3D-29.jpg"))
+
+
+def test_check_clips_uses_episode_tech(tmp_path, monkeypatch):
+    import json as _json
+    b = _batch(tmp_path)
+    _install(FakeModels())
+    folder = os.path.join(b, "3D-29-布偶")
+    clip = os.path.join(folder, "3D-29-初版成片.mp4")
+    vw = cv2.VideoWriter(clip, cv2.VideoWriter_fourcc(*"mp4v"), 24, (720, 1280))
+    fr = cv2.resize(_frame(), (720, 1280))
+    for _ in range(48):
+        vw.write(fr)
+    vw.release()
+    with open(os.path.join(folder, "outframe_config.json"), "w", encoding="utf-8") as f:
+        _json.dump({"tech": "M1"}, f)
+    batch.main(["check-frames", b])
+    batch.main(["check-prompts", b])
+    batch.main(["approve", b, "3D-29"])
+    batch.main(["check-clips", b])
+    assert BatchState.load(b).get("3D-29")["results"]["clip"]["tech"] == "M1"
+
+
+def test_approve_auto_cli(tmp_path, capsys):
+    b = _batch(tmp_path)
+    _install(FakeModels())
+    batch.main(["check-frames", b])
+    batch.main(["check-prompts", b])
+    capsys.readouterr()
+    rc = batch.main(["approve", b, "--auto"])
+    out = capsys.readouterr().out
+    assert rc == 0 and "3D-29: approved (auto)" in out
+    assert BatchState.load(b).get("3D-29")["stage"] == "approved"
+
+
+def test_approve_needs_episodes_or_auto(tmp_path):
+    b = _batch(tmp_path)
+    assert batch.main(["approve", b]) == 2
+
+
+def test_import_gemini_cli(tmp_path, capsys):
+    b = str(tmp_path / "batch2")
+    os.makedirs(b)
+    reply = tmp_path / "reply.md"
+    reply.write_text("=== 3D-04 | 布偶猫 | 雨后巷 ===\n--- 视频提示词 ---\nStart directly.\n"
+                     "--- 小红书发布文案 ---\n标题\n", encoding="utf-8")
+    assert batch.main(["import-gemini", b, str(reply)]) == 0
+    assert os.path.isfile(os.path.join(b, "3D-04-布偶猫", "3D-04-视频提示词.md"))
+    assert "3D-04" in capsys.readouterr().out

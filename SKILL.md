@@ -26,25 +26,28 @@ Scope: the **3D series (`3D-XX`)** only. The comedy (`GX-XX`) and drama (`JQ-XX`
 - **Credit reporting**: report Flow / Colab / Modal spend only on turns that actually generated video or used a GPU.
 - **GitHub update rule**: every push to `gavin-gu-oss/naked-eye-3d-pipeline` bumps the semantic version and prepends an entry to `docs/UPDATE_LOG.md` (time, author, version/commit, changes, reason, files, rollback point, verification). "Push to GitHub" means updating `main`.
 
-## Batch Production (v4.20)
+## Batch Production (v4.21: 顾朋 only watches the finished videos)
 
 One batch is one series folder (e.g. `小红书视频工作流/裸眼3D大系列-第二批/`) with one sub-folder per episode (`3D-XX-...`). Each episode folder holds:
 
 | File | From | Notes |
 |---|---|---|
-| `3D-XX-首帧.jpg` / `.png` | Gemini | A newer version is saved as `-v2`, `-v3`; the highest one is used. |
-| `3D-XX-视频提示词.md` | Gemini | **Plain-text file.** A Google Doc is only a shortcut in the synced folder and cannot be read. |
-| `3D-XX-小红书发布文案.md` | Gemini | Not checked by the tools. |
+| `3D-XX-首帧.jpg` / `.png` | Gemini image, saved by Muse | A newer version is saved as `-v2`, `-v3`; the highest one is used. |
+| `3D-XX-视频提示词.md` | Gemini text, written by `import-gemini` | **Plain-text file.** A Google Doc is only a shortcut in the synced folder and cannot be read. |
+| `3D-XX-小红书发布文案.md` | Gemini text, written by `import-gemini` | Not checked by the tools. |
+
+Gemini (web app, task mode, **Gemini 4 Neon**, thinking **High**, driven by Muse in 顾朋's Chrome) works from `docs/gemini-裸眼3D生产任务书.md`, which fixes the first-frame and prompt standard and a reply format (`=== 3D-XX | subject | scene ===` blocks ending in `=== END ===`). Its worked example is pinned by a test to pass `check-prompts`.
 | `3D-XX-初版成片.mp4` | Muse | A regenerated clip is saved as `-R2`, `-R3`; the highest one is used. |
 
 Run the commands in this order. Each one reads and updates `<batch>/_batch/status.json`, skips work already done, and can be run again after an interruption.
 
 ```bash
 B="/path/to/小红书视频工作流/裸眼3D大系列-第二批"
+python3 scripts/batch.py import-gemini "$B" "$B/_batch/gemini-回复-<date>.md"   # episode folders + prompt + caption
+#   Muse saves each first frame as 3D-XX-首帧.jpg (then -v2, -v3)
 python3 scripts/batch.py check-frames  "$B"          # -> _batch/首帧预检.jpg (one tile per episode, verdict on top)
 python3 scripts/batch.py check-prompts "$B"          # -> _batch/提示词检查.md
-#   顾朋 looks at both and names the episodes to approve; FAIL goes back to Gemini first
-python3 scripts/batch.py approve       "$B" 3D-26 3D-27      # a FAIL needs --override "<顾朋原话>"
+python3 scripts/batch.py approve       "$B" --auto   # PASS/WARN approved; FAIL listed as REGENERATE -> back to Gemini (2 rounds max)
 #   Muse generates the raw clips in Flow from the approved first frames and prompts
 python3 scripts/batch.py check-clips   "$B"          # -> _batch/原片预检.md; FAIL -> regenerate as -R2
 python3 scripts/batch.py render        "$B"          # Modal L40S, 4 at a time; overflow printed for the Colab notebook
@@ -55,11 +58,12 @@ python3 scripts/batch.py report        "$B"          # -> _batch/批次报告.md
 
 Rules the tools enforce:
 
-- **Approval**: only episodes whose first frame and prompt were both checked can be approved. A FAIL, or an episode rejected at the clip check, can only be approved with `--override` carrying 顾朋's own words, which is stored. If the first frame or prompt changes after approval, the episode goes back to waiting for approval.
+- **Approval**: `approve --auto` (the default flow since v4.21) approves every checked episode with no FAIL and records `approved_by: auto`; it never approves a FAIL. Named approval stays available: only episodes whose first frame and prompt were both checked can be approved. A FAIL, or an episode rejected at the clip check, can only be approved with `--override` carrying 顾朋's own words, which is stored. If the first frame or prompt changes after approval, the episode goes back to waiting for approval.
 - **Budget**: Modal's monthly cap stays **$30**. `render` reads the month's spend from the renderer's own log on the Modal volume (all batches and all runs), the local log and `--spent-usd` (the Modal dashboard figure), and uses the highest. Episodes that do not fit are written to `_batch/colab_queue.txt` and printed as one line for the notebook's `EPISODES` (Colab **L4** only, never T4). It warns at 80% of the cap.
 - **No double renders**: the state is saved before and after every submit. An interrupted `render` never starts an episode twice; a submit whose app id did not appear in time is picked up from its log (`_batch/logs/<ep>.log`) on the next run instead of being resubmitted.
 - **No downgrade**: a failed render is reported as failed — no GPU swap, no lower resolution, no skipped QC.
-- **Protected episodes** (`3D-01`–`3D-07`, `3D-13`) are never submitted.
+- **Protected episodes** (`3D-01`, `3D-02`, `3D-03` — the three kept finished episodes) are never submitted, and `import-gemini` refuses to write them.
+- **Fresh episodes**: the first-batch per-episode presets (`KNOWN_PRESETS`) now apply only to the golden-sample folders; a new `3D-04` starts from the defaults (frame A) plus its own `outframe_config.json`. `check-clips` uses each episode's own frame unless `--tech` is given.
 
 What each gate checks (all thresholds in `pipeline/rules_3d.py`; calibration notes in `docs/calibration/2026-12-v420-preflight.md`):
 
@@ -80,7 +84,7 @@ What each gate checks (all thresholds in `pipeline/rules_3d.py`; calibration not
 - **Light**: soft frontal or side light. For dark subjects avoid strong backlight and sunset rim light — the bright rim reads as an outline against the light canvas around the frame.
 - **Break-out edge**: with the default Xiaohongshu frame the window runs from about y = 22% to 73% of the height. The leading part (head, paws, the front of an object) crosses the lower edge (the upper one for a jump) inside the middle 80% of the width, never in the top 13% or bottom 17% where the app UI sits.
 - **Depth-friendly background**: a floor or path receding, objects at several distances; no flat wall right behind the subject.
-- **Show every first frame to 顾朋** before any video is generated.
+- **No human review of first frames** (since v4.21): the first-frame and prompt gates decide; a FAIL goes back to Gemini.
 
 ## Step 2: Block A Prompt (10 s; 20 s = 10 s + Extend)
 
