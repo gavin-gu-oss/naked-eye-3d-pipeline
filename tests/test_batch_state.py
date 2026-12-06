@@ -71,6 +71,8 @@ def test_unknown_stage_rejected(tmp_path):
 def test_approve_fail_needs_override(tmp_path):
     st = BatchState.load(str(tmp_path))
     st.set_result("3D-26", "frame", {"verdict": "FAIL"})
+    st.set_result("3D-26", "prompt", {"verdict": "PASS"})
+    st.advance("3D-26", "prompt_checked")
     with pytest.raises(ValueError):
         st.approve("3D-26", None)
     assert st.get("3D-26")["stage"] != "approved"

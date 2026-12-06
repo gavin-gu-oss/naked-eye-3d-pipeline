@@ -114,10 +114,40 @@ class BatchState:
         return [g for g, r in self.get(ep)["results"].items() if (r or {}).get("verdict") == "FAIL"]
 
     def approve(self, ep, override=None):
+        """
+        Approve an episode after 顾朋 looked at it. Only checked episodes (frame and prompt results present, stage
+        frame_checked / prompt_checked) can be approved; a FAIL or a rejected episode needs his own words as override.
+        """
+        if ep not in self.data["episodes"]:
+            raise ValueError(f"{ep}: unknown episode (run check-frames / check-prompts first)")
+        e = self.get(ep)
+        missing = [g for g in ("frame", "prompt") if g not in e["results"]]
+        if missing:
+            raise ValueError(f"{ep}: not checked yet ({', '.join(missing)} missing)")
+        if e["stage"] == "rejected":
+            if not override:
+                raise ValueError(f"{ep}: rejected ({e['history'][-1]['note'] if e['history'] else ''}); "
+                                 "approving it again needs --override \"<顾朋原话>\"")
+        elif e["stage"] not in ("frame_checked", "prompt_checked"):
+            raise ValueError(f"{ep}: stage '{e['stage']}' cannot be approved")
         failed = self.failed_gates(ep)
         if failed and not override:
             raise ValueError(f"{ep}: FAIL in {failed}; approving it needs --override \"<顾朋原话>\"")
-        e = self.get(ep)
         if override:
             e["override"] = override
+        e["approved_inputs"] = {g: (e["results"].get(g) or {}).get("input") for g in ("frame", "prompt")}
         self.advance(ep, "approved", f"override: {override}" if override else "")
+
+    def reopen_if_changed(self, ep, gate):
+        """A first frame or prompt that changed after approval sends the episode back for approval (before render)."""
+        e = self.get(ep)
+        if e["stage"] not in ("approved", "clip_checked") or not e.get("approved_inputs"):
+            return False
+        now = (e["results"].get(gate) or {}).get("input")
+        if now == e["approved_inputs"].get(gate):
+            return False
+        e.pop("approved_inputs", None)
+        e["override"] = None
+        e.pop("render", None)
+        self.advance(ep, "prompt_checked", f"{gate} changed after approval — approve again")
+        return True

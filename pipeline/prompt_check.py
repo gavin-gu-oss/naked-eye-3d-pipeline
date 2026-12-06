@@ -16,6 +16,7 @@ _END_A = re.compile(r"(?im)^#+.*(?:block\s*b\b|b\s*块|小红书|发布)")
 _WORD = re.compile(r"[A-Za-z0-9']+")
 _NEG = re.compile(rf"^(?:{R.NEGATORS})$", re.I)
 _EP_FRAME = re.compile(r"(3D-\d+)-首帧")
+_CLAUSE = re.compile(r"[,;:]|\b(?:and|then|but|while|as)\b", re.I)
 
 
 def extract_block_a(text):
@@ -74,7 +75,9 @@ def find_unnegated(pattern, text):
     """Sentences (<=120 chars) where `pattern` matches without a negation in the 4 words before it."""
     hits = []
     for m in re.finditer(pattern, text, re.I):
-        before = _WORD.findall(text[_sentence_start(text, m.start()):m.start()])[-4:]
+        lead = text[_sentence_start(text, m.start()):m.start()]
+        lead = _CLAUSE.split(lead)[-1]                   # a negation does not reach across ", ; and then but"
+        before = _WORD.findall(lead)[-4:]
         if any(_NEG.match(w) for w in before):
             continue
         sent = _sentence(text, m.start())

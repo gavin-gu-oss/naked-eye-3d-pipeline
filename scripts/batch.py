@@ -109,6 +109,8 @@ def cmd_check_frames(args):
                 rep = evaluate_first_frame(bgr, mask, models.depth_map(bgr))
                 rep["input"] = _sig(f)
                 st.set_result(ep, "frame", rep)
+                if st.reopen_if_changed(ep, "frame"):
+                    print(f"{ep}: first frame changed after approval -> needs approval again")
         rep = e["results"]["frame"]
         if e["stage"] == "new":
             st.advance(ep, "frame_checked", rep["verdict"])
@@ -151,6 +153,8 @@ def cmd_check_prompts(args):
                 rep = check_prompt(fh.read(), ep, e["results"].get("frame"))
             rep["input"] = _sig(p)
             st.set_result(ep, "prompt", rep)
+            if st.reopen_if_changed(ep, "prompt"):
+                print(f"{ep}: prompt changed after approval -> needs approval again")
         rep = e["results"]["prompt"]
         if e["stage"] in ("new", "frame_checked"):
             st.advance(ep, "prompt_checked", rep["verdict"])
