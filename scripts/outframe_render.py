@@ -4082,6 +4082,11 @@ def _exec_stage5(job, s1, s2, s3, s4, matte_src=None, s35=None):
                     "repair_history": os.path.basename(repair_history_final) if os.path.isfile(stage_repair_history) else None},
     }
     manifest["outputs"]["output_sha256"] = sha256_file(stage["mp4"]) if os.path.exists(stage["mp4"]) else None
+    manifest["determinism"] = job.get("determinism")
+    manifest["fingerprints"] = stage_fingerprints(
+        base_video=(job.get("base_plate") or {}).get("base_video"),
+        pha_dir=(s3 or {}).get("pha_dir"), depth_json=(s4 or {}).get("depth_json"),
+        final_mp4=stage["mp4"] if os.path.exists(stage["mp4"]) else None)
     with open(stage["manifest"], "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
 
@@ -4309,6 +4314,41 @@ def _cuda_available_quiet():
         return False
 
 
+def stage_fingerprints(base_video=None, pha_dir=None, depth_json=None, final_mp4=None):
+    """
+    v4.20.0: per-stage fingerprints for render-manifest.json (pipeline/repro.py). Two runs of the same episode can be
+    compared stage by stage to find where they first differ; a part that is missing or unreadable is recorded as None.
+    """
+    from pipeline import repro
+
+    out = {"stage1b_base": None, "matte_pha": None, "depth_curves": None, "final_video": None}
+    try:
+        if base_video and os.path.isfile(base_video):
+            out["stage1b_base"] = repro.fingerprint_video(base_video)
+    except Exception as exc:
+        out["stage1b_base"] = {"error": str(exc)}
+    try:
+        if pha_dir and os.path.isdir(pha_dir):
+            out["matte_pha"] = repro.fingerprint_dir(pha_dir, "*.png")
+    except Exception as exc:
+        out["matte_pha"] = {"error": str(exc)}
+    try:
+        if depth_json and os.path.isfile(depth_json):
+            with open(depth_json, "r", encoding="utf-8") as f:
+                curves = json.load(f)
+            z = np.asarray([curves.get("z_med", []), curves.get("z_p90", [])], dtype=np.float32)
+            out["depth_curves"] = {"sha": repro.fingerprint_array(np.clip(z, 0, 1), q=10),
+                                   "z_med_mean": round(float(np.mean(z[0])), 4) if z.size else None}
+    except Exception as exc:
+        out["depth_curves"] = {"error": str(exc)}
+    try:
+        if final_mp4 and os.path.isfile(final_mp4):
+            out["final_video"] = repro.fingerprint_video(final_mp4)
+    except Exception as exc:
+        out["final_video"] = {"error": str(exc)}
+    return out
+
+
 def process_episode(
     spec,
     bgm_dir,
@@ -4337,6 +4377,8 @@ def process_episode(
     reanchor_tail=True,
 ):
     t0 = time.time()
+    from pipeline.repro import enable_determinism
+    determinism = enable_determinism()   # v4.20.0: seeded RNGs, no cuDNN autotune, deterministic kernels (warn_only)
     ep, fdir, tech, in_mp4 = spec["episode"], spec["folder"], spec["tech"], spec["source_video"]
     prof_cfg = load_profile(profile)
     use_birefnet_verify = bool(prof_cfg.get("birefnet_verify", True)) if birefnet_verify is None else bool(birefnet_verify)
@@ -4385,6 +4427,7 @@ def process_episode(
           f"({os.path.basename(fdir)}, Tech={tech}, PopRegion={spec.get('pop_region', 'all')}, Source={os.path.basename(in_mp4)}) ================", flush=True)
 
     job = {
+        "determinism": determinism,
         "spec": spec,
         "bgm_dir": bgm_dir,
         "matting_engine": matting_engine,
