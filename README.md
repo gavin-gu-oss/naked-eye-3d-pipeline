@@ -74,7 +74,7 @@ End-to-end **naked-eye 3D "out-of-frame"** short-video production skill and GPU 
 
 - **Parametric frame engine**: the 8 frames are now presets of one engine (`FRAME_PRESETS` + `resolve_frame_layout` in `pipeline/overlays.py`), in three tiers — core `A` `M1` `G1` `TP`, optional `F1` `FL` `F2`, special `B2` (side-crossing shots). With `"safe_zone": "none"`, `"frame_tone": "native"` and `"edge_line": false` every frame renders pixel-identically to v4.14 (golden test).
 - **Platform safe zone** (`safe_zone`, default `xiaohongshu`): Xiaohongshu's player covers about 250 px at the top, 330 px at the bottom (author row, caption, quoted note) and crops about 60 px per side on tall phones (measured on iPhone and Android, REF 1080x1920 px). Window and bar edges move so that `pop_band_px` (default `180`) of frame stays visible between the UI and the window — the break-out is no longer hidden under the caption. On a test frame the break-out visible outside the UI rose from 60–73k to 123–125k px for A / M1 / G1 / TP. Trade-off: the window is 7.5–12.5% shorter on the core frames (F1 27%, FL 18%).
-- **Adaptive frame tone** (`frame_tone`, default `auto`): bars, matte and bezel switch between dark and light per episode from the subject edge luminance (a black subject gets light bars, a white subject gets a dark matte). Light bars get a contact + drop shadow.
+- **Adaptive frame tone** (`frame_tone`, default `auto`; since v4.28 series episodes default to `native`, golden samples keep `auto`): bars, matte and bezel switch between dark and light per episode from the subject edge luminance (a black subject gets light bars, a white subject gets a dark matte). Light bars get a contact + drop shadow.
 - **Edge line** (`edge_line`, default on for `A`): a thin contrasting line on the inner edge of the bars, so the frame edge reads even where bars meet a dark scene.
 - **QC reference metric** `pop_visible_outside_ui` (never blocks delivery) and a `frame` block in the render manifest record the resolved layout, tone and subject luminance.
 
@@ -158,7 +158,7 @@ Most AI naked-eye 3D videos bake borders into the video generator prompt, causin
 | `frame_recoil` | Frame push-back at the break-out `0`..`1` (default `0.5`, about 1.2%) |
 | `safe_zone` | Platform UI bands to keep the frame edge clear of: `xiaohongshu` (default), `none`, or `{"top": .., "bottom": .., "side": ..}` in REF px |
 | `pop_band_px` | REF px of frame kept visible between a UI band and the window edge (default `180`) |
-| `frame_tone` | `auto` (default), `native`, `dark`, `light` — for `A`, `M1`, `F1` |
+| `frame_tone` | `auto`, `native`, `dark`, `light` — for `A`, `M1`, `F1`. Default: `native` for series episodes (v4.28), `auto` for golden samples |
 | `edge_line` | Thin contrasting line on the inner edge of the `A` bars (default `true` for `A`) |
 | `loudnorm_enabled` / `target_lufs` | Unified loudness normalization (default `true` / `-16.0`) |
 | `composite_linear` | Composite in linear light (default `false`, for A/B comparison) |

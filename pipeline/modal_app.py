@@ -94,6 +94,20 @@ BUILD_IMPORT_CHECK_CODE = (
 )
 
 
+# v4.28: the image check runs before the repo is added (third-party deps and Video-Depth-Anything only), so the repo
+# can be mounted at container start (copy=False): changing the code no longer rebuilds the image.
+DEPS_IMPORT_CHECK_CODE = (
+    "import sys; "
+    "import easydict, einops, timm, decord, imageio, imageio_ffmpeg, matplotlib, scipy, skimage, huggingface_hub, safetensors; "
+    "import cv2, spandrel, kornia, transformers, omegaconf, hydra, torch, torchvision; "
+    f"sys.path.insert(0, {VDA_DIR!r}); "
+    "from video_depth_anything.video_depth import VideoDepthAnything; "
+    "from utils.dc_utils import read_video_frames; "
+    "print('[BUILD-CHECK] OK: Video-Depth-Anything + runtime deps verified (repo is mounted at start).')"
+)
+REPO_MOUNT_IGNORE = ["__pycache__", "*.pyc", ".pytest_cache", ".git", ".github"]
+
+
 def filter_vda_requirements(lines, excluded=VDA_EXCLUDED_PKGS):
     """Filter VDA requirements.txt lines, excluding torch/torchvision/torchaudio/xformers/opencv-python/numpy."""
     out = []
@@ -326,14 +340,10 @@ if modal is not None:
             "PYTHONPATH": f"{REPO_MOUNT}:/root",
             "OUTFRAME_MODEL_LOCK": f"{REPO_MOUNT}/models/model_lock.json",
         })
-        .add_local_dir(
-            _REPO_LOCAL,
-            remote_path=REPO_MOUNT,
-            copy=True,
-            ignore=["__pycache__", "*.pyc", ".pytest_cache"],
-        )
-        .add_local_python_source("pipeline", copy=True)
-        .run_commands(f'python3 -c "{BUILD_IMPORT_CHECK_CODE}"')
+        .run_commands(f'python3 -c "{DEPS_IMPORT_CHECK_CODE}"')
+        # v4.28: mounted at container start, not copied into a layer, so a code change does not rebuild the image
+        .add_local_dir(_REPO_LOCAL, remote_path=REPO_MOUNT, copy=False, ignore=REPO_MOUNT_IGNORE)
+        .add_local_python_source("pipeline", copy=False)
     )
 
     _COMMON_VOLUMES = {

@@ -393,7 +393,10 @@ def cmd_render(args):
     st = BatchState.load(args.batch_dir)
     res = render_batch(st, gpu=args.gpu, max_parallel=args.max_parallel, runner=_runner(args),
                        spent_usd=args.spent_usd)
-    print(f"Modal: this month ${res['spent_usd']:.2f} spent, about ${res['per_ep_usd']:.2f} per episode, "
+    billed = res.get("billed_usd")
+    src = (f"Modal bill ${billed:.2f}, pipeline log ${res.get('logged_usd', 0):.2f}" if billed is not None
+           else "Modal bill unavailable — using the pipeline log, which runs low; pass --spent-usd from the bill")
+    print(f"Modal: this month ${res['spent_usd']:.2f} spent ({src}), about ${res['per_ep_usd']:.2f} per episode, "
           f"cap $30 — {len(res['modal'])} new to Modal, {len(res['colab'])} new to Colab")
     for ep in res["submitted"]:
         print(f"  submitted {ep}: {st.get(ep)['render']['app_id']}")
