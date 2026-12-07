@@ -214,7 +214,7 @@ class TestV415EndToEndFrameLayout(unittest.TestCase):
             p.stdin.close()
             p.wait()
             with open(os.path.join(ep_dir, "outframe_config.json"), "w", encoding="utf-8") as f:
-                json.dump({"tech": "A", "pop_t": 0.2, "sr_strength": 0.0}, f)
+                json.dump({"tech": "A", "pop_t": 0.2, "sr_strength": 0.0, "frame_tone": "auto"}, f)   # v4.28: series default is native
 
             def fake_mask(first_bgr, path):
                 cv2.imwrite(path, (alphas[0] * 255).astype(np.uint8))

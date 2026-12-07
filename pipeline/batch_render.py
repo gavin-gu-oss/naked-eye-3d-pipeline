@@ -192,6 +192,43 @@ def volume_month_spent(runner, scratch_dir):
     return month_spent(tmp) if rc == 0 and os.path.isfile(tmp) else 0.0
 
 
+def _num(v):
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    try:
+        return float(str(v).replace("$", "").replace(",", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _row_cost(row):
+    """Cost of one billing row: a numeric `cost`, else the sum of a per-resource `cost` mapping."""
+    n = _norm(row) if isinstance(row, dict) else {}
+    c = n.get("cost")
+    if isinstance(c, dict):
+        return sum(x for x in (_num(v) for v in c.values()) if x is not None)
+    x = _num(c)
+    return x if x is not None else 0.0
+
+
+def billing_month_spent(runner):
+    """
+    v4.28: this month's real Modal spend from `modal billing report --for "this month" -r h --json` (hourly, so
+    today counts up to the last full hour). None when the report cannot be read. The renderer's own log misses
+    golden-bench runs and container overhead (2026-12-07: log $7.71, bill $13.12).
+    """
+    try:
+        rc, out = runner.run(["modal", "billing", "report", "--for", "this month", "-r", "h", "--json"])
+    except Exception:
+        return None
+    rows = _json(out) if rc == 0 else None
+    if isinstance(rows, dict):
+        rows = next((v for v in rows.values() if isinstance(v, list)), None)
+    if not isinstance(rows, list):
+        return None
+    return round(sum(_row_cost(r) for r in rows), 4)
+
+
 def _recover_pending(state, ep):
     """A submit that timed out: take its app id from the new log output, keep waiting, or allow a resubmit."""
     rd = state.get(ep).get("render") or {}
@@ -218,7 +255,9 @@ def render_batch(state, gpu="L40S", max_parallel=4, runner=None, spend_log=None,
     runner = runner or SubprocessRunner()
     spend_log = spend_log or os.path.join(state.batch_dir, "_logs", "modal_spend.json")
     scratch = os.path.join(state.batch_dir, "_batch")
-    spent = max(month_spent(spend_log), volume_month_spent(runner, scratch), float(spent_usd or 0.0))
+    billed = billing_month_spent(runner)
+    logged = max(month_spent(spend_log), volume_month_spent(runner, scratch))
+    spent = max(logged, float(billed or 0.0), float(spent_usd or 0.0))
     per_ep = float(per_ep) if per_ep else measured_cost_per_ep(spend_log)
 
     for ep in state.episodes():
@@ -281,6 +320,7 @@ def render_batch(state, gpu="L40S", max_parallel=4, runner=None, spend_log=None,
     projected = committed + per_ep * len(submitted)
     return {"modal": to_modal, "colab": to_colab, "submitted": submitted, "pending": pending, "errors": errors,
             "colab_episodes_line": " ".join(colab_all), "spent_usd": round(spent, 4), "per_ep_usd": per_ep,
+            "billed_usd": billed, "logged_usd": round(logged, 4),
             "warn_80": projected >= WARN_FRACTION * cap}
 
 

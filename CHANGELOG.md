@@ -5,6 +5,15 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.28.0] - 2026-12-07
+
+顾朋："一起做吧。但我感觉白色的边框有点假，质感比较差。"
+
+### Changed
+- **系列集默认用框的原色**（`config.SERIES_FRAME_TONE = "native"`，`episode_frame_tone`）：黑边、深色手机框不再因为猫是深色就自动换成浅色（3D-05 奶牛猫因此出现了白边）。黄金样片仍是 `auto`；单集仍可在 `outframe_config.json` 里写 `frame_tone` 覆盖。
+- **渲染预算改读 Modal 实际账单**：`render` 先跑 `modal billing report --for "this month" -r h --json`（按小时，当天到最近一个整点也算进去），取账单、管线流水账、`--spent-usd` 三者最大值。输出里同时打印账单和流水账；读不到账单时提示改用 `--spent-usd`。原因：流水账漏记黄金样片直跑和容器开销（12-07：流水账 $7.71，账单 $13.12）。
+- **仓库代码改为容器启动时挂载**（`add_local_dir(copy=False)`）：改代码不再重建 Modal 镜像。镜像里的检查改成只查第三方依赖和 Video-Depth-Anything（`DEPS_IMPORT_CHECK_CODE`），并且排在挂载之前；挂载时忽略 `.git`、`.github`。上一版每次 `git pull` 后第一次运行都要多等约 3 分钟。
+
 ## [4.27.1] - 2026-12-07
 
 修复 collect 把已完成的渲染误判为失败（二哈 2026-12-07 报告）。

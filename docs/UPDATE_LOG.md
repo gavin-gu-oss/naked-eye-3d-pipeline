@@ -14,6 +14,15 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-12-07 14:10] v4.28.0 系列用原色框、预算读实际账单、代码运行时挂载
+- **更新时间**：2026-12-07 14:10（UTC+8）
+- **更新人**：Claude。依据顾朋 2026-12-07 13:47 的消息："一起做吧。但我感觉白色的边框有点假，质感比较差。"
+- **版本 / Commit**：`v4.28.0`（基于 v4.27.1 `c0835b7`，推送 `main`）
+- **更新内容**：系列集 `frame_tone` 默认 `native`（黄金样片仍 `auto`）；`render` 预算取 Modal 账单（按小时）、流水账、`--spent-usd` 的最大值；Modal 镜像不再复制仓库，改为启动时挂载。
+- **变更文件**：`pipeline/config.py`、`scripts/outframe_render.py`、`pipeline/batch_render.py`、`scripts/batch.py`、`pipeline/modal_app.py`、`pipeline/__init__.py`、`tests/test_outframe_v428.py`（新增）、`tests/test_outframe_v415.py`（自动配色测试显式写 `auto`）、版本号断言、CI 列表、`README.md`、`docs/批量生产操作手册.md`、`CHANGELOG.md`。
+- **影响范围与回滚点**：新渲染的系列集一律深色框；已渲染的 3D-05 仍是白边，要换需重新渲染。回滚到 `c0835b7`。
+- **验收状态**：CI 同款单测通过；Modal 上首次运行（镜像会因改动重建最后一次）待二哈验证。
+
 ### [2026-12-07 13:30] v4.27.1 collect 中文文件名误判修复
 - **更新时间**：2026-12-07 13:30（UTC+8）
 - **更新人**：Claude。依据二哈（Muse）2026-12-07 的 bug 报告"collect 误判两集失败 — _volume_has 的中文文件名比对失效"，顾朋转交。

@@ -509,6 +509,18 @@ def golden_folder_names():
         return set()
 
 
+# v4.28 (顾朋 2026-12-07: "白色的边框有点假，质感比较差"): series episodes keep each frame's native tone (dark bars,
+# dark bezel) instead of the adaptive tone that gave the black-and-white cat light bars. Golden samples keep "auto".
+SERIES_FRAME_TONE = "native"
+
+
+def episode_frame_tone(folder):
+    """Default `frame_tone` of an episode when its config does not set one: "auto" for golden folders, else native."""
+    if os.path.basename(os.path.normpath(folder)) in golden_folder_names():
+        return "auto"
+    return SERIES_FRAME_TONE
+
+
 def episode_preset(ep, folder):
     """(tech, z, cover_t, duration): the first-batch preset for golden folders, else the series template + defaults."""
     if os.path.basename(os.path.normpath(folder)) in golden_folder_names():
