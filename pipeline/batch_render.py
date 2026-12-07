@@ -300,14 +300,35 @@ def _json(out):
         return None
 
 
+_U_ESCAPES = re.compile(r"(?:\\u[0-9a-fA-F]{4})+")
+
+
+def _unescape_name(name):
+    """
+    v4.27.1: `modal volume ls --json` returns non-ASCII names with literal `\\uXXXX` escapes still in the string
+    (`3D-04-\\u6700\\u7ec8...mp4`). Decode those runs (surrogate pairs included) and NFC-normalise, so the name can
+    be compared with ours; a backslash that is not part of a `\\uXXXX` run is left alone.
+    """
+    import unicodedata
+
+    def dec(m):
+        raw = m.group(0).encode("ascii").decode("unicode_escape")
+        return raw.encode("utf-16", "surrogatepass").decode("utf-16")
+
+    return unicodedata.normalize("NFC", _U_ESCAPES.sub(dec, str(name)))
+
+
 def _volume_has(runner, folder_name, filename):
+    import unicodedata
+
     rc, out = runner.run(["modal", "volume", "ls", VOL_OUTPUTS_NAME, f"/{folder_name}", "--json"])
     rows = _json(out) if rc == 0 else None
     if not isinstance(rows, list):
         return False
+    want = unicodedata.normalize("NFC", filename)
     for r in rows:
         n = _norm(r) if isinstance(r, dict) else {"filename": r}
-        if os.path.basename(str(n.get("filename") or n.get("path") or "")) == filename:
+        if _unescape_name(os.path.basename(str(n.get("filename") or n.get("path") or ""))) == want:
             return True
     return False
 
