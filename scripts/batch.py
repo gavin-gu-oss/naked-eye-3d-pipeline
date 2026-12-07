@@ -356,7 +356,9 @@ def cmd_check_clips(args):
         except Exception as exc:
             print(f"check-clips: Modal preflight FAILED — {exc}")
             return 1
-        print(f"check-clips: Modal {PREFLIGHT_GPU} done in {res.get('elapsed_sec', 0):.0f} s, "
+        print(f"check-clips: Modal {PREFLIGHT_GPU} done — upload {res.get('upload_sec', 0):.0f} s, "
+              f"modal run {res.get('run_sec', 0):.0f} s (GPU billed {res.get('elapsed_sec', 0):.0f} s"
+              f"{'; the Modal image was rebuilt' if res.get('image_built') else ''}), "
               f"about ${float(res.get('est_cost_usd') or 0):.3f}", flush=True)
         for ep in todo:
             _store_clip_result(st, ep, eps[ep]["clip"], res["reports"][ep], args.batch_dir)

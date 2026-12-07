@@ -5,6 +5,13 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.26.2] - 2026-12-07
+
+原片预检分段计时。第一次实跑：GPU 计费 61 秒（约 $0.010），端到端约 11 分钟，需要查清另外约 10 分钟花在哪里。
+
+### Changed
+- `check-clips` 结束时分段打印：每个集文件夹的上传用时、`modal run` 总用时、GPU 计费秒数，以及这次是否重建了 Modal 镜像（输出里有 `Building image`）。
+
 ## [4.26.1] - 2026-12-07
 
 原片预检去掉 CPU 路径（顾朋："CPU 路径不要保留，直接去掉吧"）。

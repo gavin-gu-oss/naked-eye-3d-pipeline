@@ -53,7 +53,7 @@ class PreflightRunner:
             out = json.dumps({"reports": reports, "gpu": "T4", "elapsed_sec": 95.0, "est_cost_usd": 0.0156})
             with open(argv[argv.index("-w") + 1], "w", encoding="utf-8") as f:
                 f.write(out)
-            return 0, "[PREFLIGHT] done\n"
+            return 0, "Building image im-123\n[PREFLIGHT] done\n"
         return 0, ""
 
 
@@ -99,6 +99,8 @@ def test_check_clips_runs_on_modal_t4(tmp_path, monkeypatch, capsys):
     assert batch.main(["check-clips", b]) == 0
     out = capsys.readouterr().out
     assert "on Modal T4" in out and "$0.016" in out
+    assert "uploaded 3D-04-三花猫 in" in out and "modal run" in out and "GPU billed 95 s" in out
+    assert "image was rebuilt" in out                          # the fake run prints "Building image"
     assert models.calls == 0                                   # nothing ran on the local CPU
     st = BatchState.load(b)
     for ep in ("3D-04", "3D-05"):
