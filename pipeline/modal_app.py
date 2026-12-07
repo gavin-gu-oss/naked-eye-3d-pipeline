@@ -133,6 +133,10 @@ PREFLIGHT_GPU = "T4"                # v4.26: raw-clip preflight (BiRefNet + Dept
 PREFLIGHT_TIMEOUT_SEC = 1800
 PREFLIGHT_PLANNED_USD = 0.05
 PREFLIGHT_JSON_MARK = "OUTFRAME_PREFLIGHT_JSON:"
+# v4.28.1: `modal run --detach ... --spawn-only` prints this once the render call exists on Modal, then the local
+# client exits. The batch tool waits for this line, not for the app id (3D-05, 2026-12-07: the client was gone
+# before `.remote()` once, and a 20-minute render was cancelled at the final encode the second time).
+SPAWN_MARK = "[SPAWNED]"
 
 
 def run_clip_preflight_jobs(jobs, root, models, check_clip, fps_sample=4.0, break_window=None):
@@ -238,6 +242,21 @@ def record_modal_spend(spend_log_path, ep, gpu, elapsed_sec, status="passed", ki
         json.dump(data, f, ensure_ascii=False, indent=2)
     os.replace(tmp, spend_log_path)
     return cost, m_entry["total_usd"]
+
+
+def interrupt_status(exc):
+    """v4.28.1: "cancelled" for Modal's InputCancellation (a BaseException) or a keyboard interrupt, else "failed"."""
+    if isinstance(exc, KeyboardInterrupt) or type(exc).__name__ == "InputCancellation":
+        return "cancelled"
+    return "failed"
+
+
+def record_interrupted_run(spend_log_path, ep, gpu, elapsed_sec, exc):
+    """v4.28.1: record a render that raised or was cancelled, so its GPU time still counts toward the $30 cap."""
+    status = interrupt_status(exc)
+    print(f"[MODAL-{status.upper()}] {ep} on {gpu} after {float(elapsed_sec):.0f} s: {type(exc).__name__}: {exc}",
+          flush=True)
+    return record_modal_spend(spend_log_path, ep, gpu, elapsed_sec, status=status)
 
 
 def resolve_modal_source_dir(root, episode, source_folder=""):
@@ -413,11 +432,14 @@ if modal is not None:
         status = "passed"
         try:
             subprocess.run(cmd, check=True)
-        except Exception:
-            status = "failed"
-            elapsed = time.time() - t0
-            record_modal_spend(spend_log, episode, gpu_label, elapsed, status="failed")
-            vol_outputs.commit()
+        except BaseException as exc:
+            # v4.28.1: Modal's InputCancellation is a BaseException; `except Exception` let it skip the spend log
+            # and the volume commit. Best effort: the container may be stopped right after a cancellation.
+            try:
+                record_interrupted_run(spend_log, episode, gpu_label, time.time() - t0, exc)
+                vol_outputs.commit()
+            except BaseException:
+                pass
             raise
 
         out_ep_dir = os.path.join(VOL_OUTPUTS_MOUNT, os.path.basename(src_ep_dir))
@@ -601,10 +623,11 @@ if modal is not None:
         patch_frames: bool = False,
         no_reanchor_tail: bool = False,
         source_folder: str = "",
+        spawn_only: bool = False,
     ):
         gpu_label, _ = resolve_modal_gpu(gpu)
         fn = _GPU_DISPATCH[gpu_label]
-        res = fn.remote(
+        kwargs = dict(
             episode=episode,
             gpu_label=gpu_label,
             profile=profile,
@@ -617,4 +640,11 @@ if modal is not None:
             reanchor_tail=not no_reanchor_tail,
             source_folder=source_folder,
         )
+        if spawn_only:
+            # v4.28.1: start the render as a spawned call and return at once. With `modal run --detach` the app
+            # keeps running the call after this client exits, so nothing on the submitting machine has to stay up.
+            call = fn.spawn(**kwargs)
+            print(f"{SPAWN_MARK} {call.object_id} app={getattr(app, 'app_id', '') or ''}", flush=True)
+            return
+        res = fn.remote(**kwargs)
         print(json.dumps(res, ensure_ascii=False, indent=2))
