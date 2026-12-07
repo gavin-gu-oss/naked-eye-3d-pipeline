@@ -123,7 +123,7 @@ class TestOutFramev41AuditFixes(unittest.TestCase):
         self.assertGreaterEqual(wins_20[-1][1], 18.5)
 
     def test_p1_5_pinned_refs_and_notebook_json_valid(self):
-        self.assertEqual(r.PIPELINE_VERSION, "4.26.1")
+        self.assertEqual(r.PIPELINE_VERSION, "4.26.2")
         self.assertNotEqual(r.PINNED_DEPS["matanyone2_ref"], "main")
         self.assertNotEqual(r.PINNED_DEPS["matanyone1_ref"], "main")
         self.assertEqual(r.PINNED_DEPS["vda_ref"], "v1.3.1")

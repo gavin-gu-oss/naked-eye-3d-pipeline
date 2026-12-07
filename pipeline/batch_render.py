@@ -147,11 +147,15 @@ def preflight_remote(jobs, folders, runner, scratch_dir, fps_sample=4.0):
     ({"reports": {ep: report}, "elapsed_sec", "est_cost_usd", ...}). Raises SubmitError when anything fails, so the
     caller can fall back to the CPU path.
     """
+    t0 = time.time()
     for folder in folders:
         name = os.path.basename(os.path.normpath(folder))
+        t = time.time()
         rc, out = runner.run(["modal", "volume", "put", "--force", VOL_SOURCES_NAME, folder, f"/{name}"])
         if rc != 0:
             raise SubmitError(f"{name}: volume upload failed (rc={rc}): {(out or '')[-300:]}")
+        print(f"check-clips: uploaded {name} in {time.time() - t:.0f} s", flush=True)
+    upload_sec = time.time() - t0
     os.makedirs(scratch_dir, exist_ok=True)
     result_path = os.path.join(scratch_dir, "preflight-remote.json")
     if os.path.isfile(result_path):
@@ -159,7 +163,9 @@ def preflight_remote(jobs, folders, runner, scratch_dir, fps_sample=4.0):
     argv = ["modal", "run", "-w", result_path,
             os.path.join(_REPO, "pipeline", "modal_app.py") + "::preflight_clips_modal_t4",
             "--jobs-json", json.dumps(jobs, ensure_ascii=False), "--fps-sample", str(float(fps_sample))]
+    t1 = time.time()
     rc, out = runner.run(argv)
+    run_sec = time.time() - t1
     res = None
     if os.path.isfile(result_path):
         with open(result_path, "r", encoding="utf-8") as f:
@@ -170,6 +176,8 @@ def preflight_remote(jobs, folders, runner, scratch_dir, fps_sample=4.0):
     missing = [j["ep"] for j in jobs if j["ep"] not in res["reports"]]
     if missing:
         raise SubmitError(f"remote preflight returned no report for {missing}")
+    res["upload_sec"], res["run_sec"] = round(upload_sec, 1), round(run_sec, 1)
+    res["image_built"] = "Building image" in (out or "")
     return res
 
 
