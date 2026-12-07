@@ -129,13 +129,14 @@ def check_prompt(text, ep, frame_report=None):
     else:
         add("first_frame_ref", "pass", f"{ep}-首帧 referenced")
 
+    ending = segs.get(R.TIMECODES[3])
     reasons = []
     if not re.search(R.CLOSEST_REQUIRED, block, re.I):
         reasons.append("no closest-distance limit (about one body length, in sharp focus)")
-    reasons += [f"too close: \"{s}\"" for s in find_unnegated(R.CLOSEST_BANNED, block)]
+    before_ending = block.replace(ending, " ") if ending else block   # v4.27: the 吸猫 ending may fill the screen
+    reasons += [f"too close before 7.6 s: \"{s}\"" for s in find_unnegated(R.CLOSEST_BANNED, before_ending)]
     add("closest", "warn" if reasons else "pass", "; ".join(reasons) or "ok")
 
-    ending = segs.get(R.TIMECODES[3])
     if ending is None:
         late = [t for a, _, t in parse_timecodes(block) if a >= R.TIMECODES[3][0] - 0.1]
         ending = " ".join(late)

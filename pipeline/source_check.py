@@ -31,6 +31,7 @@ from pipeline.rules_3d import (  # noqa: E402,F401  thresholds: one place for ev
     OCCLUSION_WARN,
     OPENING_FAIL_SEC,
     OPENING_SEC,
+    ENDING_START_SEC,
     OUTLINE_FAIL_P10,
     OUTLINE_RING_PX,
     OUTLINE_WARN_MIN,
@@ -183,19 +184,22 @@ def evaluate_source(samples, border_mask, fps_sample, break_window=BREAK_WINDOW_
     else:
         add("break_out_time", "ok", f"breaks out at {brk:.2f}s", round(brk, 3))
 
-    # 4. the frame stays visible at the closest point
+    # 4. the frame stays visible until the 吸猫 ending (v4.27: from ENDING_START_SEC the face may fill the screen)
     import cv2
     win = (~border_mask).astype(np.uint8)
     ring = (cv2.dilate(win, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * OUTLINE_RING_PX + 1,) * 2)) > 0) & border_mask
+    judged = [s for s in samples if s["t"] < ENDING_START_SEC] or samples[:1]
     if ring.any():
-        vis = [1.0 - float((s["mask"] & ring).sum()) / float(ring.sum()) for s in samples]
+        vis = [1.0 - float((s["mask"] & ring).sum()) / float(ring.sum()) for s in judged]
         p10, vmin = float(np.percentile(vis, 10)), min(vis)
-        hs = [(b[3] - b[1]) / float(h) for b in (subject_bbox(s["mask"]) for s in samples) if b]
-        size_txt = f"; at its closest the subject is {max(hs):.0%} of the height" if hs else ""
+        hs = [(b[3] - b[1]) / float(h) for b in (subject_bbox(s["mask"]) for s in judged) if b]
+        size_txt = f"; before {ENDING_START_SEC:g} s the subject reaches {max(hs):.0%} of the height" if hs else ""
         lvl = "fail" if p10 < OUTLINE_FAIL_P10 else ("warn" if vmin < OUTLINE_WARN_MIN else "ok")
         add("frame_visible", lvl,
-            f"frame outline visible: lowest {vmin:.0%}, 10th percentile {p10:.0%}{size_txt}"
-            + (" (the subject covers the frame; stop it about one body length from the lens)" if lvl != "ok" else ""),
+            f"frame outline visible before {ENDING_START_SEC:g} s: lowest {vmin:.0%}, 10th percentile {p10:.0%}"
+            f"{size_txt}"
+            + (f" (the subject covers the frame too early: until {ENDING_START_SEC:g} s it stops about one body "
+               "length from the lens; only the 吸猫 ending may fill the screen)" if lvl != "ok" else ""),
             round(p10, 3))
 
     # 5. calm after the break-out
