@@ -5,6 +5,20 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.27.0] - 2026-12-07
+
+吸猫收尾可以铺满屏幕（顾朋："要不我们就极端一点，最后就直接铺满整个屏幕"）。取代 v4.24 的方案①（半张脸、画框上沿露着）。
+
+### Changed
+- **原片预检 `frame_visible` 只看 7.6 秒以前的帧**（`rules_3d.ENDING_START_SEC`）。7.6 秒以后猫脸盖住画框不再扣分；7.6 秒以前盖住画框仍然 FAIL，阈值不变。提示语改为"7.6 秒前停在约一个身长，只有吸猫收尾可以铺满屏幕"，不再和收尾设计矛盾。
+- **提示词预检 `closest`**：`fills the frame`、`extreme close-up`、`macro` 只在 7.6 秒以前的段落里给 WARN；收尾段可以写。
+- **Gemini 任务书**：收尾句改为 `until its face fills the whole screen edge to edge; nose closest to the lens, eyes in sharp focus`；原因表、自查清单同步，并新增一条"6.5–7.6 秒仍停在约一个身长"。示例仍由测试保证通过预检。
+- SKILL.md 同步。
+
+### 不变
+- 0–7.6 秒的规则全部不变：开头在窗口内、4.5–6.5 秒出框、6.5–7.6 秒停在约一个身长。出框的立体感靠这一段。
+- 收尾仍不许舔、碰镜头，不许甩头、扑、后退。
+
 ## [4.26.2] - 2026-12-07
 
 原片预检分段计时。第一次实跑：GPU 计费 61 秒（约 $0.010），端到端约 11 分钟，需要查清另外约 10 分钟花在哪里。

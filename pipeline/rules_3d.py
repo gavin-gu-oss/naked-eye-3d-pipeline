@@ -25,6 +25,8 @@ SIZE_WARN_H = 0.60                # subject height / frame height above which oc
 OUTLINE_RING_PX = 24              # canvas px just outside the window: the frame outline the viewer must still see
 OUTLINE_FAIL_P10 = 0.45           # frame outline visible (10th percentile over the clip) below this: FAIL
 OUTLINE_WARN_MIN = 0.55           # lowest outline visibility below this: WARN
+ENDING_START_SEC = TIMECODES[3][0]  # v4.27: from here the 吸猫 ending may fill the whole screen (顾朋 2026-12-07);
+#                                    the frame outline is judged on the samples before it only
 # Calibrated on the four golden sources (2 samples/s): outline visible p10 / min = G01 0.39 / 0.16 (the cat fills the
 # screen, the frame is gone), S01 0.63 / 0.39, G02 0.72 / 0.71, G03 0.81 / 0.78. Subject height did not separate them:
 # G02 reaches 88 % of the height and still reads well, because the frame stays visible above it.
