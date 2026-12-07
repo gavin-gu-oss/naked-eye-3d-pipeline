@@ -80,3 +80,35 @@ def test_fills_the_frame_is_fine_in_the_ending_but_not_before():
     early = p.replace("in sharp focus, the whole kitten in focus;", "in sharp focus, its face fills the frame;", 1)
     c = _check(check_prompt(early, "3D-04"), "closest")
     assert c["level"] == "warn" and "before 7.6 s" in c["detail"]
+
+
+# v4.27.1: `modal volume ls --json` leaves non-ASCII names as literal \uXXXX escapes
+class _LsRunner:
+    def __init__(self, out):
+        self.out = out
+
+    def run(self, argv):
+        return 0, self.out
+
+
+def test_volume_has_decodes_literal_unicode_escapes():
+    import json as _json
+    from pipeline import batch_render as BR
+
+    want = "3D-04-最终剪辑版-B块-Modal-L40S.mp4"
+    literal = want.encode("ascii", "backslashreplace").decode("ascii")      # 3D-04-最终...
+    assert "\\u6700" in literal
+    rows = [{"Filename": "3D-04-三花猫/render-manifest.json", "Type": "file"},
+            {"Filename": "3D-04-三花猫/" + literal, "Type": "file"}]
+    out = _json.dumps(rows, ensure_ascii=False)                              # the escapes survive json.loads
+    assert BR._volume_has(_LsRunner(out), "3D-04-三花猫", want)
+    assert not BR._volume_has(_LsRunner(out), "3D-04-三花猫", "3D-04-最终剪辑版-A块-Modal-L40S.mp4")
+
+
+def test_unescape_keeps_real_backslashes_and_normalises():
+    import unicodedata
+    from pipeline.batch_render import _unescape_name
+
+    assert _unescape_name("a\\b.mp4") == "a\\b.mp4"
+    assert _unescape_name("\\ud83d\\ude00.mp4") == "\U0001F600.mp4"
+    assert _unescape_name(unicodedata.normalize("NFD", "三花猫-é.mp4")) == unicodedata.normalize("NFC", "三花猫-é.mp4")

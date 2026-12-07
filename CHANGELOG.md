@@ -5,6 +5,14 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.27.1] - 2026-12-07
+
+修复 collect 把已完成的渲染误判为失败（二哈 2026-12-07 报告）。
+
+### Fixed
+- **`_volume_has` 中文文件名比对失效**：`modal volume ls --json` 返回的非 ASCII 文件名里，`\uXXXX` 是字面量（反斜杠加 u 加十六进制），`json.loads` 之后也不会解码，所以 `3D-04-最终剪辑版-B块-Modal-L40S.mp4` 永远对不上，`poll` 判 failed，`collect` 拒绝下载。现在先把连续的 `\uXXXX` 解码（含代理对），再做 NFC 规范化后比对；不属于 `\uXXXX` 的反斜杠保持原样。
+- 影响：第二批 3D-04、3D-05 在 Modal 上都 PASSED（S 级 9.82 / 9.79），却卡在 `rendering`。修好后重跑 `collect` 即可，不用重新渲染。
+
 ## [4.27.0] - 2026-12-07
 
 吸猫收尾可以铺满屏幕（顾朋："要不我们就极端一点，最后就直接铺满整个屏幕"）。取代 v4.24 的方案①（半张脸、画框上沿露着）。
