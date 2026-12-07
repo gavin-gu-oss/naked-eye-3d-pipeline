@@ -28,7 +28,7 @@ def test_interrupted_render_keeps_submitted_ids(tmp_path):
     real = r.run_detached
     calls = {"n": 0}
 
-    def flaky(argv, log_path, wait_for, timeout=180):
+    def flaky(argv, log_path, wait_for, timeout=180, exit_grace=0):
         calls["n"] += 1
         if calls["n"] == 3:
             raise Boom("Mac went to sleep")
@@ -59,7 +59,7 @@ def test_timed_out_submit_is_recovered_not_resubmitted(tmp_path):
     r = FakeRunner()
     logs = {}
 
-    def slow(argv, log_path, wait_for, timeout=180):
+    def slow(argv, log_path, wait_for, timeout=180, exit_grace=0):
         logs["path"] = log_path
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
         with open(log_path, "a", encoding="utf-8") as f:
@@ -68,8 +68,8 @@ def test_timed_out_submit_is_recovered_not_resubmitted(tmp_path):
     r.run_detached = slow
     res = BR.render_batch(st, runner=r, spend_log=str(tmp_path / "s.json"), sleep=lambda s: None)
     assert "3D-50" in res["pending"]
-    with open(logs["path"], "a", encoding="utf-8") as f:   # the id shows up later
-        f.write("View run at https://modal.com/apps/me/main/ap-LATE1\n")
+    with open(logs["path"], "a", encoding="utf-8") as f:   # the id and (v4.28.1) the spawned call show up later
+        f.write("View run at https://modal.com/apps/me/main/ap-LATE1\n[SPAWNED] fc-LATE1 app=ap-LATE1\n")
     r.run_detached = lambda *a, **k: pytest.fail("must not submit again")
     BR.render_batch(st, runner=r, spend_log=str(tmp_path / "s.json"), sleep=lambda s: None)
     e = st.get("3D-50")

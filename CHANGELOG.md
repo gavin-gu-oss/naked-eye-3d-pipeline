@@ -5,6 +5,20 @@ For per-push audit records (time, author, reason, files, scope & rollback), see 
 
 ---
 
+## [4.28.1] - 2026-12-07
+
+3D-05 奶牛猫重渲两次都没出片（二哈 2026-12-07 报告）。第一次只建完镜像，渲染函数从未启动；第二次跑了约 20 分钟，在最终编码时被 Modal 取消。管线代码里没有任何地方会发取消，两次都出在提交方式：渲染要靠提交机器上一个一直挂着的 `modal run --detach` 进程。
+
+### Fixed
+- **提交改为 spawn，不再依赖本地客户端一直在线**：`cli_entry` 新增 `--spawn-only`，用 `fn.spawn()` 起渲染、打印 `[SPAWNED] fc-… app=ap-…` 后立即返回。`batch.py render` 带上这个参数，等这一行出现（最多 15 分钟，覆盖镜像重建），再给客户端最多 60 秒自行退出。以前一见 `ap-` 就返回，客户端在 `.remote()` 之前或渲染途中被回收，渲染就没了。
+- **只有 app id、没有 spawn 行，视为没起来**：提交时报 `SubmitError`（"nothing is running, safe to resubmit"）；从日志恢复 pending 时也必须看到 spawn 行才进 `rendering`，状态里记下 `call_id`。
+- **取消也记账**：Modal 的 `InputCancellation` 是 `BaseException`，原来的 `except Exception` 接不住，被取消的渲染既不记流水账也不提交 Volume。现在用 `record_interrupted_run` 记为 `cancelled` / `failed` 并提交 Volume（尽力而为）。这是流水账比账单少的原因之一。
+- **`status` 不再把消失的 app 一直显示成 rendering**：app 已不在 `modal app list` 里、Volume 上也没有成片时，查 `modal app info <id> --json`；已停止就判 failed，并在状态里存 `stop_info`（`state`、`stopped_at`、`stopped_by`）。`stopped_by` 有值说明有人执行了 `modal app stop` 或在网页上停的。查不到时仍按 running 处理（和以前一样）。
+
+### Notes
+- 阶段缓存不受影响：重提 3D-05 时 stage1–4 命中缓存，只重跑 stage5（stage5 本身没有中途存档）。
+- 不经 `batch.py` 的直跑（`golden_bench.py` 打印的命令、`drivers/modal-run-batch.py`）仍用阻塞的 `.remote()`，行为不变。
+
 ## [4.28.0] - 2026-12-07
 
 顾朋："一起做吧。但我感觉白色的边框有点假，质感比较差。"

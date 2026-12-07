@@ -27,7 +27,8 @@ class FakeRunner:
             self._n += 1
             app = f"ap-Fake{self._n:03d}"
             self.apps[app] = "ephemeral"
-            return 0, f"View run at https://modal.com/apps/me/main/{app}\n"
+            # v4.28.1: `--spawn-only` prints the spawned call once it exists
+            return 0, f"View run at https://modal.com/apps/me/main/{app}\n[SPAWNED] fc-Fake{self._n:03d} app={app}\n"
         if argv[1:3] == ["app", "list"]:
             return 0, json.dumps([{"App ID": a, "State": s} for a, s in self.apps.items()])
         if argv[1:3] == ["volume", "ls"]:
@@ -35,7 +36,7 @@ class FakeRunner:
             return 0, json.dumps([{"Filename": f"{name}/{f}", "Type": "file"} for f in self.volume.get(name, [])])
         return 0, ""
 
-    def run_detached(self, argv, log_path, wait_for, timeout=180):
+    def run_detached(self, argv, log_path, wait_for, timeout=180, exit_grace=0):
         self.detached_logs.append(log_path)
         return self.run(argv)
 

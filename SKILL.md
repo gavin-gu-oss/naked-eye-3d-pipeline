@@ -106,7 +106,7 @@ English, one unbroken live-action shot, explicit timecodes — this is the only 
 
 ## Step 3: Block B Rendering
 
-**Channels** (owner decision; deployers may change them): **Modal first** (L40S → L4, $30/month hard cap), **Colab second** (L4 → A100 after L4 is unavailable twice; T4 banned), **Kaggle T4 only after 顾朋's approval** (it switches SeedVR2 to `3b_q8`; `--allow-t4`). Batches go through `scripts/batch.py render`; single episodes through `modal run --detach pipeline/modal_app.py --episode 3D-XX --gpu L40S --force --source-folder <folder>`. Outputs are tagged by channel: `3D-XX-最终剪辑版-B块.mp4` (Colab), `-Modal-L40S`, `-Kaggle-T4`.
+**Channels** (owner decision; deployers may change them): **Modal first** (L40S → L4, $30/month hard cap), **Colab second** (L4 → A100 after L4 is unavailable twice; T4 banned), **Kaggle T4 only after 顾朋's approval** (it switches SeedVR2 to `3b_q8`; `--allow-t4`). Batches go through `scripts/batch.py render`; single episodes through `modal run --detach pipeline/modal_app.py --episode 3D-XX --gpu L40S --force --source-folder <folder> --spawn-only` (v4.28.1: spawns the render and exits; nothing has to stay running locally). Outputs are tagged by channel: `3D-XX-最终剪辑版-B块.mp4` (Colab), `-Modal-L40S`, `-Kaggle-T4`.
 
 **Stages** (each in its own subprocess, cached by input fingerprint):
 
@@ -150,5 +150,5 @@ English, one unbroken live-action shot, explicit timecodes — this is the only 
 ## Gotchas
 
 - Use the official Colab web notebook for long GPU runs, never a CLI websocket; release the runtime as soon as the upload finishes.
-- `modal run --detach` returns only when the remote render ends; `batch.py render` starts it in the background and reads the app id from the log — do not wait on it by hand.
+- v4.28.1: `batch.py render` submits with `--spawn-only` and waits for the `[SPAWNED] fc-… app=ap-…` line (up to 15 min for an image build); the local client then exits and the render runs on Modal alone. An app id without that line means the client died before the render existed — nothing is running and the episode may be resubmitted. `status` asks `modal app info` how an app without a video ended and stores `stop_info` (`stopped_by` set = someone ran `modal app stop` or used the dashboard).
 - Never `.half()` torchvision RAFT; it stays in native FP32.

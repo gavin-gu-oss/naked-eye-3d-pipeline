@@ -23,6 +23,7 @@ from pipeline.modal_app import (
     VOL_SOURCES_NAME,
     estimate_modal_cost_usd,
     parse_preflight_output,
+    SPAWN_MARK,
     record_modal_spend,
 )
 
@@ -30,6 +31,19 @@ BACKOFF_SEC = (120, 240, 480, 960)
 PENDING_GIVEUP_SEC = 900          # a pending submit with no id and no new log output after this may be resubmitted
 WARN_FRACTION = 0.80
 _APP = re.compile(r"\bap-[A-Za-z0-9]+")
+# v4.28.1: the render is submitted with `--spawn-only`; this line means the call exists on Modal (see modal_app).
+_SPAWN = re.compile(re.escape(SPAWN_MARK) + r" (fc-[A-Za-z0-9]+)(?: app=(ap-[A-Za-z0-9]+))?")
+SUBMIT_WAIT_SEC = 900             # image build + repo mount upload come before the spawn line
+CLIENT_EXIT_GRACE_SEC = 60
+
+
+class Submitted(str):
+    """The app id (a str, as before) with the spawned call id attached."""
+
+    def __new__(cls, app_id, call_id=None):
+        obj = super().__new__(cls, app_id)
+        obj.call_id = call_id
+        return obj
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -50,11 +64,12 @@ class SubprocessRunner:
         p = subprocess.run(argv, capture_output=True, text=True)
         return p.returncode, (p.stdout or "") + (p.stderr or "")
 
-    def run_detached(self, argv, log_path, wait_for, timeout=180):
+    def run_detached(self, argv, log_path, wait_for, timeout=180, exit_grace=0):
         """
         Start `modal run --detach` in its own session with output appended to `log_path` and return as soon as
         `wait_for` appears in the new output (rc 0, the process keeps running; the detached app survives it) or the
-        process exits (its rc); (None, text) on timeout. Only output written after this call is searched, so an id
+        process exits (its rc); (None, text) on timeout. v4.28.1: after a match, wait up to `exit_grace` s for the
+        client to exit on its own (a `--spawn-only` client is done once the call is spawned). Only output written after this call is searched, so an id
         from an earlier run in the same log is never picked up. `modal run --detach` itself only returns when the
         remote render ends, so it must not be waited on.
         """
@@ -69,7 +84,10 @@ class SubprocessRunner:
         while time.time() - t0 < timeout:
             text = read_log_since(log_path, offset)
             if pat.search(text):
-                return 0, text
+                t1 = time.time()
+                while exit_grace and proc.poll() is None and time.time() - t1 < exit_grace:
+                    time.sleep(1)
+                return 0, read_log_since(log_path, offset)
             if proc.poll() is not None:
                 return proc.returncode, read_log_since(log_path, offset)
             time.sleep(2)
@@ -122,21 +140,27 @@ def submit_modal(ep, folder, gpu, runner, sleep=time.sleep, log_dir=None, on_sta
     if rc != 0:
         raise SubmitError(f"{ep}: volume upload failed (rc={rc}): {out[-300:]}")
     argv = ["modal", "run", "--detach", os.path.join(_REPO, "pipeline", "modal_app.py"), "--episode", ep,
-            "--gpu", gpu, "--force", "--source-folder", name]
+            "--gpu", gpu, "--force", "--source-folder", name, "--spawn-only"]
     for attempt in range(len(BACKOFF_SEC) + 1):
         offset = os.path.getsize(log_path) if os.path.isfile(log_path) else 0
         if on_start:
             on_start(log_path, offset)
-        rc, out = runner.run_detached(argv, log_path, _APP.pattern)
-        m = _APP.search(out or "")
-        if rc == 0 and m:
-            return m.group(0)
+        rc, out = runner.run_detached(argv, log_path, _SPAWN.pattern, timeout=SUBMIT_WAIT_SEC,
+                                      exit_grace=CLIENT_EXIT_GRACE_SEC)
+        sp = _SPAWN.search(out or "")
+        if rc == 0 and sp:
+            app = sp.group(2) or (_APP.search(out or "") or [None])[0]
+            if app:
+                return Submitted(app, sp.group(1))
         if rc is None:
-            raise SubmitPending(f"{ep}: no app id after the wait; see {log_path}")
+            raise SubmitPending(f"{ep}: the render was not spawned within {SUBMIT_WAIT_SEC} s; see {log_path}")
         if "RESOURCE_EXHAUSTED" in (out or "") and attempt < len(BACKOFF_SEC):
             sleep(BACKOFF_SEC[attempt])
             continue
         break
+    if _APP.search(out or "") and not _SPAWN.search(out or ""):
+        raise SubmitError(f"{ep}: the Modal client exited (rc={rc}) before the render was spawned; nothing is "
+                          f"running, safe to resubmit: {(out or '')[-300:]}")
     raise SubmitError(f"{ep}: modal run failed (rc={rc}): {(out or '')[-300:]}")
 
 
@@ -236,10 +260,12 @@ def _recover_pending(state, ep):
     if not pend:
         return
     text = read_log_since(pend["log"], pend.get("offset", 0))
-    m = _APP.search(text)
-    if m:
-        rd.update({"app_id": m.group(0), "pending": None})
-        state.advance(ep, "rendering", m.group(0) + " (recovered from log)")
+    sp = _SPAWN.search(text)
+    app = (sp.group(2) or (_APP.search(text) or [None])[0]) if sp else None
+    if app:
+        # v4.28.1: only a spawned call counts; an app id alone may belong to a client that died before spawning
+        rd.update({"app_id": app, "call_id": sp.group(1), "pending": None})
+        state.advance(ep, "rendering", app + " (recovered from log)")
     elif not text.strip() or time.time() - float(pend.get("since", 0)) > PENDING_GIVEUP_SEC:
         rd["pending"] = None                         # nothing started (or gave up): may be submitted again
 
@@ -310,9 +336,10 @@ def render_batch(state, gpu="L40S", max_parallel=4, runner=None, spend_log=None,
             rd(ep).update({"error": str(exc), "pending": None})
             state.save()
             continue
-        rd(ep).update({"app_id": app, "pending": None, "error": None, "submitted_at": int(time.time()),
+        rd(ep).update({"app_id": str(app), "call_id": getattr(app, "call_id", None), "pending": None, "error": None,
+                       "submitted_at": int(time.time()),
                        "folder": os.path.basename(folder)})
-        state.advance(ep, "rendering", app)
+        state.advance(ep, "rendering", str(app))
         state.save()
         submitted.append(ep)
         running += 1
@@ -373,6 +400,22 @@ def _volume_has(runner, folder_name, filename):
     return False
 
 
+def app_stop_info(runner, app_id):
+    """v4.28.1: {"state", "stopped_at", "stopped_by"} from `modal app info <id> --json`, or None when unavailable."""
+    if not app_id:
+        return None
+    try:
+        rc, out = runner.run(["modal", "app", "info", str(app_id), "--json"])
+    except Exception:
+        return None
+    data = _json(out) if rc == 0 else None
+    life = data.get("lifecycle") if isinstance(data, dict) else None
+    if not isinstance(life, dict):
+        return None
+    return {"state": str(life.get("state") or "").lower(), "stopped_at": life.get("stopped_at"),
+            "stopped_by": life.get("stopped_by")}
+
+
 def poll(state, runner):
     """{ep: running|done|failed} for Modal episodes that are rendering (app stopped + final mp4 on the volume)."""
     rc, out = runner.run(["modal", "app", "list", "--json"])
@@ -392,6 +435,14 @@ def poll(state, runner):
             # stopped, or aged out of `modal app list` (it only lists recent apps): the volume decides
             ok = _volume_has(runner, rd.get("folder") or os.path.basename(_folder_of(state, ep)),
                              channel_output_filename(ep, "modal", rd.get("gpu", "L40S")))
+            if not ok:
+                # v4.28.1: ask Modal how the app ended (an unlisted app was left "rendering" forever before), and
+                # keep who stopped it: a user name means `modal app stop` / the dashboard, none means it ended
+                info = app_stop_info(runner, rd.get("app_id"))
+                if info:
+                    rd["stop_info"] = info
+                    if s is None and info.get("state", "").startswith("stop"):
+                        s = info["state"]
             res[ep] = "done" if ok else ("failed" if s is not None else "running")
             if res[ep] != "running":
                 rd["result"] = res[ep]

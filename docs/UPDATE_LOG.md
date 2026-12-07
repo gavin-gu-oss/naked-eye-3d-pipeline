@@ -14,6 +14,16 @@
 
 ## 留痕总表（按时间倒序）
 
+### [2026-12-07 22:55] v4.28.1 Modal 提交改为 spawn，取消也记账，消失的 app 不再卡在 rendering
+- **更新时间**：2026-12-07 22:55（UTC+8）
+- **更新人**：Claude。依据二哈（Muse）2026-12-07 的"3D-05 重渲两次死亡 bug 报告"，顾朋转交并于 22:30 同意修复。
+- **版本 / Commit**：`v4.28.1`（基于 v4.28.0 `ccf9126`）
+- **更新内容**：`modal_app.cli_entry` 新增 `--spawn-only`（`fn.spawn` 后打印 `[SPAWNED]` 行即返回）；`batch_render.submit_modal` 带 `--spawn-only` 并等 spawn 行，只有 app id 时报错可重提；`_recover_pending` 必须看到 spawn 行；`_run_episode_modal_impl` 捕获 `BaseException`，被取消的渲染记为 `cancelled` 并提交 Volume；`poll` 对不在列表里且无成片的 app 查 `modal app info`，存 `stop_info`。
+- **更新原因**：3D-05 两次失败都因为渲染依赖提交机器上常驻的本地客户端：第一次客户端在 `.remote()` 前断开，第二次在最终编码时被取消；第一次的状态还一直显示 rendering。
+- **变更文件**：`pipeline/modal_app.py`、`pipeline/batch_render.py`、`pipeline/__init__.py`、`tests/test_outframe_v4281.py`（新增）、`tests/test_batch_render.py` 与 `tests/test_batch_review_fixes.py`（假 runner 改为打印 spawn 行）、版本号断言、CI 列表、`SKILL.md`、`CHANGELOG.md`。
+- **影响范围与回滚点**：只影响 `batch.py render` / `status` 的 Modal 提交与轮询；渲染本身、阶段缓存、已出成片不变。回滚到 `ccf9126`。
+- **验收状态**：CI 同款单测加 Modal 相关单测共 437 项通过（含新增 13 项，跳过 1 项）；Modal 实跑待二哈重提 3D-05 验证。
+
 ### [2026-12-07 14:10] v4.28.0 系列用原色框、预算读实际账单、代码运行时挂载
 - **更新时间**：2026-12-07 14:10（UTC+8）
 - **更新人**：Claude。依据顾朋 2026-12-07 13:47 的消息："一起做吧。但我感觉白色的边框有点假，质感比较差。"
